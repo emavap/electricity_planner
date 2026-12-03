@@ -55,7 +55,7 @@ def test_emergency_guard_skips_when_soc_ok():
     assert "exceeds" in reason
 
 
-def test_solar_priority_prevents_grid_when_solar_allocated():
+def test_solar_priority_prevents_grid_when_solar_allocated(monkeypatch):
     """Test solar priority prevents grid charging when solar is allocated."""
     strategy = SolarPriorityStrategy()
     context = {
@@ -63,22 +63,38 @@ def test_solar_priority_prevents_grid_when_solar_allocated():
         "battery_analysis": {"average_soc": 50, "max_soc_threshold": 90},
     }
 
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.strategies.time.monotonic", lambda: 0
+    )
+    strategy.should_charge(context)
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.strategies.time.monotonic", lambda: 60
+    )
     should_charge, reason = strategy.should_charge(context)
     assert should_charge is False
     assert "solar power" in reason.lower()
 
 
-def test_solar_priority_uses_default_max_soc_when_missing():
+def test_solar_priority_uses_default_max_soc_when_missing(monkeypatch):
     """Missing max_soc_threshold should use the integration default, not a stale literal."""
     strategy = SolarPriorityStrategy()
     context = {
-        "power_allocation": {"solar_for_batteries": 0, "remaining_solar": 500},
+        "power_allocation": {"solar_for_batteries": 0, "remaining_solar": 1000},
         "battery_analysis": {"average_soc": DEFAULT_MAX_SOC - 5},
     }
 
     should_charge, reason = strategy.should_charge(context)
     assert should_charge is False
-    assert "preventing solar waste" in reason
+    assert reason == ""  # Significant solar must persist before taking over.
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.strategies.time.monotonic", lambda: 0
+    )
+    strategy.reset()
+    strategy.should_charge(context)
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.strategies.time.monotonic", lambda: 60
+    )
+    assert "solar power" in strategy.should_charge(context)[1]
 
 
 def test_very_low_price_charges_at_bottom_prices():
@@ -331,7 +347,7 @@ def test_strategy_manager_low_price_branches_use_stable_threshold_snapshot():
     assert price_analysis["is_low_price"] is False
 
 
-def test_strategy_manager_hard_blocks_grid_when_battery_solar_is_allocated():
+def test_strategy_manager_hard_blocks_grid_when_battery_solar_is_allocated(monkeypatch):
     """Allocated battery solar should stop later strategies from re-enabling grid charging."""
     manager = StrategyManager(use_dynamic_threshold=True)
     context = {
@@ -347,6 +363,13 @@ def test_strategy_manager_hard_blocks_grid_when_battery_solar_is_allocated():
         "config": {"emergency_soc_threshold": 15},
     }
 
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.strategies.time.monotonic", lambda: 0
+    )
+    manager.evaluate(context)
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.strategies.time.monotonic", lambda: 60
+    )
     should_charge, reason = manager.evaluate(context)
 
     assert should_charge is False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,6 +14,7 @@ from .const import (
     DEFAULT_EMERGENCY_SOC,
     DEFAULT_MAX_SOC,
     DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
+    DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
     DEFAULT_SOC_BUFFER_TARGET,
     DEFAULT_SOC_PRICE_MULTIPLIER_MAX,
     DEFAULT_VERY_LOW_PRICE_THRESHOLD,
@@ -51,36 +53,75 @@ class ChargingStrategy(ABC):
 class SolarPriorityStrategy(ChargingStrategy):
     """Prefer solar charging over grid."""
 
+    ENTER_SECONDS = 60.0
+    EXIT_SECONDS = 30.0
+    EXIT_RATIO = 0.8
+    MAX_SAMPLE_GAP_SECONDS = 90.0
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        """Discard takeover history after guards or interrupted observations."""
+        self._active = False
+        self._candidate_since = None
+        self._last_sample = None
+        self._signature = None
+
     def should_charge(self, context: dict[str, Any]) -> tuple[bool, str]:
-        """Check if solar should be used instead of grid."""
+        """Veto grid only after sustained, meaningful battery-available solar."""
         allocation = context.get("power_allocation", {})
         battery = context.get("battery_analysis", {})
-
-        allocated_solar = allocation.get("solar_for_batteries", 0)
-        remaining_solar = allocation.get("remaining_solar", 0)
-        average_soc = battery.get("average_soc")
+        settings = context.get("settings")
+        config = context.get("config", {}) or {}
+        threshold = _finite(getattr(settings, "significant_solar_threshold", None))
+        if threshold is None:
+            threshold = _finite(config.get("significant_solar_threshold"))
+        if threshold is None or threshold <= 0:
+            threshold = DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD
+        soc = _finite_soc(battery.get("average_soc"))
         max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
-
-        # If battery data unavailable, cannot determine solar priority
-        if average_soc is None:
+        near_full = (
+            soc is not None and soc >= max_soc - DEFAULT_ALGORITHM_THRESHOLDS.soc_buffer
+        )
+        allocated = max(0.0, _finite(allocation.get("solar_for_batteries")) or 0.0)
+        remaining = max(0.0, _finite(allocation.get("remaining_solar")) or 0.0)
+        # Count exportable surplus only near full; tiny leftovers cannot veto.
+        available = allocated + (remaining if near_full else 0.0)
+        now = time.monotonic()
+        signature = (threshold, max_soc, near_full)
+        if (
+            soc is None
+            or self._signature != signature
+            or (
+                self._last_sample is not None
+                and not 0 <= now - self._last_sample <= self.MAX_SAMPLE_GAP_SECONDS
+            )
+        ):
+            self.reset()
+        if soc is None:
             return False, ""
-
-        if allocated_solar > 0:
+        self._signature = signature
+        self._last_sample = now
+        transition = (
+            available < threshold * self.EXIT_RATIO
+            if self._active
+            else available >= threshold
+        )
+        if transition:
+            if self._candidate_since is None:
+                self._candidate_since = now
+            duration = self.EXIT_SECONDS if self._active else self.ENTER_SECONDS
+            if now - self._candidate_since >= duration:
+                self._active = not self._active
+                self._candidate_since = None
+        else:
+            self._candidate_since = None
+        if self._active:
             return (
                 False,
-                f"Using allocated solar power ({allocated_solar}W) for batteries instead of grid",
+                f"Using sustained solar power ({available:.0f}W) for batteries instead of grid",
             )
-
-        # Prevent solar waste when batteries nearly full
-        if (
-            remaining_solar > 0
-            and average_soc >= max_soc - DEFAULT_ALGORITHM_THRESHOLDS.soc_buffer
-        ):
-            return False, (
-                f"Battery {average_soc:.0f}% nearly full with {remaining_solar}W "
-                f"solar surplus - preventing solar waste"
-            )
-
         return False, ""
 
     def get_priority(self) -> int:
@@ -695,6 +736,12 @@ class StrategyManager:
         # Sort by priority
         self.strategies.sort(key=lambda s: s.get_priority())
 
+    def reset_solar_priority(self) -> None:
+        """Clear solar history when an outer safety/override guard bypasses us."""
+        for strategy in self.strategies:
+            if isinstance(strategy, SolarPriorityStrategy):
+                strategy.reset()
+
     def evaluate(self, context: dict[str, Any]) -> tuple[bool, str]:
         """Evaluate all strategies and return decision.
 
@@ -787,6 +834,7 @@ class StrategyManager:
             effective_threshold = base_threshold
 
         if current_price is not None and current_price > effective_threshold:
+            self.reset_solar_priority()
             # Price exceeds even the relaxed threshold
 
             # If battery SOC is unavailable, we cannot evaluate emergency override
@@ -831,6 +879,9 @@ class StrategyManager:
             self._last_trace = trace
             return False, guard_entry["reason"]
 
+        if average_soc is not None and average_soc <= emergency_threshold:
+            self.reset_solar_priority()
+
         # Store effective threshold info in context for strategies to use
         context["effective_threshold"] = effective_threshold
         context["soc_price_multiplier"] = soc_multiplier
@@ -846,6 +897,7 @@ class StrategyManager:
             emergency_threshold=emergency_threshold,
         )
         if deferral_reason:
+            self.reset_solar_priority()
             trace.append(
                 {
                     "strategy": "ForecastDeferralGuard",
@@ -891,6 +943,7 @@ class StrategyManager:
                         emergency_threshold,
                         reason,
                     )
+                    strategy.reset()
                     last_reason = reason
                 else:
                     _LOGGER.debug(

@@ -167,6 +167,9 @@ class OverrideRecalculator:
         """Refresh dependent power limits after manual overrides adjust charging flags."""
         from .decision_engine import CycleContext
 
+        if override_targets.intersection({"battery_grid_charging", "grid_setpoint"}):
+            self._engine.strategy_manager.reset_solar_priority()
+
         if not override_targets:
             return decision
 

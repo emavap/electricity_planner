@@ -52,6 +52,7 @@ class BatteryChargingDecisionCalculator:
         # runtime plans overlap.
         if ctx.arbitrage_mode_export_active:
             export_power = ctx.arbitrage_mode_export_power
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": False,
                 "battery_grid_charging_reason": (
@@ -79,6 +80,7 @@ class BatteryChargingDecisionCalculator:
             price_text = (
                 f"{current_price:.3f}€/kWh" if current_price is not None else "n/a"
             )
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": True,
                 "battery_grid_charging_reason": (
@@ -88,6 +90,7 @@ class BatteryChargingDecisionCalculator:
             }
 
         if battery_analysis.get("batteries_count", 0) == 0:
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": False,
                 "battery_grid_charging_reason": "No battery entities configured",
@@ -95,6 +98,7 @@ class BatteryChargingDecisionCalculator:
             }
 
         if not battery_analysis.get("batteries_available", True):
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": False,
                 "battery_grid_charging_reason": battery_analysis.get(
@@ -107,6 +111,7 @@ class BatteryChargingDecisionCalculator:
         if battery_analysis.get("batteries_full"):
             max_threshold = battery_analysis.get("max_soc_threshold", DEFAULT_MAX_SOC)
             average_soc = battery_analysis.get("average_soc", 0)
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": False,
                 "battery_grid_charging_reason": (
@@ -116,6 +121,7 @@ class BatteryChargingDecisionCalculator:
             }
 
         if not ctx.has_price_data:
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": False,
                 "battery_grid_charging_reason": "No price data available",
@@ -132,6 +138,7 @@ class BatteryChargingDecisionCalculator:
             and average_soc is not None
             and average_soc >= surplus_block_soc
         ):
+            self._strategy_manager.reset_solar_priority()
             return {
                 "battery_grid_charging": False,
                 "battery_grid_charging_reason": (
