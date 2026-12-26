@@ -11,18 +11,26 @@ from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.electricity_planner as integration
-from custom_components.electricity_planner import number, smart_charging, switch
+from custom_components.electricity_planner import (
+    number,
+    smart_charging,
+    strategies,
+    switch,
+)
 from custom_components.electricity_planner.const import (
     CONF_BATTERY_CAPACITIES,
     CONF_MAX_SOC_THRESHOLD,
+    CONF_MAX_SOC_THRESHOLD_SOLAR,
     CONF_MIN_SOC_THRESHOLD,
     CONF_NORDPOOL_CONFIG_ENTRY,
+    CONF_PHASE_CONSUMPTION_ENTITY,
     CONF_SMART_CHARGE_ENABLED,
     CONF_SMART_CHARGE_MAX_SOC,
     CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
     CONF_SOLAR_FORECAST_TODAY_ENTITY,
     CONF_TRANSPORT_COST_DAY,
     DOMAIN,
+    PHASE_MODE_THREE,
     SMART_CHARGE_DEFAULTS,
     SMART_CHARGE_LIMITS,
 )
@@ -217,13 +225,105 @@ async def test_does_not_start_for_the_last_few_percent(smart):
     assert "full enough" in data["battery_grid_charging_reason"]
 
 
-async def test_significant_solar_wins(smart):
-    coordinator = smart.build()
-    await _refresh(coordinator)
-    smart.site.set("sensor.solar_production", 4000)
-    data = await _refresh(coordinator)
+async def test_only_sustained_solar_stops_charging(smart, monkeypatch):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(strategies.time, "monotonic", lambda: clock.now)
+    coordinator = smart.build(**{CONF_MAX_SOC_THRESHOLD_SOLAR: 90})
+
+    async def step(solar):
+        clock.now += 10
+        smart.site.set("sensor.solar_production", solar)
+        return await _refresh(coordinator)
+
+    # Clouds around the threshold: the setpoint must not jump on every update.
+    seen = {(await step(watts))["battery_grid_charging"] for watts in (1400, 1700) * 6}
+    assert seen == {True}
+    for _ in range(8):
+        data = await step(4000)
     assert data["battery_grid_charging"] is False
-    assert "solar surplus" in data["battery_grid_charging_reason"]
+    assert "solar" in data["battery_grid_charging_reason"]
+
+
+async def test_car_leaves_room_for_the_house_while_the_reserve_is_held(smart):
+    smart.prices = lambda start: (
+        USUAL * 3 if start < NOW + timedelta(hours=6) else USUAL
+    )
+    smart.site.set("sensor.battery_soc_1", 20)
+    smart.site.set("sensor.house_consumption", 1500)
+    smart.site.set("sensor.car_power", 3600)
+    coordinator = smart.build()
+    coordinator._manual_overrides["car_grid_charging"] = {
+        "value": True,
+        "reason": "car",
+        "set_at": NOW,
+        "expires_at": None,
+    }
+    data = await _refresh(coordinator)
+    assert data["battery_reserve_hold"] is True
+    assert data["charger_limit"] == 2100
+    # The car follows its new limit; car and house then fit under the limit.
+    assert data["grid_setpoint"] == 3600
+
+
+async def test_hold_bridges_a_short_load_dropout_only(smart):
+    smart.prices = lambda start: (
+        USUAL * 3 if start < NOW + timedelta(hours=6) else USUAL
+    )
+    smart.site.set("sensor.battery_soc_1", 20)
+    smart.site.set("sensor.house_consumption", 1200)
+    coordinator = smart.build()
+    assert (await _refresh(coordinator))["grid_setpoint"] == 1200
+    smart.site.hass.states._states.pop("sensor.house_consumption")
+    assert (await _refresh(coordinator))["grid_setpoint"] == 1200
+    planner = coordinator._smart_charging_planner
+    planner._load_reading = (1200.0, NOW - timedelta(minutes=5))
+    data = await _refresh(coordinator)
+    assert data["battery_reserve_hold"] is False
+    assert data["grid_setpoint"] == 0
+
+
+async def test_load_peak_at_the_decision_does_not_block_charging(smart):
+    smart.site.set("sensor.house_consumption", 5800)
+    data = await _refresh(smart.build())
+    assert data["battery_grid_charging"] is True
+    assert data["grid_setpoint"] <= 3600
+
+
+async def test_yesterdays_total_does_not_replace_the_stored_forecast(smart):
+    coordinator = smart.build()
+    planner = coordinator._smart_charging_planner
+    planner._forecasts = {NOW.date(): (3.0, NOW - timedelta(minutes=10))}
+    state = smart.site.hass.states._states["sensor.solar_today"]
+    state.state = "35"
+    state.last_updated = NOW - timedelta(days=1)
+    assert (await planner._async_solar(NOW))[NOW.date()] == 3.0
+    state.last_updated = NOW
+    assert (await planner._async_solar(NOW))[NOW.date()] == 35.0
+
+
+async def test_three_phase_adds_the_load_history_of_all_phases(smart):
+    phases = {
+        f"phase_{n}": {CONF_PHASE_CONSUMPTION_ENTITY: f"sensor.consumption_{n}"}
+        for n in (1, 2, 3)
+    }
+    coordinator = smart.build(phase_mode=PHASE_MODE_THREE, phases=phases)
+    planner = coordinator._smart_charging_planner
+    await planner._async_refresh_statistics(NOW)
+    assert planner._load_profile(NOW)(NOW) == pytest.approx(1.8)
+
+
+async def test_missing_statistics_name_the_sensor(smart, monkeypatch):
+    real = smart_charging.SmartChargingPlanner._async_read_statistics
+
+    async def partly(self, entity_ids, start, end):
+        rows = await real(self, entity_ids, start, end)
+        return {**rows, "sensor.house_consumption": []}
+
+    monkeypatch.setattr(
+        smart_charging.SmartChargingPlanner, "_async_read_statistics", partly
+    )
+    plan = (await _refresh(smart.build()))["smart_charge_plan"]
+    assert "sensor.house_consumption" in plan["reason"]
 
 
 async def test_reserve_lets_the_grid_supply_the_house_below_the_limit(smart):

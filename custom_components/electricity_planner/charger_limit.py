@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DEFAULT_MAX_SOC
 from .defaults import DEFAULT_SYSTEM_LIMITS
+from .grid_setpoint import reserve_hold_load_w
 from .grid_signs import sensor_grid_to_planner_power
 
 if TYPE_CHECKING:
@@ -302,6 +303,9 @@ class ChargerLimitCalculator:
 
         monthly_peak = ctx.monthly_grid_peak
         max_setpoint = self._get_grid_allowance(monthly_peak)
+        # While the battery keeps its peak reserve, the grid also has to supply the
+        # house. Without this the car takes the whole allowance and drains it.
+        max_setpoint = max(0, max_setpoint - int(reserve_hold_load_w(ctx)))
         grid_allowance = max_setpoint if car_grid_import_allowed else 0
 
         battery_grid_charging = ctx.battery_grid_charging

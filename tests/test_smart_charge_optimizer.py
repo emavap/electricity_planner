@@ -85,6 +85,22 @@ def test_reserve_is_refilled_at_an_ordinary_price_but_not_in_a_peak():
     assert not optimize(3, _slots((0.60, 8), (0.28, 88)), PARAMS).charge
 
 
+def test_house_load_comes_out_of_the_charging_power_on_a_large_connection():
+    """The setpoint is total import, capped by the battery power."""
+    params = replace(PARAMS, grid_limit_kw=7.2)
+    slot = SmartChargeSlot(1.0, 0.1, 0.02, 3.0, 0.0)
+    assert simulate_slot(10, True, slot, params)[1] == pytest.approx(1.5)
+
+
+def test_an_emptier_battery_never_refuses_what_a_fuller_one_accepts():
+    for hours in (6, 8, 11):
+        slots = _slots((0.16, 4), (0.19, hours * 4 - 4))
+        charges = [
+            optimize(30 * soc / 100, slots, PARAMS).charge for soc in (6, 10, 15)
+        ]
+        assert charges == sorted(charges, reverse=True)
+
+
 def test_house_never_uses_the_reserve():
     slot = SmartChargeSlot(1.0, 0.6, 0.02, 3.0, 0.0)
     assert simulate_slot(6.0, False, slot, PARAMS)[0] == 6.0

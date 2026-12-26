@@ -108,7 +108,7 @@ class BatteryChargingDecisionCalculator:
                 "strategy_trace": [],
             }
 
-        smart = self._decide_smart(battery_analysis, power_analysis, ctx)
+        smart = self._decide_smart(battery_analysis, power_allocation, ctx)
         if smart is not None:
             return smart
 
@@ -186,7 +186,7 @@ class BatteryChargingDecisionCalculator:
     def _decide_smart(
         self,
         battery_analysis: dict[str, Any],
-        power_analysis: dict[str, Any],
+        power_allocation: dict[str, Any],
         ctx: "CycleContext",
     ) -> dict[str, Any] | None:
         """Return the smart plan's decision, or None to use the strategies.
@@ -202,16 +202,24 @@ class BatteryChargingDecisionCalculator:
         if average_soc is None or average_soc <= self._settings.emergency_soc_threshold:
             return None
 
+        # The solar check needs an unbroken series of samples to tell sustained sun
+        # from passing clouds, so it runs every cycle.
+        solar_reason = self._strategy_manager.solar_takeover(
+            {
+                "power_allocation": power_allocation,
+                "battery_analysis": battery_analysis,
+                "config": self._config,
+                "settings": self._settings,
+            }
+        )
         charge = bool(plan.get("charge"))
         reason = plan.get("reason") or "Smart grid charging"
-        if charge and power_analysis.get("significant_solar_surplus", False):
-            surplus = power_analysis.get("solar_surplus", 0)
+        if charge and solar_reason:
             charge = False
-            reason = f"Smart: {surplus:.0f}W solar surplus charges the battery"
+            reason = f"Smart: {solar_reason}"
         hold = bool(plan.get("hold")) and not charge
         if hold:
             reason = f"{reason}; {plan['hold_reason']}"
-        self._strategy_manager.reset_solar_priority()
         return {
             "battery_grid_charging": charge,
             "battery_grid_charging_reason": reason,

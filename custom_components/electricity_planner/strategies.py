@@ -742,6 +742,13 @@ class StrategyManager:
             if isinstance(strategy, SolarPriorityStrategy):
                 strategy.reset()
 
+    def solar_takeover(self, context: dict[str, Any]) -> str:
+        """Return why sustained solar replaces grid charging, or an empty string."""
+        for strategy in self.strategies:
+            if isinstance(strategy, SolarPriorityStrategy):
+                return strategy.should_charge(context)[1]
+        return ""
+
     def evaluate(self, context: dict[str, Any]) -> tuple[bool, str]:
         """Evaluate all strategies and return decision.
 

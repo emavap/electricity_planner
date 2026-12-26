@@ -73,8 +73,9 @@ def simulate_slot(
     if charge and net > -SOLAR_SURPLUS_KW:
         room = params.capacity_kwh * params.max_soc / 100 - energy
         power = min(
-            params.max_charge_kw,
-            params.grid_limit_kw - max(net, 0.0) - slot.car_kw,
+            # The setpoint is total import, so the house comes out of the charge.
+            min(params.max_charge_kw, params.grid_limit_kw - slot.car_kw)
+            - max(net, 0.0),
             room / one_way / hours,
         )
         if power > _EPSILON:
@@ -131,8 +132,7 @@ def optimize(
         return cost + interpolate(after, new_level), new_level
 
     value = [
-        -max(0.0, index * width - reserve) * one_way * params.future_price
-        for index in range(points + 1)
+        -index * width * one_way * params.future_price for index in range(points + 1)
     ]
     after_slot: list[list[float]] = [value] * len(slots)
     for number in range(len(slots) - 1, 0, -1):

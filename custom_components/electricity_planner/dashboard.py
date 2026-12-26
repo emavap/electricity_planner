@@ -31,7 +31,16 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
-from .const import CONF_PHASE_MODE, DOMAIN, PHASE_MODE_SINGLE, PHASE_MODE_THREE
+from .const import (
+    CONF_ARBITRAGE_DEGRADATION_COST,
+    CONF_ARBITRAGE_MINIMUM_PROFIT,
+    CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
+    CONF_PHASE_MODE,
+    DOMAIN,
+    PHASE_MODE_SINGLE,
+    PHASE_MODE_THREE,
+    SMART_CHARGE_DEFAULTS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,7 +48,7 @@ MANAGED_KEY = "electricity_planner_managed"
 # MUST be bumped whenever dashboard_template.yaml or the 3-phase appendix
 # changes so existing installs re-save on next reload. The deep-diff in
 # _save_dashboard is a defence-in-depth; this stamp is the primary signal.
-MANAGED_VERSION = 36  # Three-phase appendix: native rows + phase setpoint entities
+MANAGED_VERSION = 37  # Smart grid charging controls
 TEMPLATE_FILENAME = "dashboard_template.yaml"
 THREE_PHASE_APPENDIX_FILENAME = "dashboard_template_3phase_appendix.yaml"
 
@@ -62,6 +71,16 @@ class EntityReference:
 
 
 ENTITY_REFERENCES: tuple[EntityReference, ...] = (
+    *(
+        EntityReference(f"number.electricity_planner_{key}", key)
+        for key in (
+            *SMART_CHARGE_DEFAULTS,
+            CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
+            CONF_ARBITRAGE_DEGRADATION_COST,
+            CONF_ARBITRAGE_MINIMUM_PROFIT,
+        )
+    ),
+    EntityReference("switch.electricity_planner_smart_grid_charging", "smart_charging"),
     EntityReference(
         "binary_sensor.electricity_planner_battery_charge_from_grid",
         "battery_grid_charging",

@@ -44,6 +44,9 @@ The switch shows the present plan in its attributes.
   follows the house load up to the import limit, so the battery rests and only
   supplies what exceeds the limit. `battery_grid_charging` stays off meanwhile.
   *Disable Battery Charging* also ends this.
+- While the reserve is held, the car gets the import limit minus the house load.
+- With a second battery that also discharges, some of its energy moves into the
+  main battery during a hold. The planner has no reading of that power.
 - In winter the battery is at its reserve more often, because charging at an
   ordinary price costs more than it saves.
 - Unchanged and stronger than the plan: *Disable Battery Charging*, manual
@@ -53,6 +56,12 @@ The switch shows the present plan in its attributes.
 - Needed: Nord Pool prices, hourly statistics of the price and house consumption
   sensors, and solar forecast sensors for today and tomorrow. If one is missing,
   the ordinary rules decide and the reason says so.
+
+## Also fixed
+
+- Dashboards of installations with another title or renamed entities: the three
+  arbitrage cost numbers pointed to entities that did not exist.
+- The number tests run on Home Assistant 2026.10 and later.
 
 ## Rollback
 

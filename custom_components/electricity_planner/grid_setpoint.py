@@ -50,6 +50,14 @@ def _safe_optional_float(value: Any) -> float | None:
         return None
 
 
+def reserve_hold_load_w(ctx: "CycleContext") -> float:
+    """Return the house load the grid supplies while the battery reserve is held."""
+    if not getattr(ctx, "battery_reserve_hold", False):
+        return 0.0
+    load = _safe_optional_float(ctx.smart_charge_plan.get("hold_load_w")) or 0.0
+    return max(0.0, load - ctx.solar_production)
+
+
 class GridSetpointCalculator:
     """Calculate grid setpoint and its monthly-peak context."""
 
@@ -303,7 +311,7 @@ class GridSetpointCalculator:
         if reserve_hold:
             # Import what the house uses, up to the limit. The battery then rests
             # and only supplies what exceeds the limit: the peak.
-            house_need = max(0.0, ctx.house_consumption - ctx.solar_production)
+            house_need = reserve_hold_load_w(ctx)
             house_need = round(house_need / _HOLD_STEP_W) * _HOLD_STEP_W
             battery_grid_need = int(
                 min(house_need, max(0, max_setpoint - car_grid_need))

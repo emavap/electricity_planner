@@ -9,11 +9,19 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytz
-from homeassistant.components.number import async_set_value as async_number_set_value
 from homeassistant.core import ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+try:  # Home Assistant 2026.10 and later
+    from homeassistant.components.number.services import (
+        _async_set_value as async_number_set_value,
+    )
+except ImportError:
+    from homeassistant.components.number import (
+        async_set_value as async_number_set_value,
+    )
 
 from custom_components.electricity_planner import coordinator as coordinator_module
 from custom_components.electricity_planner.const import (
