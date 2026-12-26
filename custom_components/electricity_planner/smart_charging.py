@@ -343,7 +343,6 @@ class SmartChargingPlanner:
                 )
             )
 
-        config = coordinator.config
         maximum = self.setting(CONF_SMART_CHARGE_MAX_SOC)
         params = SmartChargeParams(
             capacity_kwh=battery["capacity"],

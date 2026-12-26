@@ -244,6 +244,22 @@ async def test_only_sustained_solar_stops_charging(smart, monkeypatch):
     assert "solar" in data["battery_grid_charging_reason"]
 
 
+async def test_steady_sun_changes_the_decision_only_once(smart, monkeypatch):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(strategies.time, "monotonic", lambda: clock.now)
+    coordinator = smart.build(
+        **{CONF_MAX_SOC_THRESHOLD: 70, CONF_MAX_SOC_THRESHOLD_SOLAR: 90}
+    )
+    smart.site.set("sensor.solar_production", 3000)
+    decisions = []
+    for _ in range(60):
+        clock.now += 10
+        decisions.append((await _refresh(coordinator))["battery_grid_charging"])
+    assert decisions[0] is True
+    assert decisions[-1] is False
+    assert sum(a != b for a, b in zip(decisions, decisions[1:])) == 1
+
+
 async def test_car_leaves_room_for_the_house_while_the_reserve_is_held(smart):
     smart.prices = lambda start: (
         USUAL * 3 if start < NOW + timedelta(hours=6) else USUAL

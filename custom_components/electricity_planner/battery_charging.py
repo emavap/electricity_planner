@@ -207,7 +207,12 @@ class BatteryChargingDecisionCalculator:
         solar_reason = self._strategy_manager.solar_takeover(
             {
                 "power_allocation": power_allocation,
-                "battery_analysis": battery_analysis,
+                # The configured limit: the effective one moves with the charging
+                # state, which would restart the solar timing on every change.
+                "battery_analysis": {
+                    **battery_analysis,
+                    "max_soc_threshold": self._settings.max_soc_threshold,
+                },
                 "config": self._config,
                 "settings": self._settings,
             }
