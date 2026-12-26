@@ -29,10 +29,7 @@ import custom_components.electricity_planner as integration
 from custom_components.electricity_planner import (
     decision_engine as decision_engine_module,
 )
-from custom_components.electricity_planner import (
-    nordpool_service,
-    number,
-)
+from custom_components.electricity_planner import nordpool_service, number
 from custom_components.electricity_planner.const import (
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
