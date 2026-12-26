@@ -773,7 +773,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             and intent["credit_kwh"] > _ENERGY_LEDGER_TOLERANCE_KWH
         ):
             # One SOC step may span a price change.  How it splits is unknown,
-            # so it carries the dearer price and can never be sold too cheaply.
+            # so it carries the dearer price to avoid selling it too cheaply.
             intent["buy_cost"] = max(intent["buy_cost"], previous["buy_cost"])
 
     def _attribute_ledger_charge(

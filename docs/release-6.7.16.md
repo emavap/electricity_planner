@@ -32,8 +32,8 @@ Config schema stays at 24 and the stored files keep their format.
 
 ## Robustness and speed
 
-- `after_dependencies: nordpool`; a Nord Pool service that is not ready is retried
-  on the next refresh instead of sleeping inside the current one.
+- A Nord Pool service that is not ready is retried on the next refresh instead of
+  sleeping inside the current one.
 - Four arbitrage number entities no longer reload the whole integration.
 - A failed first refresh no longer leaves an active listener behind.
 - Outage warnings are logged once per outage.

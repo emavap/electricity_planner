@@ -2,7 +2,7 @@
 
 All of them fail on v6.7.15, except the control cases that guard against
 over-correction (a real grid session continues, ``inf`` price, unregistered
-service).
+service, a Nord Pool that cannot be set up).
 """
 
 from __future__ import annotations
@@ -10,15 +10,20 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ServiceNotFound, ServiceValidationError
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockModule,
+    mock_integration,
+)
 
 import custom_components.electricity_planner as integration
 from custom_components.electricity_planner import (
@@ -379,11 +384,33 @@ def test_ledger_prices_later_steps_at_their_own_price(monkeypatch):
 # --- startup and outages ----------------------------------------------------
 
 
-def test_nord_pool_is_set_up_before_the_planner():
-    manifest = json.loads(
-        (Path(integration.__file__).parent / "manifest.json").read_text()
+async def test_planner_loads_when_nord_pool_cannot(
+    hass, enable_custom_integrations, monkeypatch
+):
+    """A broken Nord Pool must not take the fail-safe outputs down with it."""
+    mock_integration(
+        hass, MockModule("nordpool", requirements=["planner-test-missing==0"])
     )
-    assert "nordpool" in manifest["after_dependencies"]
+    hass.config.skip_pip = False
+    monkeypatch.setattr(
+        "homeassistant.requirements.pkg_util.is_installed",
+        lambda requirement: "planner-test-missing" not in requirement,
+    )
+    monkeypatch.setattr(
+        "homeassistant.requirements.pkg_util.install_package", lambda *a, **kw: False
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**_base_config(), CONF_NORDPOOL_CONFIG_ENTRY: "np"},
+        version=integration.CURRENT_VERSION,
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 @pytest.mark.parametrize(
