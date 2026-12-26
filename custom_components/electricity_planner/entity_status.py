@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -46,6 +47,15 @@ _LOGGER = logging.getLogger(__name__)
 _NUMERIC_PREFIX_RE = re.compile(r"^\s*([-+]?\d+(?:[.,]\d+)?)")
 
 
+def _finite_or_none(value: float) -> float | None:
+    """Treat NaN and infinity as "no reading".
+
+    A template sensor can publish ``nan``.  Every comparison with NaN is
+    False, so a NaN price would slip past ``price > threshold`` guards.
+    """
+    return value if isfinite(value) else None
+
+
 class EntityStatusReporter:
     """Reads numeric entity states and produces diagnostic status reports."""
 
@@ -63,7 +73,7 @@ class EntityStatusReporter:
 
         raw_value = str(state.state).strip()
         try:
-            return float(raw_value)
+            return _finite_or_none(float(raw_value))
         except (ValueError, TypeError):
             # Accept common localized/unit-appended variants like "13,2" or "13.2 kWh".
             match = _NUMERIC_PREFIX_RE.match(raw_value)

@@ -1673,6 +1673,8 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         self._attr_device_class = None
         self._attr_native_unit_of_measurement = None
         self._cached_attribute_signature: tuple[Any, ...] | None = None
+        # Keeps the source containers alive: ``id()`` values are reused.
+        self._cached_sources: tuple[Any, ...] = ()
         self._cached_attributes: dict[str, Any] | None = None
         self._cached_attributes_last_update: str | None = None
 
@@ -1780,7 +1782,8 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         # budget even for 15-minute Nord Pool data (~180 intervals across two
         # days otherwise). Dashboard chart only reads the ``data`` array, so
         # the cap preferentially retains the most recent + forward intervals.
-        history_cutoff = now - timedelta(hours=6)
+        # Aligned to the quarter hour so refetched prices give the same window.
+        history_cutoff = now - timedelta(hours=6, seconds=now.timestamp() % 900)
         recent_prices: list[dict[str, Any]] = []
         for price_entry in combined_prices:
             start_raw = price_entry.get("start")
@@ -1796,7 +1799,6 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         if len(limited_prices) > _MAX_RECORDER_INTERVALS:
             limited_prices = limited_prices[-_MAX_RECORDER_INTERVALS:]
 
-        self._cached_attributes_last_update = now.isoformat()
         attributes = {
             "data": limited_prices,  # Limited price data for ApexCharts (already in €/kWh)
             "today_available": prices_today is not None,
@@ -1817,9 +1819,23 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
                 else False if transport_status in ("pending_history", "error") else None
             ),
             "transport_cost_status": transport_status,
-            "last_update": self._cached_attributes_last_update,
         }
+        # The recorder stores a new copy of this ~14 kB payload whenever any
+        # attribute differs, so the timestamp only moves with the prices.
+        previous = {
+            key: value
+            for key, value in (self._cached_attributes or {}).items()
+            if key != "last_update"
+        }
+        if self._cached_attributes_last_update is None or previous != attributes:
+            self._cached_attributes_last_update = now.isoformat()
+        attributes["last_update"] = self._cached_attributes_last_update
         self._cached_attribute_signature = signature
+        self._cached_sources = (
+            prices_today,
+            prices_tomorrow,
+            self.coordinator.data.get("transport_cost_lookup"),
+        )
         self._cached_attributes = attributes
         return dict(attributes)
 
@@ -1833,10 +1849,10 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
     ) -> tuple[Any, ...]:
         """Return a cheap identity-based key for the rendered attribute payload.
 
-        ``DataUpdateCoordinator`` replaces ``coordinator.data`` wholesale on
-        every refresh, so its ``id()`` plus the ids of the major nested
-        containers is enough to detect a refresh without serialising any
-        contents. Mutable scalars on the data dict that the test suite may
+        The price service returns the same objects until its cache expires, so
+        their ids detect new prices without serialising any contents. The
+        quarter hour is included because the history window moves with it.
+        Mutable scalars on the data dict that the test suite may
         flip in-place (transport status / current cost) are included as
         plain values so they still trigger a recompute.
         ``transport_lookup`` here can be a freshly-allocated empty list (the
@@ -1844,9 +1860,10 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         keep identity stable across calls when no lookup is configured.
         """
         coordinator_data = self.coordinator.data
-        stored_lookup = coordinator_data.get("transport_cost_lookup")
+        # An empty lookup is a new list on every refresh; treat it as "none".
+        stored_lookup = coordinator_data.get("transport_cost_lookup") or None
         return (
-            id(coordinator_data),
+            int(now.timestamp() // 900),
             id(prices_today),
             id(prices_tomorrow),
             id(stored_lookup),

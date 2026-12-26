@@ -325,9 +325,17 @@ class InverterDeratingCalculator:
                 }
 
             if export_above_band:
-                target = solar_production_w - (
-                    max(export_power_w, smoothed_export_power_w) - export_limit_w
+                # The average decides *whether* to curtail; the present operating
+                # point decides *how far*.  Subtracting the average would cut
+                # again for export that earlier cuts already removed and wind
+                # the inverter down to zero until the window has drained.
+                target = solar_production_w + grid_power_w + export_limit_w
+                holding = (
+                    not current_export_above_band and previous_target_w is not None
                 )
+                if holding:
+                    # Already corrected: wait for the average, never reopen here.
+                    target = min(target, previous_target_w)
                 target = max(0.0, min(float(max_inverter_power), target))
                 export_for_derating_w = max(export_power_w, smoothed_export_power_w)
                 if using_rolling_export_average:
@@ -341,7 +349,11 @@ class InverterDeratingCalculator:
                 reason = (
                     f"Feed-in blocked and {export_description} > "
                     f"{upper_export_w:.0f}W - "
-                    f"reduce from current solar {solar_production_w:.0f}W toward {export_limit_w}W export"
+                    + (
+                        "export is already corrected, hold the cap until the average follows"
+                        if holding
+                        else f"reduce from current solar {solar_production_w:.0f}W toward {export_limit_w}W export"
+                    )
                 )
                 response = {
                     "inverter_derating_target": int(target),

@@ -6,10 +6,11 @@
   "codeowners": ["@emavap"],
   "config_flow": true,
   "dependencies": [],
+  "after_dependencies": ["nordpool"],
   "documentation": "https://github.com/emavap/electricity_planner",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/emavap/electricity_planner/issues",
   "requirements": ["aiohttp>=3.8.0"],
-  "version": "6.7.15"
+  "version": "6.7.16"
 }

@@ -1,9 +1,11 @@
 # Electricity Planner
 
-**Version 6.7.15** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.7.16** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
+> Release note for v6.7.16: safety, money and startup fixes from a full code review; no strategy, threshold or default changed. Non-finite readings (`nan`) now count as missing and fail closed. A missing house-load reading no longer turns all PV into surplus. The EV limit never exceeds `max_grid_power`. A solar-only EV session no longer skips the minimum low-price window when the price drops. Export curtailment no longer winds PV down to zero. The planner starts after Nord Pool and no longer stalls while Nord Pool is not ready. Recorder and CPU load are lower. Details and rollback: `docs/release-6.7.16.md`. No config migration is required.
+>
 > Release note for v6.7.15: small solar allocations no longer interrupt otherwise allowed battery grid/buffer charging. Solar-only takeover requires 60 seconds at the configured significant-solar threshold; grid charging resumes after 30 seconds below 80% of that threshold. Near-full leftovers follow the same meaningful-solar rule. Immediate safety, SOC and price guards and emergency charging remain intact. No config migration is required.
 >
 > Release note for v6.7.13: fixes inverted price relaxation when thresholds are negative: low-SOC battery charging and EV permissive mode now raise the accepted price ceiling instead of tightening it. Positive thresholds retain their existing behavior and zero stays zero. Overnight solar forecasts now reject caches that do not describe today, preventing stale sunny-day SOC limits after extended sensor outages. Emergency SOC behavior and existing safety limits are unchanged. No config migration is required.

@@ -21,8 +21,12 @@ from .const import (
     ATTR_GRID_SETPOINT_OVERRIDE,
     ATTR_REASON,
     ATTR_TARGET,
+    CONF_ARBITRAGE_DEGRADATION_COST,
+    CONF_ARBITRAGE_MINIMUM_PROFIT,
     CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
     CONF_ARBITRAGE_MODE_RESERVE_SOC,
+    CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
+    CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
     CONF_MAX_SOC_THRESHOLD,
     CONF_MAX_SOC_THRESHOLD_SOLAR,
     CONF_MAX_SOC_THRESHOLD_SUNNY,
@@ -120,8 +124,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_migrate_entry(hass, entry)
 
     coordinator = ElectricityPlannerCoordinator(hass, entry)
-    await coordinator.async_initialize_persistent_state()
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_initialize_persistent_state()
+        await coordinator.async_config_entry_first_refresh()
+    except BaseException:
+        # Home Assistant retries the setup with a new coordinator; this one
+        # must not keep refreshing on every entity change.
+        if coordinator._entity_unsub:
+            coordinator._entity_unsub()
+            coordinator._entity_unsub = None
+        raise
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
@@ -263,7 +275,13 @@ async def _async_migrate_entity_ids(
 
 # Options that can be updated without requiring a full reload
 # These are applied immediately via coordinator.config and decision_engine.refresh_settings()
+# Every live number entity belongs here: Home Assistant runs the update listener
+# before the entity has applied its value, so a missing key forces a reload.
 LIVE_UPDATE_OPTIONS = {
+    CONF_ARBITRAGE_DEGRADATION_COST,
+    CONF_ARBITRAGE_MINIMUM_PROFIT,
+    CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
+    CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
     CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
     CONF_ARBITRAGE_MODE_RESERVE_SOC,
     CONF_MAX_SOC_THRESHOLD,

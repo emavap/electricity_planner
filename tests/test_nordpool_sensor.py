@@ -448,7 +448,11 @@ def test_extra_state_attributes_reuses_cached_payload_until_inputs_change(
 def test_extra_state_attributes_invalidates_when_data_dict_replaced(
     fake_coordinator, fake_entry, monkeypatch
 ):
-    """Wholesale replacement of ``coordinator.data`` (the production path) must refresh."""
+    """New prices must refresh the payload; equal prices must leave it untouched.
+
+    ``last_update`` used to move on every refresh, which made the recorder store
+    the whole price list again each time.
+    """
     from datetime import datetime, timedelta, timezone
 
     first_now = datetime(2025, 10, 14, 12, 0, tzinfo=timezone.utc)
@@ -481,8 +485,18 @@ def test_extra_state_attributes_invalidates_when_data_dict_replaced(
     current_now = second_now
     second_attrs = sensor.extra_state_attributes
 
-    assert second_attrs["last_update"] == second_now.isoformat()
-    assert second_attrs["last_update"] != first_attrs["last_update"]
+    assert second_attrs == first_attrs
+
+    fake_coordinator.data = {
+        **fake_coordinator.data,
+        "nordpool_prices_today": {
+            "BE": [{"start": "2025-10-14T10:00:00+00:00", "price": 120.0}]
+        },
+    }
+    third_attrs = sensor.extra_state_attributes
+
+    assert third_attrs["data"] != first_attrs["data"]
+    assert third_attrs["last_update"] == second_now.isoformat()
 
 
 def test_extra_state_attributes_handles_different_price_keys(

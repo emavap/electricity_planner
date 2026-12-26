@@ -205,6 +205,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
         # Entity listener unsubscribe callback (set in _setup_entity_tracking)
         self._entity_unsub: callback | None = None
+        self._unavailable_batteries_logged: set[str] = set()
         self._tracked_entity_ids: set[str] = set()
 
         # Permissive mode state (controlled via switch entity, persisted across updates)
@@ -228,6 +229,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         self._transport_cost_last_log: str | None = None
 
         # Car charging state tracking for hysteresis
+        # A solar-only session is authorized but is not a grid session: it must
+        # still pass the minimum-window check before it may import.
+        self._previous_car_grid_session: bool = False
         self._previous_car_charging: bool = False
         self._previous_battery_grid_charging: bool = False
         self._battery_grid_charging_changed_at: datetime | None = None
@@ -734,7 +738,43 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         self._ledger_last_energy_kwh = total
         self._ledger_last_observed_at = now
         self._ledger_baseline_at = now
+        self._restart_ledger_intent_credit(now)
         self._schedule_energy_ledger_save()
+
+    def _restart_ledger_intent_credit(self, now: datetime) -> None:
+        """Start crediting the current command from the new energy baseline."""
+        intent = self._ledger_charge_intent
+        if intent is not None:
+            intent.update(credit_kwh=0.0, at=now)
+
+    def _set_ledger_charge_intent(self, intent: dict[str, Any] | None) -> None:
+        """Replace the intent, keeping the credit of an uninterrupted source.
+
+        The command is re-issued on every refresh, while a SOC sensor may need
+        several refreshes to show one step.  The energy all those commands
+        could deliver since the baseline is therefore accumulated.  Any gap or
+        change of source starts from zero.
+        """
+        previous = self._ledger_charge_intent
+        self._ledger_charge_intent = intent
+        if intent is None:
+            return
+        intent["credit_kwh"] = 0.0
+        if previous is None or previous["origin"] is not intent["origin"]:
+            return
+        elapsed = (intent["at"] - previous["at"]).total_seconds()
+        if not 0 <= elapsed <= _ENERGY_LEDGER_MAX_ATTRIBUTION_GAP_SECONDS:
+            return
+        intent["credit_kwh"] = (
+            previous["credit_kwh"] + previous["power_w"] / 1000.0 * elapsed / 3600.0
+        )
+        if (
+            intent["origin"] is EnergyOrigin.GRID
+            and intent["credit_kwh"] > _ENERGY_LEDGER_TOLERANCE_KWH
+        ):
+            # One SOC step may span a price change.  How it splits is unknown,
+            # so it carries the dearer price and can never be sold too cheaply.
+            intent["buy_cost"] = max(intent["buy_cost"], previous["buy_cost"])
 
     def _attribute_ledger_charge(
         self, delta_kwh: float, now: datetime, elapsed_seconds: float | None
@@ -767,13 +807,13 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         # several refreshes.  Anything beyond the smaller window came from
         # somewhere else and is stacked on top as unknown, where it blocks the
         # attributed energy below it until it is discharged again.
+        # A command that was re-issued without interruption carries the energy it
+        # could deliver since the baseline in ``credit_kwh``.
         attributable_seconds = min(elapsed_seconds, intent_age_seconds)
         deliverable_kwh = (
-            intent["power_w"]
-            / 1000.0
-            * (attributable_seconds / 3600.0)
-            * _ENERGY_LEDGER_POWER_TOLERANCE
-        )
+            intent["credit_kwh"]
+            + intent["power_w"] / 1000.0 * (attributable_seconds / 3600.0)
+        ) * _ENERGY_LEDGER_POWER_TOLERANCE
         attributed = min(delta_kwh, max(0.0, deliverable_kwh))
         if attributed <= _ENERGY_LEDGER_TOLERANCE_KWH:
             self._energy_ledger.add(EnergyOrigin.UNKNOWN, delta_kwh)
@@ -862,7 +902,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         unattributed rather than being credited to solar.
         """
         if "battery_grid_charging" in (override_targets or ()):
-            self._ledger_charge_intent = None
+            self._set_ledger_charge_intent(None)
             return
 
         now = dt_util.utcnow()
@@ -874,28 +914,32 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 # The automatic decision and the command that will actually be
                 # applied disagree, so neither proves what the battery is being
                 # charged with.
-                self._ledger_charge_intent = None
+                self._set_ledger_charge_intent(None)
                 return
             buy_cost = self._ledger_all_in_buy_cost(data.get("price_analysis") or {})
             if buy_cost is None:
                 # Without a trusted all-in price the lot cannot be priced, and
                 # an unpriced grid lot must never be sold.
-                self._ledger_charge_intent = None
+                self._set_ledger_charge_intent(None)
                 return
-            self._ledger_charge_intent = {
-                "at": now,
-                "origin": EnergyOrigin.GRID,
-                # Negative all-in prices are kept with their sign.
-                "buy_cost": buy_cost,
-                "power_w": float(
-                    self.config.get(CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER)
-                    or 0.0
-                ),
-            }
+            self._set_ledger_charge_intent(
+                {
+                    "at": now,
+                    "origin": EnergyOrigin.GRID,
+                    # Negative all-in prices are kept with their sign.
+                    "buy_cost": buy_cost,
+                    "power_w": float(
+                        self.config.get(
+                            CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER
+                        )
+                        or 0.0
+                    ),
+                }
+            )
             return
 
-        self._ledger_charge_intent = self._solar_charge_intent(
-            data, charging_decision, now
+        self._set_ledger_charge_intent(
+            self._solar_charge_intent(data, charging_decision, now)
         )
 
     def _solar_charge_intent(
@@ -1825,7 +1869,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             )
 
             # Add previous car charging state for hysteresis logic
-            data["previous_car_charging"] = self._previous_car_charging
+            data["previous_car_charging"] = self._previous_car_grid_session
             data["previous_battery_grid_charging"] = (
                 self._previous_battery_grid_charging
             )
@@ -1974,6 +2018,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                         (acknowledged_at, float(data["grid_power"]))
                     )
             self._previous_car_charging = car_grid_charging
+            self._previous_car_grid_session = car_grid_charging and not bool(
+                charging_decision.get("car_solar_only", False)
+            )
             previous_locked_threshold = self._battery_grid_charging_locked_threshold
             previous_changed_at = self._battery_grid_charging_changed_at
             previous_state = self._previous_battery_grid_charging
@@ -2042,6 +2089,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 soc,
             )
             if soc is not None:
+                self._unavailable_batteries_logged.discard(entity_id)
                 # Validate and normalize battery SOC
                 unit = getattr(state, "attributes", {}).get("unit_of_measurement")
                 if unit != "%" and 0 <= soc <= BATTERY_SOC_DECIMAL_THRESHOLD:
@@ -2070,10 +2118,16 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 # last valid reading for a short while, so a transient sensor
                 # dropout does not silently re-weight the fleet average onto the
                 # remaining batteries and flip charging decisions.
-                _LOGGER.warning(
+                _LOGGER.log(
+                    (
+                        logging.DEBUG
+                        if entity_id in self._unavailable_batteries_logged
+                        else logging.WARNING
+                    ),
                     "Battery entity %s is unavailable - holding last known SOC if recent",
                     entity_id,
                 )
+                self._unavailable_batteries_logged.add(entity_id)
                 battery_soc_values.append({"entity_id": entity_id, "soc": None})
 
         # Substitute recently-held readings for momentarily unavailable sensors so
@@ -2145,6 +2199,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             total_car_value = 0.0
             solar_present = False
             consumption_present = False
+            consumption_missing = False
             car_present = False
 
             for phase_id in PHASE_IDS:
@@ -2170,6 +2225,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 if consumption_val is not None:
                     consumption_present = True
                     total_consumption_value += consumption_val
+                elif consumption_entity:
+                    consumption_missing = True
 
                 # Car: from per-phase sensor (optional)
                 car_entity = phase_config.get(CONF_PHASE_CAR_ENTITY)
@@ -2223,7 +2280,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
             solar_total = data["solar_production"] or 0
             consumption_total = data["house_consumption"] or 0
-            data["solar_surplus"] = max(0, solar_total - consumption_total)
+            # With a configured load sensor missing, the total is too low and the
+            # difference would be claimed as surplus that may not exist.
+            data["solar_surplus"] = (
+                0 if consumption_missing else max(0, solar_total - consumption_total)
+            )
             _LOGGER.debug(
                 "Aggregated power totals: solar=%sW, consumption=%sW, surplus=%sW",
                 data["solar_production"],
@@ -2244,7 +2305,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
             if solar_production is not None and house_consumption is not None:
                 data["solar_surplus"] = max(0, solar_production - house_consumption)
-            elif solar_production is not None:
+            elif solar_production is not None and not self.config.get(
+                CONF_HOUSE_CONSUMPTION_ENTITY
+            ):
+                # No load sensor configured at all.  A configured sensor without
+                # a reading means the surplus is unknown and counts as zero.
                 data["solar_surplus"] = solar_production
             else:
                 data["solar_surplus"] = 0
@@ -2298,6 +2363,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             self._grid_tracking_power_history.append(
                 (evaluated_at, float(data["grid_power"]))
             )
+        elif grid_tracking_enabled and self._grid_tracking_window_started_at:
+            # Without a P1 reading the last sample would be stretched over the
+            # outage.  Start a fresh window; the current cap is held meanwhile.
+            self._grid_tracking_power_history.clear()
+            self._grid_tracking_window_started_at = evaluated_at
         grid_tracking_cutoff = evaluated_at - _GRID_TRACKING_AVERAGE_WINDOW
         # Keep the final sample just before the window so its value can be
         # weighted from the exact window boundary to the next P1 update.

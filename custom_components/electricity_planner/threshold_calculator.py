@@ -27,7 +27,11 @@ from .const import (
     DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
     DEFAULT_PRICE_ADJUSTMENT_OFFSET,
 )
-from .helpers import extract_price_from_interval, parse_datetime_cached
+from .helpers import (
+    extract_price_from_interval,
+    parse_datetime_cached,
+    resolve_local_deadline,
+)
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -36,6 +40,19 @@ _LOGGER = logging.getLogger(__name__)
 
 # Minimum hours required for a stable average threshold
 _MIN_HOURS = 24
+
+
+def _required_window(now: datetime) -> timedelta:
+    """Return the minimum window: 24h, or 23h on the spring DST day.
+
+    Until tomorrow is published only today's prices exist, and that day has no
+    24 hours to offer.
+    """
+    today = dt_util.as_local(now).date()
+    day_length = dt_util.as_utc(
+        resolve_local_deadline(today + timedelta(days=1), 0)
+    ) - dt_util.as_utc(resolve_local_deadline(today, 0))
+    return min(timedelta(hours=_MIN_HOURS), day_length)
 
 
 class ThresholdCalculator:
@@ -249,7 +266,9 @@ class ThresholdCalculator:
                 "Invalid interval duration detected, using 15-minute default"
             )
             interval_seconds = AVERAGE_THRESHOLD_DEFAULT_INTERVAL_SECONDS
-        intervals_needed = max(1, int(_MIN_HOURS * 3600 / interval_seconds))
+        intervals_needed = max(
+            1, int(_required_window(now).total_seconds() / interval_seconds)
+        )
 
         # Pass 2: backfill with past intervals if necessary
         if len(future_intervals) < intervals_needed:

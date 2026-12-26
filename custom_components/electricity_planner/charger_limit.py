@@ -42,6 +42,13 @@ class ChargerLimitCalculator:
     def refresh(self, settings: "EngineSettings") -> None:
         self._settings = settings
 
+    def _get_grid_allowance(self, monthly_peak: float | None) -> int:
+        """Return the import budget: the peak cap, never above the connection."""
+        return min(
+            self._grid_setpoint.get_safe_setpoint(monthly_peak),
+            self._grid_setpoint.get_max_grid_power(),
+        )
+
     @staticmethod
     def format_power_sources(sources: list[tuple[float, str]]) -> str:
         parts = [f"{int(amount)}W {label}" for amount, label in sources if amount > 0]
@@ -272,9 +279,7 @@ class ChargerLimitCalculator:
         if average_soc is None:
             monthly_peak = ctx.monthly_grid_peak
             grid_allowance = (
-                self._grid_setpoint.get_safe_setpoint(monthly_peak)
-                if car_grid_import_allowed
-                else 0
+                self._get_grid_allowance(monthly_peak) if car_grid_import_allowed else 0
             )
             limit = min(solar_headroom + grid_allowance, car_limit_cap)
             sources = self.format_power_sources(
@@ -296,7 +301,7 @@ class ChargerLimitCalculator:
             )
 
         monthly_peak = ctx.monthly_grid_peak
-        max_setpoint = self._grid_setpoint.get_safe_setpoint(monthly_peak)
+        max_setpoint = self._get_grid_allowance(monthly_peak)
         grid_allowance = max_setpoint if car_grid_import_allowed else 0
 
         battery_grid_charging = ctx.battery_grid_charging

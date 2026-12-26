@@ -19,6 +19,7 @@ from .const import (
     CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
     CONF_BASE_GRID_SETPOINT,
     CONF_BATTERY_CAPACITIES,
+    CONF_BATTERY_SOC_ENTITIES,
     CONF_BUY_VAT_MULTIPLIER,
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     CONF_CAR_USE_BATTERY_ARBITRAGE,
@@ -987,6 +988,7 @@ class ChargingDecisionEngine:
         self._override_recalculator = OverrideRecalculator(self)
         self._phase_distributor = PhaseDistributor(self._normalize_grid_components)
         self.power_validator = PowerAllocationValidator()
+        self._price_outage_logged = False
 
     def refresh_settings(self, config: dict[str, Any]) -> None:
         """Refresh engine settings from updated config.
@@ -1037,6 +1039,7 @@ class ChargingDecisionEngine:
         current_price = data.get("current_price")
         if current_price is None:
             return self._create_no_data_decision(decision_data)
+        self._price_outage_logged = False
 
         # Analyze all aspects
         price_analysis = self._analyze_comprehensive_pricing(data)
@@ -1082,16 +1085,19 @@ class ChargingDecisionEngine:
             power_analysis,
             power_allocation,
         )
-        cycle_ctx_log = asdict(cycle_ctx)
-        for field_name in (
-            "battery_analysis",
-            "phase_batteries_map",
-            "phase_capacity_map",
-            "phase_details_map",
-            "price_analysis_overrides",
-        ):
-            cycle_ctx_log.pop(field_name, None)
-        _LOGGER.debug("Cycle context: %s", cycle_ctx_log)
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            # asdict() deep-copies the whole price forecast, which took about
+            # half of every update even with debug logging switched off.
+            cycle_ctx_log = asdict(cycle_ctx)
+            for field_name in (
+                "battery_analysis",
+                "phase_batteries_map",
+                "phase_capacity_map",
+                "phase_details_map",
+                "price_analysis_overrides",
+            ):
+                cycle_ctx_log.pop(field_name, None)
+            _LOGGER.debug("Cycle context: %s", cycle_ctx_log)
 
         # Make charging decisions (use grid-specific battery analysis)
         battery_decision = self._decide_battery_grid_charging(
@@ -1221,6 +1227,10 @@ class ChargingDecisionEngine:
         aggregated_data = dict(data)
         aggregated_data["phase_mode"] = PHASE_MODE_SINGLE
         overall_decision = await self._evaluate_single_phase(aggregated_data)
+        # The lock is written to the input dict, which is a copy here.
+        data[_CAR_CHARGING_LOCKED_THRESHOLD_KEY] = aggregated_data.get(
+            _CAR_CHARGING_LOCKED_THRESHOLD_KEY
+        )
 
         phase_results = self._distribute_phase_decisions(overall_decision, data)
         overall_decision["phase_results"] = phase_results
@@ -1336,7 +1346,12 @@ class ChargingDecisionEngine:
         decision_data["inverter_derating_alarm_reason"] = (
             "No price data - derating alarm unavailable"
         )
-        _LOGGER.warning("Critical price data unavailable - disabling all grid charging")
+        # Refreshes run every 10-30 s; report the outage once, not every time.
+        _LOGGER.log(
+            logging.DEBUG if self._price_outage_logged else logging.WARNING,
+            "Critical price data unavailable - disabling all grid charging",
+        )
+        self._price_outage_logged = True
         return decision_data
 
     def _analyze_comprehensive_pricing(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -1425,6 +1440,11 @@ class ChargingDecisionEngine:
         self, battery_soc_data: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """Delegate to the battery analysis calculator collaborator."""
+        configured = self.config.get(CONF_BATTERY_SOC_ENTITIES) or []
+        if not battery_soc_data and configured:
+            # Unusable readings are dropped before publication, so an empty
+            # list means "all unavailable", not "none configured".
+            return self._create_unavailable_battery_result(len(configured))
         return self._battery_analysis.analyze(battery_soc_data)
 
     def resolve_held_battery_soc(

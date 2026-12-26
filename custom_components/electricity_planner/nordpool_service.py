@@ -13,6 +13,7 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from .const import NORDPOOL_CACHE_MAX_SIZE, NORDPOOL_CACHE_TTL_MINUTES
@@ -28,6 +29,7 @@ class NordpoolService:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        self._unready_logged: set[str] = set()
 
     def clean_expired_cache(self) -> None:
         """Remove expired entries from Nord Pool cache based on TTL and size limit."""
@@ -107,7 +109,24 @@ class NordpoolService:
                         return_response=True,
                     )
                     # Success - break out of retry loop
+                    self._unready_logged.discard(day)
                     break
+                except ServiceValidationError as err:
+                    # Service not registered, config entry not loaded, or Nord
+                    # Pool itself unreachable.  Sleeping here would only hold up
+                    # every other decision: the next refresh is the retry.
+                    _LOGGER.log(
+                        (
+                            logging.DEBUG
+                            if day in self._unready_logged
+                            else logging.WARNING
+                        ),
+                        "Nord Pool not ready for %s (%s); retrying on the next refresh",
+                        day,
+                        err.translation_key or type(err).__name__,
+                    )
+                    self._unready_logged.add(day)
+                    return None
                 except ValueError as err:
                     # Invalid parameters - don't retry
                     _LOGGER.warning(

@@ -153,10 +153,16 @@ class GridSetpointCalculator:
             if active_or_planned_car_charging and car_solar_only
             else None
         )
-        max_setpoint = peak_context.effective_max_setpoint
+        # The peak cap follows the measured monthly peak and may exceed what the
+        # connection is configured for, so the connection limit always wins.
+        max_setpoint = min(
+            peak_context.effective_max_setpoint, self.get_max_grid_power()
+        )
 
         if average_soc is None:
-            if ctx.negative_buy_mode_active:
+            # A manual battery stop clears battery_grid_charging and must also
+            # win when no SOC is available.
+            if ctx.negative_buy_mode_active and battery_grid_charging:
                 import_budget = min(max_setpoint, self.get_max_grid_power())
                 grid_setpoint_parts: list[str] = []
                 car_grid_need = 0
