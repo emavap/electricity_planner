@@ -45,6 +45,7 @@ from custom_components.electricity_planner.number import (
     MaxSocThresholdSolarNumber,
     MaxSocThresholdSunnyNumber,
     NegativeBuyThresholdNumber,
+    SmartChargeNumber,
     SunnyForecastThresholdNumber,
     async_setup_entry,
 )
@@ -144,7 +145,7 @@ async def test_number_setup_always_adds_standard_and_sunny_entities(
     entities = []
     await async_setup_entry(fake_hass, entry, entities.extend)
 
-    assert len(entities) == 11
+    assert len(entities) == 19
     assert isinstance(entities[0], MaxSocThresholdNumber)
     assert isinstance(entities[1], MaxSocThresholdSunnyNumber)
     assert isinstance(entities[2], MaxSocThresholdSolarNumber)
@@ -153,7 +154,8 @@ async def test_number_setup_always_adds_standard_and_sunny_entities(
     assert isinstance(entities[5], ArbitrageModeReserveSocSunnyNumber)
     assert isinstance(entities[6], ArbitrageModeDeadlineHourNumber)
     assert isinstance(entities[7], NegativeBuyThresholdNumber)
-    assert all(isinstance(entity, ArbitrageCostNumber) for entity in entities[8:])
+    assert all(isinstance(entity, ArbitrageCostNumber) for entity in entities[8:11])
+    assert all(isinstance(entity, SmartChargeNumber) for entity in entities[11:])
 
 
 @pytest.mark.asyncio
@@ -177,7 +179,7 @@ async def test_number_setup_with_forecast_entity_keeps_same_three_entities(
     entities = []
     await async_setup_entry(fake_hass, entry, entities.extend)
 
-    assert len(entities) == 11
+    assert len(entities) == 19
     assert isinstance(entities[0], MaxSocThresholdNumber)
     assert isinstance(entities[1], MaxSocThresholdSunnyNumber)
     assert isinstance(entities[2], MaxSocThresholdSolarNumber)
@@ -186,7 +188,8 @@ async def test_number_setup_with_forecast_entity_keeps_same_three_entities(
     assert isinstance(entities[5], ArbitrageModeReserveSocSunnyNumber)
     assert isinstance(entities[6], ArbitrageModeDeadlineHourNumber)
     assert isinstance(entities[7], NegativeBuyThresholdNumber)
-    assert all(isinstance(entity, ArbitrageCostNumber) for entity in entities[8:])
+    assert all(isinstance(entity, ArbitrageCostNumber) for entity in entities[8:11])
+    assert all(isinstance(entity, SmartChargeNumber) for entity in entities[11:])
 
 
 @pytest.mark.asyncio

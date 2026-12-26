@@ -27,6 +27,15 @@ from .const import (
     CONF_MAX_SOC_THRESHOLD_SOLAR,
     CONF_MAX_SOC_THRESHOLD_SUNNY,
     CONF_NEGATIVE_BUY_THRESHOLD,
+    CONF_SMART_CHARGE_EFFICIENCY,
+    CONF_SMART_CHARGE_ENABLED,
+    CONF_SMART_CHARGE_FUTURE_VALUE,
+    CONF_SMART_CHARGE_HISTORY_DAYS,
+    CONF_SMART_CHARGE_MAX_SOC,
+    CONF_SMART_CHARGE_MIN_RUN_MINUTES,
+    CONF_SMART_CHARGE_RESERVE_SOC,
+    CONF_SMART_CHARGE_SOLAR_CONFIDENCE,
+    CONF_SMART_CHARGE_WEAR_COST,
     CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
     CONF_SOLAR_FORECAST_START_HOUR,
     CONF_SOLAR_FORECAST_TODAY_ENTITY,
@@ -44,6 +53,8 @@ from .const import (
     DEFAULT_SOLAR_FORECAST_START_HOUR,
     DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
     DOMAIN,
+    SMART_CHARGE_DEFAULTS,
+    SMART_CHARGE_LIMITS,
 )
 from .coordinator import ElectricityPlannerCoordinator
 
@@ -61,7 +72,55 @@ _LIVE_NUMBER_OPTION_KEYS = (
     CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
+    CONF_SMART_CHARGE_ENABLED,
+    *SMART_CHARGE_DEFAULTS,
 )
+
+# key: (name, icon, description)
+_SMART_CHARGE_NUMBERS: dict[str, tuple[str, str, str]] = {
+    CONF_SMART_CHARGE_MAX_SOC: (
+        "Max SOC",
+        "mdi:battery-charging-100",
+        "Highest level smart charging may reach from the grid.",
+    ),
+    CONF_SMART_CHARGE_RESERVE_SOC: (
+        "Reserve SOC",
+        "mdi:battery-20",
+        "Kept for load peaks: at this level the grid supplies the house and "
+        "the battery only covers what exceeds the import limit.",
+    ),
+    CONF_SMART_CHARGE_EFFICIENCY: (
+        "Efficiency",
+        "mdi:sync",
+        "Share of the bought energy that comes back out of the battery.",
+    ),
+    CONF_SMART_CHARGE_WEAR_COST: (
+        "Wear Cost",
+        "mdi:battery-heart",
+        "Battery wear counted for every charged kWh.",
+    ),
+    CONF_SMART_CHARGE_FUTURE_VALUE: (
+        "Future Value",
+        "mdi:chart-line",
+        "Value of energy left after the known prices, as a share of the usual "
+        "price level. Higher charges more on cheap days.",
+    ),
+    CONF_SMART_CHARGE_SOLAR_CONFIDENCE: (
+        "Solar Confidence",
+        "mdi:weather-partly-cloudy",
+        "Share of the solar forecast to count on.",
+    ),
+    CONF_SMART_CHARGE_MIN_RUN_MINUTES: (
+        "Minimum Run",
+        "mdi:timer-outline",
+        "Shortest charging period once started.",
+    ),
+    CONF_SMART_CHARGE_HISTORY_DAYS: (
+        "Price History",
+        "mdi:calendar-range",
+        "Days of past prices that define the usual price level.",
+    ),
+}
 
 
 def _parse_state_as_float(state_value: Any) -> float | None:
@@ -208,7 +267,61 @@ async def async_setup_entry(
         ),
     ]
 
+    entities.extend(
+        SmartChargeNumber(coordinator, entry, key) for key in _SMART_CHARGE_NUMBERS
+    )
     async_add_entities(entities)
+
+
+class SmartChargeNumber(CoordinatorEntity, NumberEntity):
+    """One setting of smart grid charging."""
+
+    def __init__(
+        self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry, key: str
+    ) -> None:
+        """Initialize the setting."""
+        super().__init__(coordinator)
+        label, icon, description = _SMART_CHARGE_NUMBERS[key]
+        minimum, maximum, step, unit = SMART_CHARGE_LIMITS[key]
+        self._entry = entry
+        self._key = key
+        self._attr_name = f"{entry.title} Smart Charge {label}"
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_{key}"
+        self._attr_icon = icon
+        self._attr_native_unit_of_measurement = unit
+        self._attr_mode = NumberMode.BOX
+        self._attr_native_min_value = minimum
+        self._attr_native_max_value = maximum
+        self._attr_native_step = step
+        self._attr_extra_state_attributes = {"description": description}
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": entry.title,
+            "manufacturer": "Electricity Planner",
+            "model": "Smart Charging Controller",
+        }
+
+    @property
+    def native_value(self) -> float:
+        """Return the value the planner uses."""
+        return self.coordinator.smart_charge_setting(self._key)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Validate, persist and apply the value immediately."""
+        number = _parse_state_as_float(value)
+        minimum, maximum = self._attr_native_min_value, self._attr_native_max_value
+        if number is None or not minimum <= number <= maximum:
+            raise HomeAssistantError(
+                f"{self._attr_name} must be between {minimum} and {maximum}"
+            )
+        number = round(number, 3)
+        self._entry, new_options = _build_updated_number_options(
+            self.hass, self._entry, self.coordinator, self._key, number
+        )
+        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+        self.coordinator.config[self._key] = number
+        await self.coordinator.async_request_refresh()
 
 
 class ArbitrageCostNumber(CoordinatorEntity, NumberEntity):

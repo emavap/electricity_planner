@@ -292,6 +292,33 @@ views:
               - entity: switch.electricity_planner_negative_arbitrage_buy_mode
                 name: Negative Arbitrage Buy Mode
                 icon: mdi:battery-arrow-up-outline
+              - entity: switch.electricity_planner_smart_grid_charging
+                name: Smart Grid Charging
+                icon: mdi:battery-clock
+              - entity: number.electricity_planner_smart_charge_max_soc
+                name: "Smart Charge Max SOC"
+                icon: mdi:battery-charging-100
+              - entity: number.electricity_planner_smart_charge_reserve_soc
+                name: "Smart Charge Reserve SOC"
+                icon: mdi:battery-20
+              - entity: number.electricity_planner_smart_charge_efficiency
+                name: "Smart Charge Efficiency"
+                icon: mdi:sync
+              - entity: number.electricity_planner_smart_charge_wear_cost
+                name: "Smart Charge Wear Cost"
+                icon: mdi:battery-heart
+              - entity: number.electricity_planner_smart_charge_future_value
+                name: "Smart Charge Future Value"
+                icon: mdi:chart-line
+              - entity: number.electricity_planner_smart_charge_solar_confidence
+                name: "Smart Charge Solar Confidence"
+                icon: mdi:weather-partly-cloudy
+              - entity: number.electricity_planner_smart_charge_min_run_minutes
+                name: "Smart Charge Minimum Run"
+                icon: mdi:timer-outline
+              - entity: number.electricity_planner_smart_charge_history_days
+                name: "Smart Charge Price History"
+                icon: mdi:calendar-range
               - entity: switch.electricity_planner_disable_battery_charging
                 name: Disable Battery Charging
                 icon: mdi:battery-off
@@ -306,6 +333,14 @@ views:
               - **Grid Max SOC (high solar)** (default 35%): Lower ceiling that replaces *Grid Max SOC* whenever tomorrow's solar forecast exceeds the *Sunny Forecast Trigger*. Preserves capacity for free solar.
               - **Solar Max SOC** (default 50%): Independent ceiling for solar absorption. Once the average battery SOC crosses this level, surplus is offered to the EV or exported when feed-in is profitable.
               - **Sunny Forecast Trigger** (default 5 kWh): Tomorrow-forecast value above which *Grid Max SOC (high solar)* activates. Read after the configured forecast start hour (default 20:00).
+
+              *Smart grid charging*
+
+              - **Smart Grid Charging**: decides once per price slot whether buying energy now replaces dearer energy later, after losses and wear. While on, it replaces the price threshold and both *Grid Max SOC* limits for grid charging. If prices, history, forecast or battery level are missing, the ordinary rules decide.
+              - **Max SOC / Reserve SOC**: highest level reached from the grid, and the level kept for load peaks. At the reserve the grid supplies the house, and the battery only covers what exceeds the import limit. Both refer to the largest battery.
+              - **Efficiency / Wear Cost**: energy that comes back out, and the cost counted per charged kWh.
+              - **Future Value**: value of energy left after the known prices, as a share of the usual price level (median of *Price History* days). Higher charges more on cheap days.
+              - **Solar Confidence / Minimum Run**: share of the solar forecast to count on, and the shortest charging period.
 
               *Arbitrage*
 

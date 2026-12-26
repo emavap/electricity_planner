@@ -67,6 +67,38 @@ CONF_SUNNY_FORECAST_THRESHOLD_KWH = "sunny_forecast_threshold_kwh"
 CONF_MAX_SOC_THRESHOLD_SUNNY = "max_soc_threshold_sunny"
 CONF_MAX_SOC_THRESHOLD_SOLAR = "max_soc_threshold_solar"
 
+# Smart grid charging (cost-optimal plan instead of a price threshold)
+CONF_SMART_CHARGE_ENABLED = "smart_charge_enabled"
+CONF_SMART_CHARGE_MAX_SOC = "smart_charge_max_soc"
+CONF_SMART_CHARGE_RESERVE_SOC = "smart_charge_reserve_soc"
+CONF_SMART_CHARGE_EFFICIENCY = "smart_charge_efficiency"
+CONF_SMART_CHARGE_WEAR_COST = "smart_charge_wear_cost"
+CONF_SMART_CHARGE_FUTURE_VALUE = "smart_charge_future_value"
+CONF_SMART_CHARGE_SOLAR_CONFIDENCE = "smart_charge_solar_confidence"
+CONF_SMART_CHARGE_MIN_RUN_MINUTES = "smart_charge_min_run_minutes"
+CONF_SMART_CHARGE_HISTORY_DAYS = "smart_charge_history_days"
+SMART_CHARGE_DEFAULTS: dict[str, float] = {
+    CONF_SMART_CHARGE_MAX_SOC: 100,
+    CONF_SMART_CHARGE_RESERVE_SOC: 20,
+    CONF_SMART_CHARGE_EFFICIENCY: 82,
+    CONF_SMART_CHARGE_WEAR_COST: 0.02,
+    CONF_SMART_CHARGE_FUTURE_VALUE: 90,
+    CONF_SMART_CHARGE_SOLAR_CONFIDENCE: 100,
+    CONF_SMART_CHARGE_MIN_RUN_MINUTES: 30,
+    CONF_SMART_CHARGE_HISTORY_DAYS: 14,
+}
+# key: (minimum, maximum, step, unit)
+SMART_CHARGE_LIMITS: dict[str, tuple[float, float, float, str]] = {
+    CONF_SMART_CHARGE_MAX_SOC: (20, 100, 5, "%"),
+    CONF_SMART_CHARGE_RESERVE_SOC: (0, 60, 5, "%"),
+    CONF_SMART_CHARGE_EFFICIENCY: (50, 100, 1, "%"),
+    CONF_SMART_CHARGE_WEAR_COST: (0, 0.2, 0.005, "€/kWh"),
+    CONF_SMART_CHARGE_FUTURE_VALUE: (0, 120, 5, "%"),
+    CONF_SMART_CHARGE_SOLAR_CONFIDENCE: (0, 150, 5, "%"),
+    CONF_SMART_CHARGE_MIN_RUN_MINUTES: (15, 120, 15, "min"),
+    CONF_SMART_CHARGE_HISTORY_DAYS: (3, 30, 1, "d"),
+}
+
 # Safety Limits Configuration Keys
 CONF_MAX_BATTERY_POWER = "max_battery_power"
 CONF_MAX_CAR_POWER = "max_car_power"
@@ -294,4 +326,4 @@ MAX_POWER_VALIDATION_W = (
 )
 MAX_CAR_POWER_VALIDATION_W = 22000  # Maximum reasonable car charging power
 
-INTEGRATION_VERSION = "6.7.16"
+INTEGRATION_VERSION = "6.8.0"

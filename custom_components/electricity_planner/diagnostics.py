@@ -28,6 +28,7 @@ _EXPORT_KEYS = [
     "transport_cost_status",
     "arbitrage_mode_plan",
     "energy_ledger",
+    "smart_charge_plan",
 ]
 
 

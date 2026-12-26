@@ -102,6 +102,7 @@ from .negative_buy import NegativeBuyPlanner
 from .nordpool_service import NordpoolService
 from .price_timeline import PriceTimelineBuilder
 from .runtime_modes import RuntimeModeManager
+from .smart_charging import SmartChargingPlanner
 from .solar_forecast import SolarForecastService
 from .threshold_calculator import ThresholdCalculator
 from .transport_cost import TransportCostResolver
@@ -354,6 +355,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         # Manual override manager (user forced battery/car/charger_limit/grid_setpoint)
         self._manual_override_manager = ManualOverrideManager(self)
 
+        # Smart grid charging (cost-optimal plan over the known prices)
+        self._smart_charging_planner = SmartChargingPlanner(self)
+
         # Runtime mode manager (car permissive + arbitrage mode toggles)
         self._runtime_mode_manager = RuntimeModeManager(self)
 
@@ -384,6 +388,10 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
     @_average_threshold_valid_count.setter
     def _average_threshold_valid_count(self, value: int) -> None:
         self._threshold_calculator.valid_count = int(value)
+
+    def smart_charge_setting(self, key: str) -> float:
+        """Return a smart charging setting as the planner uses it."""
+        return self._smart_charging_planner.setting(key)
 
     async def async_initialize_persistent_state(self) -> None:
         """Initialize persisted state used by the coordinator."""
@@ -1929,6 +1937,10 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             data["negative_buy_import_power"] = negative_buy_plan.get("import_power", 0)
             data["negative_buy_curtail_solar"] = negative_buy_plan.get(
                 "solar_curtail_active", False
+            )
+
+            data["smart_charge_plan"] = (
+                await self._smart_charging_planner.async_build_plan(data)
             )
 
             charging_decision = await self.decision_engine.evaluate_charging_decision(

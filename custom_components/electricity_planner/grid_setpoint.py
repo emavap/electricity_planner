@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# Steps of the reserve-hold setpoint, so it is not rewritten for every few watts.
+_HOLD_STEP_W = 50
+
 
 @dataclass(frozen=True)
 class GridSetpointContext:
@@ -292,12 +295,30 @@ class GridSetpointCalculator:
                         f"battery charging {int(battery_grid_need)}W"
                     )
 
+        reserve_hold = (
+            getattr(ctx, "battery_reserve_hold", False)
+            and not battery_grid_charging
+            and not arbitrage_mode_export_active
+        )
+        if reserve_hold:
+            # Import what the house uses, up to the limit. The battery then rests
+            # and only supplies what exceeds the limit: the peak.
+            house_need = max(0.0, ctx.house_consumption - ctx.solar_production)
+            house_need = round(house_need / _HOLD_STEP_W) * _HOLD_STEP_W
+            battery_grid_need = int(
+                min(house_need, max(0, max_setpoint - car_grid_need))
+            )
+            if battery_grid_need > 0:
+                grid_setpoint_parts.append(
+                    f"house {battery_grid_need}W to keep the battery reserve"
+                )
+
         grid_setpoint = car_grid_need + battery_grid_need
         if grid_setpoint > 0:
             max_grid_power = self.get_max_grid_power()
             grid_setpoint = min(grid_setpoint, max_setpoint, max_grid_power)
 
-        import_permitted = car_draws_from_grid or battery_grid_charging
+        import_permitted = car_draws_from_grid or battery_grid_charging or reserve_hold
         export_permitted = arbitrage_mode_export_active
         gate_reason: str | None = None
         if grid_setpoint > 0 and not import_permitted:

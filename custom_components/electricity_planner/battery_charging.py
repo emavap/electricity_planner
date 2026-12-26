@@ -108,6 +108,10 @@ class BatteryChargingDecisionCalculator:
                 "strategy_trace": [],
             }
 
+        smart = self._decide_smart(battery_analysis, power_analysis, ctx)
+        if smart is not None:
+            return smart
+
         if battery_analysis.get("batteries_full"):
             max_threshold = battery_analysis.get("max_soc_threshold", DEFAULT_MAX_SOC)
             average_soc = battery_analysis.get("average_soc", 0)
@@ -178,6 +182,49 @@ class BatteryChargingDecisionCalculator:
             },
             ctx,
         )
+
+    def _decide_smart(
+        self,
+        battery_analysis: dict[str, Any],
+        power_analysis: dict[str, Any],
+        ctx: "CycleContext",
+    ) -> dict[str, Any] | None:
+        """Return the smart plan's decision, or None to use the strategies.
+
+        The plan replaces the price threshold, the SOC ceilings and the
+        strategies. It has its own ceiling for the battery it charges. A
+        critically low battery is still handled by the emergency rule.
+        """
+        plan = getattr(ctx, "smart_charge_plan", None) or {}
+        if not plan.get("available") or not ctx.has_price_data:
+            return None
+        average_soc = battery_analysis.get("average_soc")
+        if average_soc is None or average_soc <= self._settings.emergency_soc_threshold:
+            return None
+
+        charge = bool(plan.get("charge"))
+        reason = plan.get("reason") or "Smart grid charging"
+        if charge and power_analysis.get("significant_solar_surplus", False):
+            surplus = power_analysis.get("solar_surplus", 0)
+            charge = False
+            reason = f"Smart: {surplus:.0f}W solar surplus charges the battery"
+        hold = bool(plan.get("hold")) and not charge
+        if hold:
+            reason = f"{reason}; {plan['hold_reason']}"
+        self._strategy_manager.reset_solar_priority()
+        return {
+            "battery_grid_charging": charge,
+            "battery_grid_charging_reason": reason,
+            "battery_reserve_hold": hold,
+            "strategy_trace": [
+                {
+                    "strategy": "SmartGridCharging",
+                    "priority": 0,
+                    "should_charge": charge,
+                    "reason": reason,
+                }
+            ],
+        }
 
     @staticmethod
     def _apply_on_hold(

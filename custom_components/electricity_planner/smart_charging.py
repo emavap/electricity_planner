@@ -1,0 +1,557 @@
+"""Smart grid charging: feeds live data to the optimizer and applies safeguards.
+
+Once per price slot the planner compares the known prices, the price level of
+the past days, the expected house load and the solar forecast, and decides
+whether buying energy now replaces dearer energy later. Any missing input makes
+the plan unavailable; the caller then uses the ordinary strategies.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timedelta
+from math import isfinite, pi, sin
+from statistics import fmean, median
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_BATTERY_CAPACITIES,
+    CONF_BATTERY_SOC_ENTITIES,
+    CONF_BUY_VAT_MULTIPLIER,
+    CONF_CURRENT_PRICE_ENTITY,
+    CONF_HOUSE_CONSUMPTION_ENTITY,
+    CONF_MAX_BATTERY_POWER,
+    CONF_MIN_SOC_THRESHOLD,
+    CONF_PRICE_ADJUSTMENT_MULTIPLIER,
+    CONF_PRICE_ADJUSTMENT_OFFSET,
+    CONF_SMART_CHARGE_EFFICIENCY,
+    CONF_SMART_CHARGE_ENABLED,
+    CONF_SMART_CHARGE_FUTURE_VALUE,
+    CONF_SMART_CHARGE_HISTORY_DAYS,
+    CONF_SMART_CHARGE_MAX_SOC,
+    CONF_SMART_CHARGE_MIN_RUN_MINUTES,
+    CONF_SMART_CHARGE_RESERVE_SOC,
+    CONF_SMART_CHARGE_SOLAR_CONFIDENCE,
+    CONF_SMART_CHARGE_WEAR_COST,
+    CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
+    CONF_SOLAR_FORECAST_TODAY_ENTITY,
+    DEFAULT_BUY_VAT_MULTIPLIER,
+    DEFAULT_MAX_BATTERY_POWER,
+    DEFAULT_MIN_SOC,
+    DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
+    DEFAULT_PRICE_ADJUSTMENT_OFFSET,
+    SMART_CHARGE_DEFAULTS,
+    SMART_CHARGE_LIMITS,
+)
+from .smart_charge_optimizer import SmartChargeParams, SmartChargeSlot, optimize
+
+if TYPE_CHECKING:
+    from .coordinator import ElectricityPlannerCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+# Prices must be known at least this far ahead, without a gap from now on.
+_MIN_HORIZON = timedelta(hours=2)
+# Share of the requested hourly price history that must exist.
+_MIN_HISTORY_COVERAGE = 0.6
+_LOAD_PROFILE_DAYS = 7
+_STATISTICS_REFRESH = timedelta(hours=1)
+_STATISTICS_RETRY = timedelta(minutes=5)
+_STATISTICS_MAX_AGE = timedelta(hours=24)
+_FORECAST_MAX_AGE = timedelta(hours=6)
+# Charging is planned anyway and a later slot is only this much better (€/kWh):
+# charge now, because the car or a changed forecast may take the later slot. The
+# larger value for a running charge prevents switching between similar prices.
+_START_TOLERANCE = 0.005
+_CONTINUE_TOLERANCE = 0.01
+# Never start for the last few percent: the charger tapers there and the SOC
+# sensor moves in steps, which would switch charging on and off.
+_START_MARGIN_SOC = 3.0
+# The reserve hold ends this far above the reserve, so it does not switch on
+# and off with every step of the SOC sensor.
+_HOLD_RELEASE_SOC = 1.0
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if isfinite(number) else None
+
+
+class SmartChargingPlanner:
+    """Decide once per price slot whether grid charging pays."""
+
+    def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
+        self._coordinator = coordinator
+        self._statistics: dict[str, list[tuple[datetime, float]]] = {}
+        self._statistics_at: datetime | None = None
+        self._statistics_tried_at: datetime | None = None
+        self._statistics_key: tuple[Any, ...] | None = None
+        self._forecasts: dict[date, tuple[float, datetime]] = {}
+        self._decision_key: tuple[Any, ...] | None = None
+        self._decision: dict[str, Any] | None = None
+        self._charging_since: datetime | None = None
+        self._logged_problem: str | None = None
+        self._holding = False
+
+    # -- settings ---------------------------------------------------------
+    @property
+    def enabled(self) -> bool:
+        """Return whether the user switched smart charging on."""
+        return self._coordinator.config.get(CONF_SMART_CHARGE_ENABLED) is True
+
+    def setting(self, key: str) -> float:
+        """Return a setting inside its allowed range, or its default."""
+        value = _number(self._coordinator.config.get(key))
+        if value is None:
+            return float(SMART_CHARGE_DEFAULTS[key])
+        low, high = SMART_CHARGE_LIMITS[key][:2]
+        return min(float(high), max(float(low), value))
+
+    # -- plan -------------------------------------------------------------
+    async def async_build_plan(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Return the plan for this cycle; never raises."""
+        if not self.enabled:
+            self._stop()
+            self._logged_problem = None
+            return {
+                "enabled": False,
+                "available": False,
+                "charge": False,
+                "reason": "Smart grid charging is switched off",
+            }
+        try:
+            plan = await self._async_plan(data)
+        except Exception:
+            _LOGGER.exception("Smart grid charging failed; using the ordinary rules")
+            plan = self._unavailable("internal error, see the log")
+        problem = None if plan["available"] else plan["reason"]
+        if problem and problem != self._logged_problem:
+            _LOGGER.warning("%s", problem)
+        self._logged_problem = problem
+        return plan
+
+    def _stop(self) -> None:
+        self._holding = False
+        self._decision = None
+        self._decision_key = None
+        self._charging_since = None
+
+    def _unavailable(self, problem: str) -> dict[str, Any]:
+        self._stop()
+        return {
+            "enabled": True,
+            "available": False,
+            "charge": False,
+            "reason": f"Smart grid charging uses the ordinary rules: {problem}",
+        }
+
+    async def _async_plan(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = dt_util.utcnow()
+        battery = self._battery(data)
+        if battery is None:
+            return self._unavailable("battery level or capacity unavailable")
+        soc = battery["soc"]
+        maximum = self.setting(CONF_SMART_CHARGE_MAX_SOC)
+
+        slots = self._price_slots(data, now)
+        if not slots or slots[-1][1] - now < _MIN_HORIZON:
+            return self._unavailable("fewer than two hours of prices are known")
+        await self._async_refresh_statistics(now)
+        # Forecasts are read every cycle, so a short outage can be bridged.
+        solar = await self._async_solar(now)
+
+        key = (
+            slots[0][0],
+            battery["entity_id"],
+            battery["capacity"],
+            *(self.setting(name) for name in SMART_CHARGE_DEFAULTS),
+        )
+        if self._decision is None or key != self._decision_key:
+            if isinstance(solar, str):
+                return self._unavailable(solar)
+            decision = await self._async_decide(data, now, battery, slots, solar)
+            if isinstance(decision, str):
+                return self._unavailable(decision)
+            self._decision = decision
+            self._decision_key = key
+        plan = dict(self._decision)
+        if plan["charge"] and soc >= maximum:
+            plan["charge"] = False
+            plan["reason"] = (
+                f"Smart: battery {soc:.0f}% reached the {maximum:.0f}% maximum"
+            )
+            # Remember it for the rest of the slot, a small dip must not restart.
+            self._decision = dict(plan)
+        if not plan["charge"]:
+            self._charging_since = None
+        elif self._charging_since is None:
+            self._charging_since = now
+        plan["battery_soc"] = round(soc, 1)
+        plan.update(self._hold(soc))
+        return plan
+
+    def _reserve_soc(self) -> float:
+        """Return the level kept for load peaks, never below the battery minimum."""
+        minimum = _number(
+            self._coordinator.config.get(CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC)
+        )
+        reserve = max(self.setting(CONF_SMART_CHARGE_RESERVE_SOC), minimum or 0.0)
+        return min(reserve, self.setting(CONF_SMART_CHARGE_MAX_SOC))
+
+    def _hold(self, soc: float) -> dict[str, Any]:
+        """Return whether the battery should rest to keep its peak reserve."""
+        reserve = self._reserve_soc()
+        limit = reserve + (_HOLD_RELEASE_SOC if self._holding else 0.0)
+        self._holding = (
+            self.setting(CONF_SMART_CHARGE_RESERVE_SOC) >= reserve and soc <= limit
+        )
+        return {
+            "hold": self._holding,
+            "hold_reason": f"keeping {reserve:.0f}% for load peaks",
+        }
+
+    def _battery(self, data: dict[str, Any]) -> dict[str, Any] | None:
+        """Return the largest battery: the one the grid setpoint can charge."""
+        config = self._coordinator.config
+        configured = config.get(CONF_BATTERY_CAPACITIES) or {}
+        capacities = {
+            entity_id: capacity
+            for entity_id in config.get(CONF_BATTERY_SOC_ENTITIES) or []
+            if (capacity := _number(configured.get(entity_id))) and capacity > 0
+        }
+        if not capacities:
+            return None
+        # Chosen by configuration only: when its reading is missing, the plan must
+        # not silently continue with a smaller battery.
+        largest = max(capacities, key=lambda entity_id: capacities[entity_id])
+        for item in data.get("battery_details") or []:
+            if item.get("entity_id") == largest:
+                soc = _number(item.get("soc"))
+                if soc is not None and 0 <= soc <= 100:
+                    return {
+                        "entity_id": largest,
+                        "capacity": capacities[largest],
+                        "soc": soc,
+                    }
+        return None
+
+    def _price_slots(
+        self, data: dict[str, Any], now: datetime
+    ) -> list[tuple[datetime, datetime, float, float]]:
+        """Return gap-free (start, end, buy, feed-in) slots from now on."""
+        coordinator = self._coordinator
+        prices = (
+            data.get("nordpool_prices_today"),
+            data.get("nordpool_prices_tomorrow"),
+        )
+        buy = coordinator._build_price_timeline(
+            *prices, data.get("transport_cost_lookup"), data.get("transport_cost"), now
+        )
+        feedin = {
+            start: price
+            for start, _, price in coordinator._build_feedin_price_timeline(
+                *prices, now
+            )
+        }
+        slots: list[tuple[datetime, datetime, float, float]] = []
+        for start, end, price in buy:
+            if end <= now:
+                continue
+            value = _number(price)
+            expected_start = slots[-1][1] if slots else None
+            if value is None or (
+                start > now if expected_start is None else start != expected_start
+            ):
+                break
+            slots.append((start, end, value, _number(feedin.get(start)) or 0.0))
+        return slots
+
+    async def _async_decide(
+        self,
+        data: dict[str, Any],
+        now: datetime,
+        battery: dict[str, Any],
+        slots: list[tuple[datetime, datetime, float, float]],
+        solar: dict[date, float],
+    ) -> dict[str, Any] | str:
+        coordinator = self._coordinator
+        level = self._price_level(data, now)
+        if level is None:
+            return "not enough price history yet"
+        profile = self._load_profile(now)
+        live_load = _number(data.get("house_consumption"))
+        if profile is None or live_load is None:
+            return "house consumption or its history unavailable"
+
+        car_kw = max(0.0, _number(data.get("car_charging_power")) or 0.0) / 1000
+        confidence = self.setting(CONF_SMART_CHARGE_SOLAR_CONFIDENCE) / 100
+        model: list[SmartChargeSlot] = []
+        for index, (start, end, buy_price, feedin_price) in enumerate(slots):
+            begin = max(start, now)
+            hours = (end - begin).total_seconds() / 3600
+            sun = self._solar_kwh(begin, end, solar) * confidence / hours
+            load = max(0.0, live_load) / 1000 if index == 0 else profile(start)
+            model.append(
+                SmartChargeSlot(
+                    hours, buy_price, feedin_price, load, sun, 0.0 if index else car_kw
+                )
+            )
+
+        grid_limit = coordinator.decision_engine.grid_charge_limit(
+            data.get("monthly_grid_peak")
+        )
+        config = coordinator.config
+        maximum = self.setting(CONF_SMART_CHARGE_MAX_SOC)
+        params = SmartChargeParams(
+            capacity_kwh=battery["capacity"],
+            reserve_soc=self._reserve_soc(),
+            max_soc=maximum,
+            efficiency=self.setting(CONF_SMART_CHARGE_EFFICIENCY) / 100,
+            wear_cost=self.setting(CONF_SMART_CHARGE_WEAR_COST),
+            max_charge_kw=float(
+                config.get(CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER)
+            )
+            / 1000,
+            grid_limit_kw=grid_limit / 1000,
+            future_price=level * self.setting(CONF_SMART_CHARGE_FUTURE_VALUE) / 100,
+        )
+        soc = battery["soc"]
+        result = await coordinator.hass.async_add_executor_job(
+            optimize, battery["capacity"] * soc / 100, model, params
+        )
+        return self._decision_from(result, now, soc, maximum, slots, level)
+
+    def _decision_from(
+        self,
+        result: Any,
+        now: datetime,
+        soc: float,
+        maximum: float,
+        slots: list[tuple[datetime, datetime, float, float]],
+        level: float,
+    ) -> dict[str, Any]:
+        price = slots[0][2]
+        running = self._charging_since is not None
+        context = f"{price:.3f}€/kWh now, usual level {level:.3f}€/kWh"
+        tolerance = _CONTINUE_TOLERANCE if running else _START_TOLERANCE
+        charge = result.charge or (
+            bool(result.charge_slots) and result.gain_per_kwh >= -tolerance
+        )
+        if charge and not running and soc > maximum - _START_MARGIN_SOC:
+            charge = False
+            reason = f"Smart: battery {soc:.0f}% is full enough ({context})"
+        elif charge:
+            reason = f"Smart: charging pays, up to about {result.target_soc:.0f}% ({context})"
+        else:
+            minimum = timedelta(minutes=self.setting(CONF_SMART_CHARGE_MIN_RUN_MINUTES))
+            if running and now - self._charging_since < minimum and price <= level:
+                charge = True
+                reason = f"Smart: finishing the minimum charging time ({context})"
+            elif result.charge_slots:
+                start = dt_util.as_local(slots[result.charge_slots[0]][0])
+                reason = (
+                    f"Smart: waiting for a better moment, from {start:%a %H:%M} "
+                    f"({context})"
+                )
+            else:
+                reason = f"Smart: charging does not pay ({context})"
+        return {
+            "enabled": True,
+            "available": True,
+            "charge": charge,
+            "reason": reason,
+            "target_soc": round(result.target_soc, 1),
+            "saving_now_per_kwh": (
+                round(result.gain_per_kwh, 4) if isfinite(result.gain_per_kwh) else None
+            ),
+            "usual_price": round(level, 4),
+            "current_price": round(price, 4),
+            "next_charge_start": (
+                dt_util.as_local(slots[result.charge_slots[0]][0]).isoformat()
+                if result.charge_slots
+                else None
+            ),
+            "planned_slots": len(result.charge_slots),
+            "known_until": dt_util.as_local(slots[-1][1]).isoformat(),
+            "decided_at": dt_util.as_local(now).isoformat(),
+        }
+
+    # -- history ----------------------------------------------------------
+    async def _async_refresh_statistics(self, now: datetime) -> None:
+        config = self._coordinator.config
+        price_entity = config.get(CONF_CURRENT_PRICE_ENTITY)
+        load_entity = config.get(CONF_HOUSE_CONSUMPTION_ENTITY)
+        days = max(self.setting(CONF_SMART_CHARGE_HISTORY_DAYS), _LOAD_PROFILE_DAYS)
+        key = (price_entity, load_entity, days)
+        if key != self._statistics_key:
+            self._statistics = {}
+            self._statistics_at = self._statistics_tried_at = None
+            self._statistics_key = key
+        fresh = self._statistics_at and now - self._statistics_at < _STATISTICS_REFRESH
+        tried = (
+            self._statistics_tried_at
+            and now - self._statistics_tried_at < _STATISTICS_RETRY
+        )
+        if fresh or tried or not price_entity or not load_entity:
+            return
+        self._statistics_tried_at = now
+        try:
+            statistics = await self._async_read_statistics(
+                {price_entity, load_entity}, now - timedelta(days=days), now
+            )
+        except Exception as err:
+            _LOGGER.debug("Reading hourly statistics failed: %s", err)
+            return
+        if statistics.get(price_entity) and statistics.get(load_entity):
+            self._statistics = statistics
+            self._statistics_at = now
+
+    async def _async_read_statistics(
+        self, entity_ids: set[str], start: datetime, end: datetime
+    ) -> dict[str, list[tuple[datetime, float]]]:
+        """Read hourly means from Home Assistant's long-term statistics."""
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.statistics import (
+            statistics_during_period,
+        )
+
+        hass = self._coordinator.hass
+        rows = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            end,
+            entity_ids,
+            "hour",
+            None,
+            {"mean"},
+        )
+        result: dict[str, list[tuple[datetime, float]]] = {}
+        for entity_id, items in rows.items():
+            values = []
+            for item in items:
+                mean = _number(item.get("mean"))
+                if mean is not None:
+                    values.append((dt_util.utc_from_timestamp(item["start"]), mean))
+            result[entity_id] = values
+        return result
+
+    def _history(self, key: str, now: datetime) -> list[tuple[datetime, float]]:
+        if self._statistics_at is None or (
+            now - self._statistics_at > _STATISTICS_MAX_AGE
+        ):
+            return []
+        return self._statistics.get(self._coordinator.config.get(key) or "", [])
+
+    def _price_level(self, data: dict[str, Any], now: datetime) -> float | None:
+        """Return the median all-in price of the past days."""
+        coordinator = self._coordinator
+        config = coordinator.config
+        days = self.setting(CONF_SMART_CHARGE_HISTORY_DAYS)
+        start = now - timedelta(days=days)
+        multiplier = config.get(
+            CONF_PRICE_ADJUSTMENT_MULTIPLIER, DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER
+        )
+        offset = config.get(
+            CONF_PRICE_ADJUSTMENT_OFFSET, DEFAULT_PRICE_ADJUSTMENT_OFFSET
+        )
+        vat = config.get(CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER)
+        lookup = data.get("transport_cost_lookup")
+        prices = []
+        for hour, raw in self._history(CONF_CURRENT_PRICE_ENTITY, now):
+            if hour < start:
+                continue
+            transport = coordinator._resolve_transport_cost(
+                lookup, hour, reference_now=now
+            )
+            if transport is None:
+                transport = _number(data.get("transport_cost")) or 0.0
+            prices.append((raw * multiplier + offset + transport) * vat)
+        if len(prices) < days * 24 * _MIN_HISTORY_COVERAGE:
+            return None
+        return median(prices)
+
+    def _load_profile(self, now: datetime) -> Any:
+        """Return a function giving the usual house load (kW) at a time."""
+        start = now - timedelta(days=_LOAD_PROFILE_DAYS)
+        by_hour: dict[int, list[float]] = {}
+        values: list[float] = []
+        for hour, watts in self._history(CONF_HOUSE_CONSUMPTION_ENTITY, now):
+            if hour < start:
+                continue
+            load = max(0.0, watts) / 1000
+            by_hour.setdefault(dt_util.as_local(hour).hour, []).append(load)
+            values.append(load)
+        if len(values) < 24:
+            return None
+        average = fmean(values)
+        means = {hour: fmean(items) for hour, items in by_hour.items()}
+        return lambda when: means.get(dt_util.as_local(when).hour, average)
+
+    # -- solar ------------------------------------------------------------
+    async def _async_solar(self, now: datetime) -> dict[date, float] | str:
+        """Return the forecast per local day (kWh), or the problem."""
+        coordinator = self._coordinator
+        today = dt_util.as_local(now).date()
+        self._forecasts = {
+            day: item for day, item in self._forecasts.items() if day >= today
+        }
+        entities = (
+            (today, CONF_SOLAR_FORECAST_TODAY_ENTITY),
+            (today + timedelta(days=1), CONF_SOLAR_FORECAST_ENTITY_TOMORROW),
+        )
+        result: dict[date, float] = {}
+        for day, key in entities:
+            entity_id = coordinator.config.get(key)
+            if not entity_id:
+                return "solar forecast sensors for today and tomorrow are needed"
+            value = _number(await coordinator._get_state_value(entity_id))
+            if value is not None and value >= 0:
+                self._forecasts[day] = (value, now)
+            stored = self._forecasts.get(day)
+            if stored is None or now - stored[1] > _FORECAST_MAX_AGE:
+                return "solar forecast unavailable"
+            result[day] = stored[0]
+        return result
+
+    def _solar_kwh(
+        self, start: datetime, end: datetime, forecast: dict[date, float]
+    ) -> float:
+        """Return the forecast energy between two moments of one day."""
+        day = dt_util.as_local(start).date()
+        energy = forecast.get(day, 0.0)
+        if energy <= 0:
+            return 0.0
+        sunrise, sunset = self._daylight(day)
+        length = (sunset - sunrise).total_seconds()
+        if length <= 0:
+            return 0.0
+
+        def share(moment: datetime) -> float:
+            position = (moment - sunrise).total_seconds() / length
+            # Integral of sin², which is flatter near sunrise and sunset.
+            position = min(1.0, max(0.0, position))
+            return position - sin(2 * pi * position) / (2 * pi)
+
+        return energy * (share(end) - share(start))
+
+    def _daylight(self, day: date) -> tuple[datetime, datetime]:
+        """Return sunrise and sunset, or a fixed day when unknown."""
+        try:
+            from homeassistant.helpers.sun import get_astral_event_date
+
+            sunrise = get_astral_event_date(self._coordinator.hass, "sunrise", day)
+            sunset = get_astral_event_date(self._coordinator.hass, "sunset", day)
+            if sunrise and sunset:
+                return sunrise, sunset
+        except Exception as err:
+            _LOGGER.debug("Sunrise and sunset unavailable: %s", err)
+        midnight = dt_util.start_of_local_day(day)
+        return midnight + timedelta(hours=8), midnight + timedelta(hours=18)

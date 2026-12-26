@@ -1,10 +1,10 @@
 # Electricity Planner
 
-**Version 6.7.16** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.8.0** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
-> Release note for v6.7.16: safety, money and startup fixes from a full code review; no strategy, threshold or default changed. Non-finite readings (`nan`) now count as missing and fail closed. A missing house-load reading no longer turns all PV into surplus. The EV limit never exceeds `max_grid_power`. A solar-only EV session no longer skips the minimum low-price window when the price drops. Export curtailment no longer winds PV down to zero. The planner no longer stalls while Nord Pool is not ready. Recorder and CPU load are lower. Details and rollback: `docs/release-6.7.16.md`. No config migration is required.
+> Release note for v6.8.0: optional **Smart Grid Charging** (off by default). It decides per price slot whether charging the battery from the grid replaces dearer energy later, after losses and wear, up to a configurable level. It has its own switch and eight settings, and falls back to the ordinary rules when data is missing. Details and rollback: `docs/release-6.8.0.md`. No config migration is required.
 >
 > Release note for v6.7.15: small solar allocations no longer interrupt otherwise allowed battery grid/buffer charging. Solar-only takeover requires 60 seconds at the configured significant-solar threshold; grid charging resumes after 30 seconds below 80% of that threshold. Near-full leftovers follow the same meaningful-solar rule. Immediate safety, SOC and price guards and emergency charging remain intact. No config migration is required.
 >

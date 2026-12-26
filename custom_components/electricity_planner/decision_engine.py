@@ -643,6 +643,8 @@ class CycleContext:
     inverter_derating_evaluated_at: datetime | None
     price_analysis_overrides: dict[str, Any]
     arbitrage_mode_reason: str | None
+    smart_charge_plan: dict[str, Any]
+    battery_reserve_hold: bool
 
     @classmethod
     def from_data(
@@ -908,6 +910,8 @@ class CycleContext:
             ),
             price_analysis_overrides=dict(data.get("price_analysis_overrides") or {}),
             arbitrage_mode_reason=data.get("arbitrage_mode_reason"),
+            smart_charge_plan=dict(data.get("smart_charge_plan") or {}),
+            battery_reserve_hold=bool(data.get("battery_reserve_hold", False)),
         )
 
 
@@ -1026,6 +1030,13 @@ class ChargingDecisionEngine:
         if phase_mode == PHASE_MODE_THREE:
             return await self._evaluate_three_phase(data)
         return await self._evaluate_single_phase(data)
+
+    def grid_charge_limit(self, monthly_peak: float | None) -> int:
+        """Return the import limit (W) that also bounds the grid setpoint."""
+        return min(
+            self._get_safe_grid_setpoint(monthly_peak),
+            self._grid_setpoint.get_max_grid_power(),
+        )
 
     def _get_safe_grid_setpoint(self, monthly_peak: float | None) -> int:
         """Delegate to the grid setpoint calculator."""

@@ -297,6 +297,9 @@ class ManualOverrideManager:
 
                 previous_value = decision.get(coordinator_key)
                 decision[coordinator_key] = override_value
+                if coordinator_key == "battery_grid_charging":
+                    # A manual choice also ends the automatic reserve hold.
+                    decision["battery_reserve_hold"] = False
                 if previous_value != override_value or coordinator_key in (
                     "battery_grid_charging",
                     "car_grid_charging",

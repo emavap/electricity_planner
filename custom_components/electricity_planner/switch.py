@@ -12,13 +12,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 
 from .const import (
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+    CONF_SMART_CHARGE_ENABLED,
     DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     DOMAIN,
 )
 from .coordinator import ElectricityPlannerCoordinator
+from .number import _build_updated_number_options
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,9 +39,59 @@ async def async_setup_entry(
         BatteryChargingDisableSwitch(coordinator, entry),
         ArbitrageModeSwitch(coordinator, entry),
         NegativeArbitrageBuyModeSwitch(coordinator, entry),
+        SmartChargingSwitch(coordinator, entry),
     ]
 
     async_add_entities(entities)
+
+
+class SmartChargingSwitch(CoordinatorEntity, SwitchEntity):
+    """Switch between smart grid charging and the ordinary strategies."""
+
+    def __init__(
+        self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry
+    ) -> None:
+        """Initialize the smart charging switch."""
+        super().__init__(coordinator)
+        self._entry = entry
+        self._attr_name = f"{entry.title} Smart Grid Charging"
+        self._attr_unique_id = f"{entry.entry_id}_smart_charging"
+        slug = slugify(entry.title or "electricity_planner")
+        self.entity_id = f"switch.{slug}_smart_grid_charging"
+        self._attr_icon = "mdi:battery-clock"
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": entry.title,
+            "manufacturer": "Electricity Planner",
+            "model": "Smart Charging Controller",
+        }
+
+    @property
+    def is_on(self) -> bool:
+        """Return true if smart grid charging is enabled."""
+        return self.coordinator.config.get(CONF_SMART_CHARGE_ENABLED) is True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the present plan."""
+        plan = (self.coordinator.data or {}).get("smart_charge_plan") or {}
+        return {key: value for key, value in plan.items() if key != "enabled"}
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Let the smart plan decide about grid charging."""
+        await self._async_set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Return to the ordinary strategies."""
+        await self._async_set(False)
+
+    async def _async_set(self, enabled: bool) -> None:
+        self._entry, options = _build_updated_number_options(
+            self.hass, self._entry, self.coordinator, CONF_SMART_CHARGE_ENABLED, enabled
+        )
+        self.hass.config_entries.async_update_entry(self._entry, options=options)
+        self.coordinator.config[CONF_SMART_CHARGE_ENABLED] = enabled
+        await self.coordinator.async_request_refresh()
 
 
 class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
