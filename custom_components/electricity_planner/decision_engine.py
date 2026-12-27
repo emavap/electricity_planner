@@ -104,6 +104,7 @@ from .defaults import (
     DEFAULT_SYSTEM_LIMITS,
     calculate_soc_price_multiplier,
     relax_price_threshold,
+    soc_for_price_limit,
 )
 from .feedin_decision import FeedInDecisionCalculator
 from .grid_setpoint import GridSetpointCalculator
@@ -680,7 +681,10 @@ class CycleContext:
         battery_average_soc = _safe_optional_float(battery_analysis.get("average_soc"))
         if battery_average_soc is not None:
             soc_price_multiplier = calculate_soc_price_multiplier(
-                current_soc=battery_average_soc,
+                current_soc=soc_for_price_limit(
+                    battery_average_soc,
+                    bool(data.get(_PREVIOUS_BATTERY_GRID_CHARGING_KEY)),
+                ),
                 emergency_soc=settings.emergency_soc_threshold,
                 buffer_target_soc=settings.soc_buffer_target,
                 max_multiplier=settings.soc_price_multiplier_max,

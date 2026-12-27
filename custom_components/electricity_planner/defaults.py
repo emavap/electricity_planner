@@ -65,6 +65,19 @@ def relax_price_threshold(base_threshold: float, multiplier: float) -> float:
     return base_threshold + abs(base_threshold) * (multiplier - 1.0)
 
 
+# While charging, judge the price as if the battery were this much emptier. The
+# price limit falls as the battery fills, so without this a charge started at the
+# limit stops within seconds and starts again as soon as the level drops.
+CHARGING_SOC_HYSTERESIS_PERCENT = 3.0
+
+
+def soc_for_price_limit(current_soc: float, charging: bool) -> float:
+    """Return the battery level that sets the relaxed price limit."""
+    if charging:
+        return max(0.0, current_soc - CHARGING_SOC_HYSTERESIS_PERCENT)
+    return current_soc
+
+
 def calculate_soc_price_multiplier(
     current_soc: float,
     emergency_soc: float,

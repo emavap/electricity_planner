@@ -27,6 +27,7 @@ from .defaults import (
     DEFAULT_ALGORITHM_THRESHOLDS,
     calculate_soc_price_multiplier,
     relax_price_threshold,
+    soc_for_price_limit,
 )
 from .dynamic_threshold import DynamicThresholdAnalyzer
 
@@ -80,7 +81,14 @@ class SolarPriorityStrategy(ChargingStrategy):
         if threshold is None or threshold <= 0:
             threshold = DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD
         soc = _finite_soc(battery.get("average_soc"))
-        max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
+        # The configured limit: the effective one moves with the charging state,
+        # which would restart the timing on every change.
+        max_soc = _finite(getattr(settings, "max_soc_threshold", None))
+        if max_soc is None:
+            max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
+        sunny_soc = _finite(getattr(settings, "max_soc_threshold_sunny", None))
+        if battery.get("sunny_day_grid_limit_active") and sunny_soc is not None:
+            max_soc = min(max_soc, sunny_soc)
         near_full = (
             soc is not None and soc >= max_soc - DEFAULT_ALGORITHM_THRESHOLDS.soc_buffer
         )
@@ -829,7 +837,9 @@ class StrategyManager:
         # Calculate effective threshold with SOC-based relaxation
         if average_soc is not None:
             soc_multiplier = calculate_soc_price_multiplier(
-                current_soc=average_soc,
+                current_soc=soc_for_price_limit(
+                    average_soc, bool(context.get("previous_battery_grid_charging"))
+                ),
                 emergency_soc=emergency_threshold,
                 buffer_target_soc=soc_buffer_target,
                 max_multiplier=soc_multiplier_max,
