@@ -74,6 +74,8 @@ _UNKNOWN_SOC = 20.0
 _UNKNOWN_LIMIT = 90.0
 # Share of the configured battery power counted on for house and car together.
 _BATTERY_SHARE = 0.9
+# Battery power kept free for a sudden house load, so it does not reach the grid.
+_HOUSE_JUMP_W = 1000.0
 # Import above the limit for this long while the battery should help: it does not.
 _IMPORT_TOLERANCE = 1.1
 _IMPORT_TRIP = timedelta(seconds=60)
@@ -575,6 +577,7 @@ class CarReadyPlanner:
             coordinator.config.get(CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER)
             / 1000
             * _BATTERY_SHARE
+            - _HOUSE_JUMP_W / 1000
         )
         slots, carried = [], stored
         for (start, end, price, _known), load in zip(prices, loads):
@@ -749,7 +752,7 @@ class CarReadyPlanner:
                 CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER
             )
         )
-        return int(max(0.0, min(help_w, maximum * _BATTERY_SHARE - house)))
+        return int(max(0.0, min(help_w, maximum * _BATTERY_SHARE - _HOUSE_JUMP_W - house)))
 
     # -- result -------------------------------------------------------------
     def _blocked(self, now: datetime, windows: list[tuple[datetime, datetime]]) -> str:

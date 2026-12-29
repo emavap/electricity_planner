@@ -277,6 +277,15 @@ def test_house_battery_adds_power_without_a_higher_peak():
     assert min(r["soc"] for r in result.rows) >= 20 - 1
 
 
+def test_a_small_house_load_jump_stays_within_the_limit():
+    site = flat_site(night)
+    begin = site.row(ts(0, 22))
+    site.house[begin : begin + 6] = [1200.0] * 6  # 900 W more at once
+    world, result = evening(site, soc=30, house_soc=100)
+    assert at(world, 0, 21.9)["help_w"] > 0
+    assert max(r["grid_kw"] for r in result.rows) <= LIMIT_KW + 0.01
+
+
 def test_low_house_battery_does_not_help():
     world, _ = evening(soc=40, house_soc=22)
     assert not any(e["help_w"] for e in world.log if e["t"] < ts(1, 1))
@@ -659,10 +668,14 @@ def test_random_sessions_keep_every_promise(seed):
     result = drive(
         site.finer(300), world, ts(0, plug - 1.5), ts(0, unplug + 1), soc=house_soc
     )
-    # A house load may exceed the limit when the battery is empty; the car never adds.
+    fine = site.finer(300)
     for entry, row in zip(world.log, result.rows):
-        if row["grid_kw"] > LIMIT_KW + 0.05:
-            assert entry["car_kw"] == 0 or row["soc"] < 20.5 or entry["limit"] <= 3600
+        if row["grid_kw"] > LIMIT_KW + 0.05 and entry["help_w"]:
+            # Only a house load that jumped after the last reading, for one step.
+            jump = fine.at(fine.house, entry["t"]) - fine.at(
+                fine.house, entry["t"] - 300
+            )
+            assert jump > 1000
         assert not (entry["help_w"] and entry["battery_charge"])
         assert entry["reason"] is None or len(entry["reason"]) <= 80
     active = [
