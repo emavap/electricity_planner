@@ -156,6 +156,8 @@ def test_battery_helps_only_when_needed_or_cheaper():
     assert cheap.grid[2] == 0 and sum(cheap.battery) == pytest.approx(1)
     assert cheap.cost == pytest.approx(0.2 + 0.2)
     assert sum(plan_car(slots, 3, battery_kwh=9, battery_value=0.49).battery) == 0
+    # It never promises more than it has.
+    assert sum(plan_car(slots, 3, battery_kwh=0.5, battery_value=0.2).battery) == 0
     # Not enough time: the battery adds what is missing and it has.
     late = plan_car(slots, 5, battery_kwh=1.5)
     assert sum(late.battery) == pytest.approx(1.5)
@@ -670,7 +672,7 @@ def test_new_month_uses_the_lower_import_limit():
     start = datetime(2026, 1, 31, tzinfo=LOCAL_TZ)
     evening_at = int(start.timestamp()) + 21 * 3600
     world = cw.CarWorld(
-        soc=50,
+        soc=20,
         plugged=[(evening_at, evening_at + 12 * 3600)],
         events=[(evening_at, switch_on(False))],
     )
@@ -682,6 +684,11 @@ def test_new_month_uses_the_lower_import_limit():
         monthly_peak_w=6000,
     )
     midnight = evening_at + 3 * 3600
+    # The plan knows it: what it promises in the evening is what the car gets.
+    first = [e for e in world.log if e["t"] >= evening_at][1]
+    ready = [e for e in world.log if e["t"] < evening_at + 10 * 3600][-1]
+    assert first["state"] == "late"
+    assert first["expected_soc_at_ready"] == pytest.approx(ready["soc"], abs=2)
     # Before midnight 5.4 kW is allowed; the plan uses it because later is less.
     assert max(r["grid_kw"] for r in result.rows if r["t"] < midnight - 900) > 4.5
     assert (
@@ -893,3 +900,179 @@ def test_time_for_the_last_percents_is_longer():
         )
         assert charged and ends
     assert begins[1] > begins[0]
+
+
+# -- one safeguard at a time ----------------------------------------------------
+
+
+@pytest.fixture
+def helping(monkeypatch):
+    """A planner in the middle of a slot with 2.5 kW from the house battery."""
+    world = SimpleNamespace(now=dt_util.utcnow(), soc=80.0, raw="80")
+    monkeypatch.setattr(car_ready.dt_util, "utcnow", lambda: world.now)
+    battery = {"entity_id": "sensor.b", "capacity": 30.0}
+    coordinator = SimpleNamespace(
+        config={"max_battery_power": 4500},
+        data={},
+        _smart_charging_planner=SimpleNamespace(
+            _battery=lambda _data: {**battery, "soc": world.soc}
+        ),
+        decision_engine=SimpleNamespace(grid_charge_limit=lambda _peak: 3600),
+        hass=SimpleNamespace(
+            states=SimpleNamespace(get=lambda _id: SimpleNamespace(state=world.raw))
+        ),
+    )
+    world.planner = CarReadyPlanner(coordinator)
+    world.planner.use_battery = True
+    world.decision = {"help_w": 2500, "floor": 40.0}
+    world.data = {"grid_power": -3600, "house_consumption": 300}
+
+    def live(seconds=0, **data):
+        world.now += timedelta(seconds=seconds)
+        world.data.update(data)
+        return world.planner._live_help(world.data, world.now, world.decision)
+
+    world.live = live
+    return world
+
+
+def test_import_above_the_limit_ends_the_help_after_a_minute(helping):
+    assert helping.live() == 2500
+    assert helping.live(30, grid_power=-5000) == 2500  # one reading is not enough
+    assert helping.live(30, grid_power=-3600) == 2500
+    assert helping.live(30, grid_power=-5000) == 2500
+    assert helping.live(61) == 0
+    assert not helping.planner._battery_can_help({}, helping.now)
+    helping.now += timedelta(minutes=16)
+    assert helping.planner._battery_can_help({}, helping.now)
+    helping.live()
+    assert helping.live(61) == 0  # the second time is the last
+    helping.now += timedelta(hours=9)
+    assert not helping.planner._battery_can_help({}, helping.now)
+
+
+def test_live_help_leaves_room_for_the_house(helping):
+    # 4500 W, 10% and 1000 W free: 3050 W for house and car together.
+    assert helping.live(house_consumption=1050) == 2000
+    assert helping.live(house_consumption=4000) == 0
+
+
+def test_live_help_stops_at_the_floor_until_the_next_slot(helping):
+    helping.soc = 40.0
+    assert helping.live() == 0
+    helping.soc = 41.0
+    assert helping.live() == 0
+
+
+def test_a_bridged_battery_level_is_no_reason_to_help(helping):
+    assert helping.planner._battery_can_help({}, helping.now)
+    helping.raw = "unavailable"  # the planner itself still holds 80%
+    assert not helping.planner._battery_can_help({}, helping.now)
+
+
+def test_a_late_report_from_before_plugging_in_counts_all_energy(controls):
+    coordinator, _ = controls
+    states = {}
+    coordinator.config = {
+        "car_ready_soc_entity": "soc",
+        "car_ready_report_entity": "report",
+    }
+    coordinator.hass = SimpleNamespace(states=states)
+    planner, now = coordinator.car_ready, dt_util.utcnow()
+    planner._plugged_at = now - timedelta(hours=2)
+    planner._counter_at_plug, planner._counter = 100.0, 108.0
+    states["soc"] = SimpleNamespace(state="50")
+    states["report"] = SimpleNamespace(state=(now - timedelta(hours=3)).isoformat())
+    planner._follow_car(now)
+    assert planner._soc() == pytest.approx(60)
+
+
+def test_a_started_charge_runs_half_an_hour():
+    """New prices at 13:00 change the plan, the charger keeps its minimum time."""
+    site = flat_site(night)
+
+    def cheaper(_world, coordinator):
+        planner = coordinator.car_ready
+        planner._charging, planner._changed_at = True, dt_util.utcnow()
+        planner._decision = None
+
+    world, _ = evening(site, soc=80, events=[(ts(0, 22), cheaper)])
+    on = [e["t"] for e in world.log if e["allowed"] and ts(0, 21.5) < e["t"] < ts(1, 0)]
+    assert len(on) * 5 >= 25
+
+
+def _limits(**plan):
+    """Charger limit with a low battery that charges next to the car."""
+    from custom_components.electricity_planner.charger_limit import (
+        ChargerLimitCalculator,
+    )
+
+    setpoint = SimpleNamespace(
+        get_safe_setpoint=lambda _peak: 3600, get_max_grid_power=lambda: 7400
+    )
+    settings = SimpleNamespace(
+        max_car_power=7400, min_car_charging_threshold=100, predictive_min_soc=30
+    )
+    ctx = SimpleNamespace(
+        car_charging_power=3000,
+        car_grid_charging=True,
+        car_grid_import_allowed=True,
+        car_solar_only=False,
+        car_arbitrage_power=0,
+        arbitrage_mode_reserve_soc=60,
+        arbitrage_mode_active=False,
+        allocated_car_solar=0,
+        remaining_solar=0,
+        monthly_grid_peak=0,
+        battery_grid_charging=True,
+        car_peak_limited=False,
+        battery_reserve_hold=False,
+        **{"car_ready_charge": False, "car_ready_help_w": 0, **plan},
+    )
+    battery = {"average_soc": 20, "max_soc_threshold": 40}
+    return ChargerLimitCalculator(settings, setpoint).calculate(battery, ctx)
+
+
+def test_a_car_with_a_deadline_does_not_share_with_a_low_battery():
+    assert _limits()["charger_limit"] == 1800
+    assert _limits(car_ready_charge=True)["charger_limit"] == 3600
+
+
+async def test_smart_charging_pauses_while_the_battery_helps():
+    seen = []
+
+    def cheap_now(_world, coordinator):
+        smart = coordinator._smart_charging_planner
+        inner = smart._async_decide
+
+        async def always(*args):
+            decision = await inner(*args)
+            return (
+                decision if isinstance(decision, str) else {**decision, "charge": True}
+            )
+
+        smart._async_decide = always
+
+        async def look(data, _plan=smart.async_build_plan):
+            plan = await _plan(data)
+            seen.append((data["car_ready_plan"]["battery_help_w"], plan["charge"]))
+            return plan
+
+        smart.async_build_plan = look
+
+    from tools.offline_replay.closed_loop import run
+
+    world = cw.CarWorld(
+        soc=30,
+        plugged=[(ts(0, 21), ts(2, 0))],
+        events=[(ts(0, 20), cheap_now), (ts(0, 21), switch_on())],
+    )
+    await run(
+        flat_site(night),
+        datetime.fromtimestamp(ts(0, 20), LOCAL_TZ),
+        datetime.fromtimestamp(ts(0, 22), LOCAL_TZ),
+        start_soc=90.0,
+        world=world,
+    )
+    assert any(help_w for help_w, _ in seen) and any(charge for _, charge in seen)
+    assert not any(help_w and charge for help_w, charge in seen)
