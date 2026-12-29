@@ -286,6 +286,19 @@ def test_a_small_house_load_jump_stays_within_the_limit():
     assert max(r["grid_kw"] for r in result.rows) <= LIMIT_KW + 0.01
 
 
+def test_only_the_battery_behind_the_setpoint_helps():
+    """The smaller battery is never counted, also when it is the only full one."""
+    site = flat_site(night)
+    site.other_soc = [100.0] * len(site.house)
+    world, _ = evening(site, soc=30, house_soc=60)
+    alone, _ = evening(soc=30, house_soc=60)
+    assert at(world, 0, 21.2)["battery_kwh_planned"] > 0
+    assert (
+        at(world, 0, 21.2)["battery_kwh_planned"]
+        == at(alone, 0, 21.2)["battery_kwh_planned"]
+    )
+
+
 def test_low_house_battery_does_not_help():
     world, _ = evening(soc=40, house_soc=22)
     assert not any(e["help_w"] for e in world.log if e["t"] < ts(1, 1))
@@ -351,11 +364,14 @@ def test_raised_limit_before_and_during_the_session(hour):
     assert at(world, 1, 7)["soc"] >= 99
 
 
-def test_raised_limit_after_the_session_goes_on():
-    world, _ = evening(soc=88, events=[(ts(1, 5), new_limit(100))])
+def test_raised_limit_after_the_session_needs_a_new_tap():
+    raised = (ts(1, 5), new_limit(100))
+    world, _ = evening(soc=88, events=[raised])
     assert at(world, 1, 4.9)["state"] == "done"
-    assert at(world, 1, 5.2)["state"] in ("charging", "late")
-    assert at(world, 1, 7)["soc"] > 95
+    assert at(world, 1, 5.5)["state"] == "done"
+    assert at(world, 1, 5.5)["soc"] == pytest.approx(90, abs=0.5)
+    again, _ = evening(soc=88, events=[raised, (ts(1, 5.2), switch_on())])
+    assert at(again, 1, 7)["soc"] > 95
 
 
 def test_lowered_limit_stops_and_is_done():
@@ -405,6 +421,44 @@ def test_unknown_level_charges_early():
     assert first["state"] == "unknown_battery" and first["allowed"]
     assert first["needed_kwh"] is None
     assert at(world, 1, 7)["soc"] > 75
+
+
+def test_car_that_stops_far_below_its_limit_is_done_with_the_real_level():
+    def weak(world, _c):
+        world.max_w = 0.0
+
+    world, _ = evening(soc=50, battery=False, events=[(ts(1, 3), weak)])
+    assert at(world, 1, 3.25)["state"] == "blocked"
+    end = at(world, 1, 3.75)
+    assert end["state"] == "done" and end["soc"] < 80
+    assert f"{end['soc']:.0f}%" in end["reason"]
+
+
+def test_a_charger_switched_off_halfway_is_not_done():
+    def off(world, _c):
+        world.override[cw.CHARGER] = "off"
+
+    world, _ = evening(soc=50, battery=False, events=[(ts(1, 3), off)])
+    assert at(world, 1, 4)["state"] == "blocked"
+    assert at(world, 1, 4)["reason"] == "Charger is switched off"
+
+
+@pytest.mark.parametrize(
+    ("place", "attributes", "ours"),
+    [
+        ("home", {"location_is_stale": True}, True),
+        ("Driveway", {"in_zones": ["zone.driveway", "zone.home"]}, True),
+        ("not_home", {"location_is_stale": True}, False),
+        ("Work", {}, False),
+        ("unavailable", {}, True),
+    ],
+)
+def test_whose_car_is_on_the_charger(controls, place, attributes, ours):
+    coordinator, _ = controls
+    state = SimpleNamespace(state=place, attributes=attributes)
+    coordinator.hass = SimpleNamespace(states=SimpleNamespace(get=lambda _id: state))
+    coordinator.config = {"car_ready_location_entity": "device_tracker.car"}
+    assert coordinator.car_ready._elsewhere() is not ours
 
 
 def test_another_car_does_not_get_this_cars_level():

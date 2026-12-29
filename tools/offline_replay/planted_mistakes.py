@@ -150,9 +150,10 @@ MISTAKES = [
     ("car_ready.py", "counter = self._counter_at_plug\n", "counter = self._counter\n"),
     (
         "car_ready.py",
-        "if raised and self._connected and ready_at and ready_at > now:",
-        "if False:",
+        "enough = _IDLE_AFTER if soc >= target - 5 else _STOPPED_AFTER",
+        "enough = timedelta(hours=24)",
     ),
+    ("car_ready.py", 'return "zone.home" not in zones', "return False"),
     ("car_ready.py", "limit_new if new_month or late else limit_now", "limit_now"),
     ("car_ready.py", "- _HOUSE_JUMP_W - house", "- house"),
     (

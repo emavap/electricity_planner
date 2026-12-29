@@ -56,6 +56,8 @@ _UNPLUGGED_AFTER = timedelta(minutes=3)
 _BLOCKED_AFTER = timedelta(minutes=2)
 # Charging allowed, but no power for this long: finished, or something blocks it.
 _IDLE_AFTER = timedelta(minutes=10)
+# Below its limit the car counts as finished after this long without power.
+_STOPPED_AFTER = timedelta(minutes=30)
 _CHARGING_W = 100.0
 # Once started or stopped, stay so for this long.
 _MIN_RUN = timedelta(minutes=30)
@@ -131,7 +133,6 @@ class CarReadyPlanner:
         self.ready_time = DEFAULT_CAR_READY_TIME
         self.ready_at: datetime | None = None
         self._result: dict[str, Any] | None = None
-        self._resume: dict[str, Any] | None = None
         self._connected = False
         self._plugged_at: datetime | None = None
         self._unplugged_since: datetime | None = None
@@ -169,7 +170,6 @@ class CarReadyPlanner:
             "ready_time": self.ready_time,
             "ready_at": iso(self.ready_at),
             "result": self._result,
-            "resume": self._resume,
             "connected": self._connected,
             "plugged_at": iso(self._plugged_at),
             "unplugged_since": iso(self._unplugged_since),
@@ -201,9 +201,8 @@ class CarReadyPlanner:
         self.use_battery = self.enabled and stored.get("use_battery") is True
         if _clock(stored.get("ready_time")):
             self.ready_time = stored["ready_time"]
-        for name in ("result", "resume"):
-            value = stored.get(name)
-            setattr(self, f"_{name}", value if isinstance(value, dict) else None)
+        result = stored.get("result")
+        self._result = result if isinstance(result, dict) else None
         self._connected = stored.get("connected") is True
         self._charging = stored.get("charging") is True
         self._drew_power = stored.get("drew_power") is True
@@ -230,7 +229,7 @@ class CarReadyPlanner:
     # -- controls ---------------------------------------------------------
     async def async_set_enabled(self, enabled: bool) -> None:
         """Switch the plan on for this charge, or off."""
-        self._result = self._resume = self._decision = None
+        self._result = self._decision = None
         self._help_paused_until, self._help_failures = None, 0
         self.enabled = self.use_battery = enabled
         self.ready_at = self._next_ready() if enabled else None
@@ -308,8 +307,7 @@ class CarReadyPlanner:
                 self._counter_at_plug = self._counter
                 self._charging = self._drew_power = False
                 self._changed_at = self._idle_since = None
-                self._result = self._resume = None
-                self._decision = None
+                self._result = self._decision = None
             return False
         if not self._connected:
             return False
@@ -325,18 +323,7 @@ class CarReadyPlanner:
         """Remember the last battery report and the car's charge limit."""
         limit = self._reading(CONF_CAR_READY_LIMIT_ENTITY)
         if limit is not None and 0 < limit <= 100 and limit != self._limit:
-            raised = self._limit is not None and limit > self._limit
             self._limit, self._dirty = limit, True
-            resume = self._resume
-            ready_at = _when(resume.get("ready_at")) if resume else None
-            if raised and self._connected and ready_at and ready_at > now:
-                # Same charge, new limit in the car app: go on.
-                self.enabled, self.ready_at = True, ready_at
-                self.use_battery = resume.get("use_battery") is True
-                self._result = None
-                self._idle_since = None
-                self._drew_power = False
-            self._resume = None if raised else resume
 
         soc = self._reading(CONF_CAR_READY_SOC_ENTITY)
         if soc is None or not 0 <= soc <= 100:
@@ -359,13 +346,13 @@ class CarReadyPlanner:
         self._dirty = self._dirty or self.active
 
     def _elsewhere(self) -> bool:
-        """Return whether this car is certainly not at home."""
+        """Return whether this car is not at home, as far as is known."""
         state = self._state(CONF_CAR_READY_LOCATION_ENTITY)
-        return (
-            state is not None
-            and state.state == "not_home"
-            and not (getattr(state, "attributes", None) or {}).get("location_is_stale")
-        )
+        if state is None or state.state == "home":
+            return False
+        # A late report keeps the last known place: only home counts as here.
+        zones = (getattr(state, "attributes", None) or {}).get("in_zones") or ()
+        return "zone.home" not in zones
 
     def _soc(self) -> float | None:
         """Return the car battery level, counted on since the last report."""
@@ -436,11 +423,6 @@ class CarReadyPlanner:
 
     def _finish(self, state: str, reason: str) -> dict[str, Any]:
         """End the session: both switches off, keep the result for the screen."""
-        if state == "done" and self.ready_at:
-            self._resume = {
-                "ready_at": self.ready_at.isoformat(),
-                "use_battery": self.use_battery,
-            }
         self._result = {"state": state, "reason": reason}
         self.enabled = self.use_battery = False
         self.ready_at = None
@@ -472,15 +454,20 @@ class CarReadyPlanner:
             return self._plain("not_connected", f"Plug in the car before {ready}")
 
         known = soc is not None and target is not None
-        idle = self._idle_since is not None and now - self._idle_since >= _IDLE_AFTER
+        charger = self._state(CONF_CAR_READY_CHARGER_ENTITY)
+        if charger is not None and charger.state == "off":
+            self._idle_since = None  # the charger stopped, not the car
+        without = now - self._idle_since if self._idle_since else timedelta()
+        idle = without >= _IDLE_AFTER
         if known:
             fresh = now - self._report["at"] <= _FRESH_REPORT
-            stopped = idle and self._drew_power and soc >= target - 5
+            enough = _IDLE_AFTER if soc >= target - 5 else _STOPPED_AFTER
+            stopped = self._drew_power and without >= enough
             if soc >= target + 3 or (fresh and self._report["soc"] >= target - 0.5):
                 return self._finish("done", f"Ready at {min(soc, 100):.0f}%")
             if stopped:
                 return self._finish("done", f"The car stopped at about {soc:.0f}%")
-        elif idle and self._drew_power:
+        elif self._drew_power and without >= _STOPPED_AFTER:
             return self._finish("done", "The car stopped by itself")
         if not known and now >= self.ready_at:
             return self._finish("off", "Time passed, battery level unknown")
