@@ -61,7 +61,6 @@ _CHARGING_W = 100.0
 _MIN_RUN = timedelta(minutes=30)
 # A battery report younger than this is current; older ones are counted on.
 _FRESH_REPORT = timedelta(minutes=15)
-_PRICE_BRIDGE = timedelta(minutes=5)
 # Measured car power / allowed power: chargers work in whole amperes.
 _ACHIEVED = 0.92
 _ACHIEVED_RANGE = (0.6, 1.0)
@@ -154,7 +153,6 @@ class CarReadyPlanner:
         self._prices: dict[datetime, tuple[datetime, float]] = {}
         self._over_import_since: datetime | None = None
         self._help_paused_until: datetime | None = None
-        self._last_price: tuple[float, datetime] | None = None
         self._dirty = False
 
     # -- storage ----------------------------------------------------------
@@ -280,23 +278,6 @@ class CarReadyPlanner:
         """Return the charger energy for one percent of the car battery."""
         value = _number(self._coordinator.config.get(CONF_CAR_READY_KWH_PER_PERCENT))
         return value if value and value > 0 else DEFAULT_CAR_READY_KWH_PER_PERCENT
-
-    def bridge_price(self, data: dict[str, Any]) -> None:
-        """Keep the last price during a dropout of seconds.
-
-        Without a current price all charging stops at once. That would switch the
-        charger off and on again.
-        """
-        now = dt_util.utcnow()
-        price = _number(data.get("current_price"))
-        if price is not None:
-            self._last_price = (price, now)
-        elif (
-            self.active
-            and self._last_price is not None
-            and now - self._last_price[1] <= _PRICE_BRIDGE
-        ):
-            data["current_price"] = self._last_price[0]
 
     def _follow_charger(self, now: datetime, power: float) -> bool:
         """Follow the plug and the meter; return True when the car was unplugged."""
@@ -528,7 +509,7 @@ class CarReadyPlanner:
             data.get("nordpool_prices_tomorrow"),
             data.get("transport_cost_lookup"),
             data.get("transport_cost"),
-            now,
+            dt_util.as_utc(dt_util.start_of_local_day(now)),  # also past hours
         )
         for start, end, price in timeline or []:
             if (value := _number(price)) is not None:

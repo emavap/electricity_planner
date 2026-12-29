@@ -1870,7 +1870,6 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             self._clean_expired_nordpool_cache()
 
             data = await self._fetch_all_data()
-            self._car_ready_planner.bridge_price(data)
 
             # Determine the current price threshold (with dynamic/average logic)
             average_threshold = data.get("average_threshold")
@@ -2500,6 +2499,13 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             data["nordpool_prices_today"] = None
             data["nordpool_prices_tomorrow"] = None
 
+        if data["current_price"] is None:
+            # The price sensor is missing for a moment. The published price of
+            # this slot is the same number, so nothing has to stop.
+            data["current_price"] = self._published_price(
+                data["nordpool_prices_today"], data["nordpool_prices_tomorrow"]
+            )
+
         if self._has_builtin_transport_cost():
             transport_lookup: list[dict[str, Any]] = []
             transport_status = "builtin"
@@ -2556,6 +2562,21 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         data["entity_status"] = self.get_all_entity_statuses()
 
         return data
+
+    def _published_price(
+        self,
+        prices_today: dict[str, Any] | None,
+        prices_tomorrow: dict[str, Any] | None,
+    ) -> float | None:
+        """Return the raw Nord Pool price (€/kWh) of the present slot."""
+        now = dt_util.utcnow()
+        slots = self._price_timeline_builder.parse_intervals(
+            prices_today, prices_tomorrow, now, lambda _slot, price, _start: price
+        )
+        for start, end, price in slots:
+            if start <= now < end:
+                return price
+        return None
 
     async def _get_state_value(self, entity_id: str | None) -> float | None:
         """Delegate to the entity status reporter collaborator."""
