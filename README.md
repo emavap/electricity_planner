@@ -1,10 +1,10 @@
 # Electricity Planner
 
-**Version 6.8.1** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.8.2** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
-> Release note for v6.8.1: the ordinary charging rules no longer switch the battery on and off many times an hour. A running charge may continue for about 3% more battery before the relaxed price limit tightens, and sustained sun stops charging once instead of repeatedly. Smart Grid Charging (v6.8.0) is unchanged. Details: `docs/release-6.8.1.md`. No config migration is required.
+> Release note for v6.8.2: Smart Grid Charging keeps the published prices when a refresh fails, plans the last evening of a month with the import limit of the new month and gives blocked export no price. Live readings in attributes are no longer stored in the history. Details: `docs/release-6.8.2.md`. No config migration is required.
 >
 > Release note for v6.7.15: small solar allocations no longer interrupt otherwise allowed battery grid/buffer charging. Solar-only takeover requires 60 seconds at the configured significant-solar threshold; grid charging resumes after 30 seconds below 80% of that threshold. Near-full leftovers follow the same meaningful-solar rule. Immediate safety, SOC and price guards and emergency charging remain intact. No config migration is required.
 >

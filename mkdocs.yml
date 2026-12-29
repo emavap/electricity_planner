@@ -39,6 +39,8 @@ nav:
   - Decision Engine: decision-engine.md
   - Strategies: strategies.md
   - Development: development.md
+  - Release 6.8.2: release-6.8.2.md
   - Release 6.8.1: release-6.8.1.md
   - Release 6.8.0: release-6.8.0.md
   - Release 6.7.16: release-6.7.16.md
+  - Offline replay: offline-replay.md
