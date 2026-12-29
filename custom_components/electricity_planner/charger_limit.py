@@ -308,6 +308,9 @@ class ChargerLimitCalculator:
         max_setpoint = max(0, max_setpoint - int(reserve_hold_load_w(ctx)))
         grid_allowance = max_setpoint if car_grid_import_allowed else 0
 
+        # Power the house battery adds for the car plan; never extra import.
+        battery_help = ctx.car_ready_help_w if car_grid_import_allowed else 0
+
         battery_grid_charging = ctx.battery_grid_charging
         predictive_min_soc = self._settings.predictive_min_soc
 
@@ -315,6 +318,8 @@ class ChargerLimitCalculator:
             average_soc < predictive_min_soc
             and battery_grid_charging
             and car_grid_import_allowed
+            # A car with a deadline goes first; the battery takes the rest.
+            and not ctx.car_ready_charge
         ):
             shared_grid_allowance = grid_allowance / 2
             limit = min(solar_headroom + shared_grid_allowance, car_limit_cap)
@@ -344,11 +349,12 @@ class ChargerLimitCalculator:
             )
 
         if average_soc < max_soc_threshold and car_arbitrage_power <= 0:
-            limit = min(solar_headroom + grid_allowance, car_limit_cap)
+            limit = min(solar_headroom + grid_allowance + battery_help, car_limit_cap)
             sources = self.format_power_sources(
                 [
                     (solar_headroom, "allocated solar"),
                     (grid_allowance, "grid"),
+                    (battery_help, "house battery"),
                 ]
             )
             return self.apply_peak_import_limit(
@@ -364,13 +370,16 @@ class ChargerLimitCalculator:
                 non_grid_floor=solar_headroom,
             )
 
-        available_power = solar_headroom + car_arbitrage_power + grid_allowance
+        available_power = (
+            solar_headroom + car_arbitrage_power + grid_allowance + battery_help
+        )
         limit = min(available_power, car_limit_cap)
         sources = self.format_power_sources(
             [
                 (solar_headroom, "allocated solar"),
                 (car_arbitrage_power, "battery arbitrage"),
                 (grid_allowance, "grid"),
+                (battery_help, "house battery"),
             ]
         )
 

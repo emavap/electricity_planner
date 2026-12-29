@@ -515,6 +515,36 @@
     },
     "options": {
         "step": {
+            "car_ready": {
+                "title": "Car ready by a time",
+                "description": "Optional. Sensors for the switch Car Ready By: it charges the car at the cheapest hours before a chosen time, for one charging session. The target is the charge limit set in the car.",
+                "data": {
+                    "car_ready_connected_entity": "Car connected to the charger",
+                    "car_ready_energy_entity": "Charger energy meter",
+                    "car_ready_soc_entity": "Car battery level",
+                    "car_ready_limit_entity": "Charge limit set in the car",
+                    "car_ready_report_entity": "Time of the last car report",
+                    "car_ready_charger_entity": "Charger switched on",
+                    "car_ready_location_entity": "Car location",
+                    "car_ready_schedule_entity": "The car's own charging schedule",
+                    "car_ready_schedule_start_entity": "Start of that schedule",
+                    "car_ready_schedule_end_entity": "End of that schedule",
+                    "car_ready_kwh_per_percent": "Energy per battery percent"
+                },
+                "data_description": {
+                    "car_ready_connected_entity": "Needed. The charger's own sensor, not the one from the car's app",
+                    "car_ready_energy_entity": "Total kWh; counts the charge while the car reports late",
+                    "car_ready_soc_entity": "Battery level in %",
+                    "car_ready_limit_entity": "The car stops at this level; it is the target of the plan",
+                    "car_ready_report_entity": "Timestamp sensor; shows how old the battery level is",
+                    "car_ready_charger_entity": "Off means that the charger will not follow the plan",
+                    "car_ready_location_entity": "Not home while the charger is in use means another car",
+                    "car_ready_schedule_entity": "When on, the car only charges during its own hours",
+                    "car_ready_schedule_start_entity": "Time of day",
+                    "car_ready_schedule_end_entity": "Time of day",
+                    "car_ready_kwh_per_percent": "kWh at the charger meter for 1 % of the car battery, losses included"
+                }
+            },
             "init": {
                 "title": "System Topology",
                 "description": "Review and update the planner configuration step by step.",

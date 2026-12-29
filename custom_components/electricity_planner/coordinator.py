@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .arbitrage_mode import ArbitrageModePlanner
+from .car_ready import CarReadyPlanner
 from .charging_window import ChargingWindowValidator
 from .const import (
     BATTERY_CAPACITY_FALLBACK_WEIGHT,
@@ -113,6 +114,7 @@ _CAR_PERMISSIVE_MODE_STORE_VERSION = 1
 _RUNTIME_MODE_STORE_VERSION = 1
 _BATTERY_CHARGING_STATE_STORE_VERSION = 1
 _ENERGY_LEDGER_STORE_VERSION = 1
+_CAR_READY_STORE_VERSION = 1
 # Battery energy below this is noise from SOC quantisation, not a real movement.
 _ENERGY_LEDGER_TOLERANCE_KWH = 0.001
 # Longest gap between two accepted observations that the ledger may survive.
@@ -358,6 +360,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         # Smart grid charging (cost-optimal plan over the known prices)
         self._smart_charging_planner = SmartChargingPlanner(self)
 
+        # Car ready by a time (plan for one charging session)
+        self._car_ready_planner = CarReadyPlanner(self)
+
         # Runtime mode manager (car permissive + arbitrage mode toggles)
         self._runtime_mode_manager = RuntimeModeManager(self)
 
@@ -426,6 +431,17 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         await self._async_load_manual_overrides()
         await self._async_load_battery_charging_state()
         await self._async_load_energy_ledger()
+        self._car_ready_planner.store = Store(
+            self.hass,
+            _CAR_READY_STORE_VERSION,
+            f"{DOMAIN}.{self.entry.entry_id}.car_ready",
+        )
+        await self._car_ready_planner.async_load()
+
+    @property
+    def car_ready(self) -> CarReadyPlanner:
+        """Return the owner of the car-ready switches and plan."""
+        return self._car_ready_planner
 
     @property
     def energy_ledger(self) -> BatteryEnergyLedger:
@@ -1207,6 +1223,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         if self.config.get(CONF_P1_TARIFF_ENTITY):
             entities_to_track.append(self.config[CONF_P1_TARIFF_ENTITY])
 
+        entities_to_track.extend(self._car_ready_planner.tracked_entities())
+
         if self.phase_mode == PHASE_MODE_THREE and self.phase_configs:
             for phase_config in self.phase_configs.values():
                 for entity_key in (
@@ -1852,6 +1870,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             self._clean_expired_nordpool_cache()
 
             data = await self._fetch_all_data()
+            self._car_ready_planner.bridge_price(data)
 
             # Determine the current price threshold (with dynamic/average logic)
             average_threshold = data.get("average_threshold")
@@ -1937,6 +1956,10 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             data["negative_buy_import_power"] = negative_buy_plan.get("import_power", 0)
             data["negative_buy_curtail_solar"] = negative_buy_plan.get(
                 "solar_curtail_active", False
+            )
+
+            data["car_ready_plan"] = await self._car_ready_planner.async_build_plan(
+                data
             )
 
             data["smart_charge_plan"] = (

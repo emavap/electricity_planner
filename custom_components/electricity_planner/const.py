@@ -99,6 +99,35 @@ SMART_CHARGE_LIMITS: dict[str, tuple[float, float, float, str]] = {
     CONF_SMART_CHARGE_HISTORY_DAYS: (3, 30, 1, "d"),
 }
 
+# Car ready by a time (one charging session)
+CONF_CAR_READY_CONNECTED_ENTITY = "car_ready_connected_entity"
+CONF_CAR_READY_ENERGY_ENTITY = "car_ready_energy_entity"
+CONF_CAR_READY_SOC_ENTITY = "car_ready_soc_entity"
+CONF_CAR_READY_LIMIT_ENTITY = "car_ready_limit_entity"
+CONF_CAR_READY_REPORT_ENTITY = "car_ready_report_entity"
+CONF_CAR_READY_CHARGER_ENTITY = "car_ready_charger_entity"
+CONF_CAR_READY_LOCATION_ENTITY = "car_ready_location_entity"
+CONF_CAR_READY_SCHEDULE_ENTITY = "car_ready_schedule_entity"
+CONF_CAR_READY_SCHEDULE_START_ENTITY = "car_ready_schedule_start_entity"
+CONF_CAR_READY_SCHEDULE_END_ENTITY = "car_ready_schedule_end_entity"
+CONF_CAR_READY_KWH_PER_PERCENT = "car_ready_kwh_per_percent"
+# config key: domains of the entity selector
+CAR_READY_ENTITIES: dict[str, list[str]] = {
+    CONF_CAR_READY_CONNECTED_ENTITY: ["binary_sensor"],
+    CONF_CAR_READY_ENERGY_ENTITY: ["sensor"],
+    CONF_CAR_READY_SOC_ENTITY: ["sensor"],
+    CONF_CAR_READY_LIMIT_ENTITY: ["sensor", "number"],
+    CONF_CAR_READY_REPORT_ENTITY: ["sensor"],
+    CONF_CAR_READY_CHARGER_ENTITY: ["input_boolean", "switch", "binary_sensor"],
+    CONF_CAR_READY_LOCATION_ENTITY: ["device_tracker"],
+    CONF_CAR_READY_SCHEDULE_ENTITY: ["switch", "binary_sensor"],
+    CONF_CAR_READY_SCHEDULE_START_ENTITY: ["sensor", "time"],
+    CONF_CAR_READY_SCHEDULE_END_ENTITY: ["sensor", "time"],
+}
+# Energy at the charger meter for 1 % of the car battery, losses included.
+DEFAULT_CAR_READY_KWH_PER_PERCENT = 0.80
+DEFAULT_CAR_READY_TIME = "07:00"
+
 # Safety Limits Configuration Keys
 CONF_MAX_BATTERY_POWER = "max_battery_power"
 CONF_MAX_CAR_POWER = "max_car_power"

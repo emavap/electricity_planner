@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
 
@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .const import (
     CONF_BASE_GRID_SETPOINT,
@@ -104,6 +105,7 @@ async def async_setup_entry(
         ChargerLimitSensor(coordinator, entry, "_automation"),
         GridSetpointSensor(coordinator, entry, "_automation"),
         InverterDeratingTargetSensor(coordinator, entry, "_automation"),
+        CarReadyPlanSensor(coordinator, entry, "_automation"),
     ]
     if coordinator.config.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE) == PHASE_MODE_THREE:
         automation_entities.extend(
@@ -683,6 +685,70 @@ class ChargerLimitSensor(ElectricityPlannerSensorBase):
             attributes["is_overridden"] = False
 
         return attributes
+
+
+class CarReadyPlanSensor(ElectricityPlannerSensorBase):
+    """The charging plan of the car session."""
+
+    _STATES = (
+        "off",
+        "not_connected",
+        "blocked",
+        "waiting",
+        "charging",
+        "late",
+        "done",
+        "unknown_battery",
+    )
+    _ATTRIBUTES = (
+        "ready_at",
+        "target_soc",
+        "battery_soc",
+        "battery_age_min",
+        "needed_kwh",
+        "planned_windows",
+        "next_start",
+        "expected_soc_at_ready",
+        "estimated_cost_eur",
+        "estimated_cost_now_eur",
+        "battery_kwh_planned",
+        "reason",
+    )
+    # These change with every reading; the state and its reason are kept.
+    _unrecorded_attributes = frozenset(_ATTRIBUTES) - {"reason", "ready_at"}
+
+    def __init__(
+        self,
+        coordinator: ElectricityPlannerCoordinator,
+        entry: ConfigEntry,
+        device_suffix: str = "",
+    ) -> None:
+        """Initialize the plan sensor."""
+        super().__init__(coordinator, entry, device_suffix)
+        self._attr_name = "Car Ready Plan"
+        self._attr_unique_id = f"{entry.entry_id}_car_ready_plan"
+        slug = slugify(entry.title or "electricity_planner")
+        self.entity_id = f"sensor.{slug}_car_ready_plan"
+        self._attr_icon = "mdi:car-clock"
+        self._attr_device_class = SensorDeviceClass.ENUM
+        self._attr_options = list(self._STATES)
+
+    @property
+    def _plan(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("car_ready_plan") or {}
+
+    @property
+    def native_value(self) -> str | None:
+        """Return what the plan is doing."""
+        return self._plan.get("state")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the plan."""
+        values = {name: self._plan.get(name) for name in self._ATTRIBUTES}
+        if isinstance(values["ready_at"], datetime):
+            values["ready_at"] = dt_util.as_local(values["ready_at"]).isoformat()
+        return values
 
 
 class GridSetpointSensor(ElectricityPlannerSensorBase):

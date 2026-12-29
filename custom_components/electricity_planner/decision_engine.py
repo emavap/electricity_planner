@@ -646,6 +646,9 @@ class CycleContext:
     arbitrage_mode_reason: str | None
     smart_charge_plan: dict[str, Any]
     battery_reserve_hold: bool
+    # Car ready by a time: the plan charges now, with this much battery power.
+    car_ready_charge: bool
+    car_ready_help_w: int
 
     @classmethod
     def from_data(
@@ -916,6 +919,13 @@ class CycleContext:
             arbitrage_mode_reason=data.get("arbitrage_mode_reason"),
             smart_charge_plan=dict(data.get("smart_charge_plan") or {}),
             battery_reserve_hold=bool(data.get("battery_reserve_hold", False)),
+            car_ready_charge=bool((data.get("car_ready_plan") or {}).get("charge")),
+            # The battery never charges and helps at the same moment.
+            car_ready_help_w=(
+                0
+                if battery_grid_charging or not car_grid_charging
+                else int((data.get("car_ready_plan") or {}).get("battery_help_w") or 0)
+            ),
         )
 
 

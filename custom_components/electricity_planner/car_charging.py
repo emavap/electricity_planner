@@ -55,6 +55,9 @@ class CarChargingDecisionCalculator:
             }
 
         context = engine._build_car_decision_context(price_analysis, ctx)
+        plan = data.get("car_ready_plan") or {}
+        if plan.get("control"):
+            return self.decision_for_plan(plan, context, ctx, data)
         if context.very_low_price and context.effective_low_price:
             base_decision = engine._car_decision_for_very_low_price(context, ctx, data)
         elif (
@@ -92,6 +95,37 @@ class CarChargingDecisionCalculator:
 
         base_decision["car_grid_import_allowed"] = grid_import_allowed
         return base_decision
+
+    def decision_for_plan(
+        self,
+        plan: dict[str, Any],
+        context: "CarDecisionContext",
+        ctx: "CycleContext",
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Follow the plan of the car session, whatever the price limits say."""
+        if ctx.previous_car_charging:
+            self.unlock_threshold(ctx, data)
+        reason = f"Car ready by: {plan.get('reason')}"
+        if plan.get("charge"):
+            return {
+                "car_grid_charging": True,
+                "car_grid_import_allowed": True,
+                "car_solar_only": False,
+                "car_grid_charging_reason": reason,
+            }
+        # Surplus sun is free, also while waiting for cheap hours.
+        solar_only = context.has_allocated_solar
+        if solar_only:
+            reason = (
+                f"{reason} - using solar power only ({context.format_solar_watts()})"
+            )
+        return {
+            "car_grid_charging": solar_only,
+            "car_grid_import_allowed": False,
+            "car_solar_only": solar_only,
+            "car_grid_charging_reason": reason,
+        }
 
     # --- helpers ---------------------------------------------------------
 

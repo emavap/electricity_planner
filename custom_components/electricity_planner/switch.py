@@ -9,6 +9,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -40,6 +41,8 @@ async def async_setup_entry(
         ArbitrageModeSwitch(coordinator, entry),
         NegativeArbitrageBuyModeSwitch(coordinator, entry),
         SmartChargingSwitch(coordinator, entry),
+        CarReadyBySwitch(coordinator, entry),
+        CarReadyUseBatterySwitch(coordinator, entry),
     ]
 
     async_add_entities(entities)
@@ -98,6 +101,78 @@ class SmartChargingSwitch(CoordinatorEntity, SwitchEntity):
         self.hass.config_entries.async_update_entry(self._entry, options=options)
         self.coordinator.config[CONF_SMART_CHARGE_ENABLED] = enabled
         await self.coordinator.async_request_refresh()
+
+
+class _CarReadySwitch(CoordinatorEntity, SwitchEntity):
+    """A switch for one charging session; the planner turns it off again."""
+
+    _label = ""
+    _key = ""
+
+    def __init__(
+        self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry
+    ) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator)
+        self._attr_name = f"{entry.title} {self._label}"
+        self._attr_unique_id = f"{entry.entry_id}_{self._key}"
+        slug = slugify(entry.title or "electricity_planner")
+        self.entity_id = f"switch.{slug}_{self._key}"
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": entry.title,
+            "manufacturer": "Electricity Planner",
+            "model": "Smart Charging Controller",
+        }
+
+    async def _async_set(self, enabled: bool) -> None:
+        raise NotImplementedError
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Switch on for this charging session."""
+        await self._async_set(True)
+        self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Switch off."""
+        await self._async_set(False)
+        self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
+
+
+class CarReadyBySwitch(_CarReadySwitch):
+    """Charge the car at the cheapest hours before the chosen time."""
+
+    _label = "Car Ready By"
+    _key = "car_ready_by"
+    _attr_icon = "mdi:car-clock"
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether the plan is on for this session."""
+        return self.coordinator.car_ready.enabled
+
+    async def _async_set(self, enabled: bool) -> None:
+        await self.coordinator.car_ready.async_set_enabled(enabled)
+
+
+class CarReadyUseBatterySwitch(_CarReadySwitch):
+    """Let the house battery add power to the car plan."""
+
+    _label = "Car Ready Use Battery"
+    _key = "car_ready_use_battery"
+    _attr_icon = "mdi:home-battery-outline"
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether the house battery may help the car."""
+        return self.coordinator.car_ready.use_battery
+
+    async def _async_set(self, enabled: bool) -> None:
+        if enabled and not self.coordinator.car_ready.enabled:
+            raise HomeAssistantError("Switch on Car Ready By first")
+        await self.coordinator.car_ready.async_set_use_battery(enabled)
 
 
 class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):

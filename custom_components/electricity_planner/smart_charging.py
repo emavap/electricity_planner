@@ -185,6 +185,11 @@ class SmartChargingPlanner:
             battery["capacity"],
             *(self.setting(name) for name in SMART_CHARGE_DEFAULTS),
         )
+        car_plan = data.get("car_ready_plan") or {}
+        car_slots = car_plan.get("slots") or {}
+        if car_plan.get("control"):
+            # The house battery plans around the car, so a new car plan counts.
+            key += (tuple((start, car_slots[start][1] > 0) for start in car_slots),)
         if self._decision is None or key != self._decision_key:
             if isinstance(solar, str):
                 return self._unavailable(solar)
@@ -201,6 +206,9 @@ class SmartChargingPlanner:
             )
             # Remember it for the rest of the slot, a small dip must not restart.
             self._decision = dict(plan)
+        if plan["charge"] and car_plan.get("battery_help_w"):
+            plan["charge"] = False
+            plan["reason"] = "Smart: paused, the battery is helping the car"
         if not plan["charge"]:
             self._charging_since = None
         elif self._charging_since is None:
@@ -340,8 +348,10 @@ class SmartChargingPlanner:
         # then worth nothing, not less than nothing.
         minimum_feedin = coordinator.decision_engine.feedin_threshold
         model: list[SmartChargeSlot] = []
+        car_slots = (data.get("car_ready_plan") or {}).get("slots") or {}
         for index, (start, end, buy_price, feedin_price) in enumerate(slots):
             begin = max(start, now)
+            car_grid, car_help = car_slots.get(dt_util.as_utc(start), (0.0, 0.0))
             hours = (end - begin).total_seconds() / 3600
             sun = self._solar_kwh(begin, end, solar) * confidence / hours
             load = load_now if index == 0 else profile(start)
@@ -352,9 +362,13 @@ class SmartChargingPlanner:
                     hours,
                     buy_price,
                     feedin_price if feedin_price >= minimum_feedin else 0.0,
-                    load,
+                    load + car_help,
                     sun,
-                    0.0 if index else car_kw,
+                    # Next to a car that uses the battery there is no room to charge.
+                    max(
+                        0.0 if index else car_kw,
+                        grid_limit / 1000 if car_help > 0 else car_grid,
+                    ),
                     (new_month_limit if other_month or late else grid_limit) / 1000,
                 )
             )

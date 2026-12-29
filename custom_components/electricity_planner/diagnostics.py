@@ -29,6 +29,7 @@ _EXPORT_KEYS = [
     "arbitrage_mode_plan",
     "energy_ledger",
     "smart_charge_plan",
+    "car_ready_plan",
 ]
 
 

@@ -12,6 +12,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 
 from .const import (
+    CAR_READY_ENTITIES,
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
     CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
@@ -26,6 +27,7 @@ from .const import (
     CONF_BUY_VAT_MULTIPLIER,
     CONF_CAR_CHARGING_POWER_ENTITY,
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+    CONF_CAR_READY_KWH_PER_PERCENT,
     CONF_CAR_USE_BATTERY_ARBITRAGE,
     CONF_CURRENT_PRICE_ENTITY,
     CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
@@ -97,6 +99,7 @@ from .const import (
     DEFAULT_BASE_GRID_SETPOINT,
     DEFAULT_BUY_VAT_MULTIPLIER,
     DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+    DEFAULT_CAR_READY_KWH_PER_PERCENT,
     DEFAULT_CAR_USE_BATTERY_ARBITRAGE,
     DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
     DEFAULT_EMERGENCY_SOC,
@@ -2165,7 +2168,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 errors["base"] = "invalid_config"
                 validation_error_text = "; ".join(validation_errors)
             else:
-                return self.async_create_entry(title="", data=self.data)
+                return await self.async_step_car_ready()
 
         schema = vol.Schema(
             {
@@ -2252,3 +2255,37 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 ),
             },
         )
+
+    async def async_step_car_ready(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Choose the sensors of the car that must be ready by a time."""
+        self._ensure_loaded()
+        if user_input is not None:
+            # A cleared selector is missing from the input.
+            for key in CAR_READY_ENTITIES:
+                self.data[key] = user_input.get(key) or None
+            self.data[CONF_CAR_READY_KWH_PER_PERCENT] = user_input.get(
+                CONF_CAR_READY_KWH_PER_PERCENT, DEFAULT_CAR_READY_KWH_PER_PERCENT
+            )
+            return self.async_create_entry(title="", data=self.data)
+
+        fields: dict[Any, Any] = {
+            vol.Optional(
+                key, description={"suggested_value": self.data.get(key)}
+            ): selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))
+            for key, domains in CAR_READY_ENTITIES.items()
+        }
+        fields[
+            vol.Optional(
+                CONF_CAR_READY_KWH_PER_PERCENT,
+                default=self.data.get(
+                    CONF_CAR_READY_KWH_PER_PERCENT, DEFAULT_CAR_READY_KWH_PER_PERCENT
+                ),
+            )
+        ] = selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=0.1, max=2, step=0.01, unit_of_measurement="kWh/%"
+            )
+        )
+        return self.async_show_form(step_id="car_ready", data_schema=vol.Schema(fields))

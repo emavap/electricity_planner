@@ -209,6 +209,9 @@ async def test_options_flow_is_multistep_and_returns_updated_options():
     assert result["step_id"] == "safety_limits"
     result = await handler.async_step_safety_limits(safety_input)
 
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
+
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_PRICE_THRESHOLD] == pytest.approx(0.123)
     assert result["data"][CONF_ARBITRAGE_MODE_RESERVE_SOC] == 25
@@ -630,6 +633,9 @@ async def test_options_flow_three_phase_preserves_phase_grid_power_sensor():
         }
     )
 
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
+
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert (
         result["data"][CONF_PHASES]["phase_1"][CONF_PHASE_GRID_POWER_ENTITY]
@@ -662,6 +668,9 @@ async def test_options_flow_single_phase_keeps_global_grid_power_sensor_only():
             CONF_MAX_GRID_POWER: DEFAULT_MAX_GRID_POWER,
         }
     )
+
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_GRID_POWER_ENTITY] == "sensor.grid_total"
@@ -698,6 +707,9 @@ async def test_options_flow_switch_to_three_phase_preserves_single_phase_binding
             CONF_MAX_GRID_POWER: DEFAULT_MAX_GRID_POWER,
         }
     )
+
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_PHASE_MODE] == PHASE_MODE_THREE
@@ -746,6 +758,9 @@ async def test_options_flow_preserves_three_phase_dynamic_fields_when_payload_is
             CONF_MAX_GRID_POWER: DEFAULT_MAX_GRID_POWER,
         }
     )
+
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_BATTERY_CAPACITIES] == {battery_entity: 11.5}
@@ -826,6 +841,9 @@ async def test_options_flow_round_trip_preserves_all_existing_values():
     }
     result = await handler.async_step_safety_limits(safety_defaults)
 
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
+
     assert result["type"] == FlowResultType.CREATE_ENTRY
     data = result["data"]
 
@@ -880,6 +898,9 @@ async def test_options_flow_can_clear_existing_phase_entities():
         }
     )
 
+    assert result["step_id"] == "car_ready"
+    result = await handler.async_step_car_ready({})
+
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_PHASE_MODE] == PHASE_MODE_THREE
     assert result["data"][CONF_PHASES] == {}
@@ -895,3 +916,27 @@ def test_validate_config_rejects_non_integral_or_out_of_range_deadline(deadline_
     )
 
     assert any("arbitrage_mode_deadline_hour" in error for error in errors)
+
+
+async def test_options_flow_car_sensors_can_be_set_kept_and_cleared():
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        options={"car_ready_soc_entity": "sensor.old", "price_threshold": 0.2},
+    )
+    handler = OptionsFlowHandler()
+    handler.data = {**entry.data, **entry.options}
+    form = await handler.async_step_car_ready()
+    shown = {
+        str(key): (key.description or {}).get("suggested_value")
+        for key in form["data_schema"].schema
+    }
+    assert shown["car_ready_soc_entity"] == "sensor.old"
+    result = await handler.async_step_car_ready(
+        {"car_ready_connected_entity": "binary_sensor.plug"}
+    )
+    data = result["data"]
+    assert data["car_ready_connected_entity"] == "binary_sensor.plug"
+    assert data["car_ready_soc_entity"] is None  # cleared by the user
+    assert data["car_ready_kwh_per_percent"] == 0.8
+    assert data["price_threshold"] == 0.2

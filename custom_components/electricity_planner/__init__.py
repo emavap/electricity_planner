@@ -58,6 +58,7 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
     Platform.NUMBER,
+    Platform.TIME,
 ]
 
 NUMBER_ENTITY_ID_SUFFIXES: tuple[tuple[str, str], ...] = (
