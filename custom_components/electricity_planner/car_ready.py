@@ -436,7 +436,10 @@ class CarReadyPlanner:
         power = _number(data.get("car_charging_power")) or 0.0
         unplugged = self._follow_charger(now, power)
         self._follow_car(now)
-        self._follow_power(now, power)
+        if data.get("car_charging_power") is None:
+            self._idle_since = None  # a missing reading is not a stopped car
+        else:
+            self._follow_power(now, power)
         if not self.enabled:
             if self._result:
                 return self._plain(self._result["state"], self._result["reason"])

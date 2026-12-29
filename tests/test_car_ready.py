@@ -436,6 +436,14 @@ def test_car_that_stops_far_below_its_limit_is_done_with_the_real_level():
     assert f"{end['soc']:.0f}%" in end["reason"]
 
 
+def test_a_missing_power_reading_is_not_a_stopped_car():
+    gone = (ts(1, 2.5), ts(1, 3.5), "car")
+    world, _ = evening(soc=60, battery=False, options={"outages": [gone]})
+    during = [e for e in world.log if gone[0] <= e["t"] <= gone[1]]
+    assert all(e["state"] in ("charging", "late") for e in during)
+    assert at(world, 1, 7)["soc"] >= 89
+
+
 def test_a_charger_switched_off_halfway_is_not_done():
     def off(world, _c):
         world.override[cw.CHARGER] = "off"
