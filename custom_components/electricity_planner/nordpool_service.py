@@ -17,6 +17,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from .const import NORDPOOL_CACHE_MAX_SIZE, NORDPOOL_CACHE_TTL_MINUTES
+from .helpers import extract_price_from_interval, parse_datetime_cached
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -73,7 +74,12 @@ class NordpoolService:
         prices = await self._request_prices(config_entry_id, day)
         known = self._published.get(key)
         # An empty or partly filled answer never replaces a fuller one.
-        if known is None or self._count_prices(prices) >= self._count_prices(known):
+        # A corrected list may have fewer rows; it then still covers the same hours.
+        if (
+            known is None
+            or self._count_prices(prices) >= self._count_prices(known)
+            or 0 < self._covered_seconds(known) <= self._covered_seconds(prices)
+        ):
             if self._count_prices(prices):
                 self._published = {
                     # Days before today are never asked for again.
@@ -94,6 +100,28 @@ class NordpoolService:
         if not isinstance(prices, dict):
             return 0
         return sum(len(rows) for rows in prices.values() if isinstance(rows, list))
+
+    @staticmethod
+    def _covered_seconds(prices: Any) -> float:
+        """Return the time for which a response holds prices, without overlaps."""
+        if not isinstance(prices, dict):
+            return 0.0
+        total = 0.0
+        for rows in prices.values():
+            spans = []
+            for row in rows if isinstance(rows, list) else []:
+                start, end = (
+                    parse_datetime_cached(str(row.get(edge))) if row.get(edge) else None
+                    for edge in ("start", "end")
+                )
+                if start and end and extract_price_from_interval(row) is not None:
+                    spans.append((dt_util.as_utc(start), dt_util.as_utc(end)))
+            until = None
+            for start, end in sorted(spans):
+                begin = start if until is None else max(start, until)
+                total += max(0.0, (end - begin).total_seconds())
+                until = end if until is None else max(until, end)
+        return total
 
     async def _request_prices(
         self, config_entry_id: str, day: str

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import pytest
+
+from custom_components.electricity_planner import nordpool_service
 from tools.offline_replay.closed_loop import LOCAL_TZ, run_sync, synthetic_site
 
 START = datetime(2026, 1, 14, 20, tzinfo=LOCAL_TZ)
@@ -53,3 +58,37 @@ def test_without_published_prices_everything_still_stops(monkeypatch):
     rows = _replay(outages=[outage])
     during = [r for r in rows if begin <= r["t"] < end]
     assert during and all(r["setpoint"] == 0 and not r["charge"] for r in during)
+
+
+def _list(minutes, hours=24, price=1.0, copies=1):
+    start = datetime(2026, 12, 28, tzinfo=LOCAL_TZ)
+    count = hours * 60 // minutes
+    rows = [
+        {
+            "start": (start + timedelta(minutes=minutes * i)).isoformat(),
+            "end": (start + timedelta(minutes=minutes * (i + 1))).isoformat(),
+            "price": price,
+        }
+        for i in range(count)
+    ]
+    return {"BE": rows * copies}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "accepted"),
+    [
+        (_list(15), _list(60, price=2.0), True),  # hours instead of quarters
+        (_list(15, copies=2), _list(15, price=2.0), True),  # doubles removed
+        (_list(15), _list(15, hours=10, price=2.0), False),  # partly filled
+        (_list(15), _list(60, hours=23, price=2.0), False),
+    ],
+)
+async def test_a_corrected_shorter_list_is_used(monkeypatch, first, second, accepted):
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(nordpool_service.dt_util, "utcnow", lambda: now)
+    monkeypatch.setattr(nordpool_service.dt_util, "now", lambda: now)
+    service = nordpool_service.NordpoolService(SimpleNamespace(_nordpool_cache={}))
+    service._request_prices = AsyncMock(side_effect=[first, second])
+    assert await service.fetch_prices("entry", "today") == first
+    expected = second if accepted else first
+    assert await service.fetch_prices("entry", "today") == expected
