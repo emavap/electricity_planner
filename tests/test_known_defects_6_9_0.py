@@ -66,7 +66,6 @@ def test_restart_does_not_raise_the_price_limit_of_the_car():
     assert seen["car_grid_charging"][-1] is False
 
 
-@defect("B2", "without the main battery's level, the small battery decides")
 def test_small_battery_never_starts_a_charge_of_the_main_battery():
     scenario = _flat(
         MORNING,

@@ -111,7 +111,16 @@ def test_settings_precedence_gap_and_config_reset(clock):
 
 
 @pytest.mark.parametrize(
-    "guard", ["full", "unavailable", "no_price", "export", "negative_buy", "solar_soc"]
+    "guard",
+    [
+        "full",
+        "unavailable",
+        "no_price",
+        "main_battery",
+        "export",
+        "negative_buy",
+        "solar_soc",
+    ],
 )
 def test_outer_guards_clear_solar_history(clock, guard):
     from custom_components.electricity_planner.battery_charging import (
@@ -127,6 +136,7 @@ def test_outer_guards_clear_solar_history(clock, guard):
         arbitrage_mode_export_active=False,
         negative_buy_mode_active=False,
         has_price_data=True,
+        main_battery_missing=guard == "main_battery",
     )
     power = {}
     if guard == "full":
@@ -141,11 +151,15 @@ def test_outer_guards_clear_solar_history(clock, guard):
     elif guard == "negative_buy":
         ctx.negative_buy_mode_active = True
         ctx.current_price = -0.1
-    else:
+    elif guard == "solar_soc":
         battery["average_soc"] = 85
         power = {"significant_solar_surplus": True, "solar_surplus": 1500}
     calc = BatteryChargingDecisionCalculator(
-        SimpleNamespace(max_soc_threshold_solar=80), manager, {}
+        SimpleNamespace(
+            max_soc_threshold_solar=80, battery_capacities={"sensor.main": 30.0}
+        ),
+        manager,
+        {},
     )
     result = calc.decide({}, battery, {}, power, {}, ctx)
     assert result["battery_grid_charging"] is (guard == "negative_buy")
