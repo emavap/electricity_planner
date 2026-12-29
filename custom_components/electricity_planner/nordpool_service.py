@@ -30,6 +30,9 @@ class NordpoolService:
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
         self._unready_logged: set[str] = set()
+        # Last prices received per cache key. Published day-ahead prices are
+        # final, so they stay usable when a later refresh fails.
+        self._published: dict[str, dict[str, Any]] = {}
 
     def clean_expired_cache(self) -> None:
         """Remove expired entries from Nord Pool cache based on TTL and size limit."""
@@ -61,6 +64,38 @@ class NordpoolService:
                 _LOGGER.debug("Evicted old Nord Pool cache entry (size limit): %s", key)
 
     async def fetch_prices(
+        self, config_entry_id: str, day: str
+    ) -> dict[str, Any] | None:
+        """Return the prices of a day; a failed refresh keeps the known ones."""
+        today = dt_util.now().date()
+        target_date = today + timedelta(days=1) if day == "tomorrow" else today
+        key = f"{config_entry_id}_{target_date.isoformat()}"
+        prices = await self._request_prices(config_entry_id, day)
+        known = self._published.get(key)
+        # An empty or partly filled answer never replaces a fuller one.
+        if known is None or self._count_prices(prices) >= self._count_prices(known):
+            if self._count_prices(prices):
+                self._published = {
+                    # Days before today are never asked for again.
+                    old: value
+                    for old, value in self._published.items()
+                    if old[-10:] >= today.isoformat()
+                }
+                self._published[key] = prices
+            return prices
+        _LOGGER.debug("Nord Pool refresh failed for %s; keeping the known prices", day)
+        # Try again after the normal cache time instead of on every update.
+        self._coordinator._nordpool_cache[key] = (known, dt_util.utcnow())
+        return known
+
+    @staticmethod
+    def _count_prices(prices: Any) -> int:
+        """Return how many price intervals a response holds."""
+        if not isinstance(prices, dict):
+            return 0
+        return sum(len(rows) for rows in prices.values() if isinstance(rows, list))
+
+    async def _request_prices(
         self, config_entry_id: str, day: str
     ) -> dict[str, Any] | None:
         """Fetch Nord Pool prices for a specific date using the service call."""
