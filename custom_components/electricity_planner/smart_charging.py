@@ -47,6 +47,7 @@ from .const import (
     SMART_CHARGE_DEFAULTS,
     SMART_CHARGE_LIMITS,
 )
+from .helpers import is_in_month_peak_transition_window
 from .smart_charge_optimizer import SmartChargeParams, SmartChargeSlot, optimize
 
 if TYPE_CHECKING:
@@ -331,15 +332,30 @@ class SmartChargingPlanner:
         room = min(max_charge_kw, grid_limit / 1000 - car_kw) - _CHARGE_ROOM_KW
         load_now = min(live_load / 1000, max(profile(now), room))
         confidence = self.setting(CONF_SMART_CHARGE_SOLAR_CONFIDENCE) / 100
+        # This month's peak no longer counts after the month ends, so later slots
+        # get the lower import limit of a new month.
+        new_month_limit = coordinator.decision_engine.grid_charge_limit(None)
+        month = dt_util.as_local(now).month
+        # Below its minimum price the planner stops the export, so surplus sun is
+        # then worth nothing, not less than nothing.
+        minimum_feedin = coordinator.decision_engine.feedin_threshold
         model: list[SmartChargeSlot] = []
         for index, (start, end, buy_price, feedin_price) in enumerate(slots):
             begin = max(start, now)
             hours = (end - begin).total_seconds() / 3600
             sun = self._solar_kwh(begin, end, solar) * confidence / hours
             load = load_now if index == 0 else profile(start)
+            other_month = dt_util.as_local(start).month != month
+            late = index > 0 and is_in_month_peak_transition_window(now=start)
             model.append(
                 SmartChargeSlot(
-                    hours, buy_price, feedin_price, load, sun, 0.0 if index else car_kw
+                    hours,
+                    buy_price,
+                    feedin_price if feedin_price >= minimum_feedin else 0.0,
+                    load,
+                    sun,
+                    0.0 if index else car_kw,
+                    (new_month_limit if other_month or late else grid_limit) / 1000,
                 )
             )
 

@@ -49,6 +49,8 @@ class SmartChargeSlot:
     load_kw: float
     solar_kw: float
     car_kw: float = 0.0
+    # Import limit in this slot; None uses the limit of the parameters.
+    grid_limit_kw: float | None = None
 
 
 @dataclass(frozen=True)
@@ -70,12 +72,12 @@ def simulate_slot(
     one_way = params.efficiency**0.5
     hours = slot.hours
     net = slot.load_kw - slot.solar_kw
+    limit = params.grid_limit_kw if slot.grid_limit_kw is None else slot.grid_limit_kw
     if charge and net > -SOLAR_SURPLUS_KW:
         room = params.capacity_kwh * params.max_soc / 100 - energy
         power = min(
             # The setpoint is total import, so the house comes out of the charge.
-            min(params.max_charge_kw, params.grid_limit_kw - slot.car_kw)
-            - max(net, 0.0),
+            min(params.max_charge_kw, limit - slot.car_kw) - max(net, 0.0),
             room / one_way / hours,
         )
         if power > _EPSILON:

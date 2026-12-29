@@ -1035,6 +1035,11 @@ class ChargingDecisionEngine:
             return await self._evaluate_three_phase(data)
         return await self._evaluate_single_phase(data)
 
+    @property
+    def feedin_threshold(self) -> float:
+        """Return the feed-in price below which solar export is stopped."""
+        return self._settings.feedin_threshold
+
     def grid_charge_limit(self, monthly_peak: float | None) -> int:
         """Return the import limit (W) that also bounds the grid setpoint."""
         return min(
