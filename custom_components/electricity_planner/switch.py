@@ -48,6 +48,12 @@ async def async_setup_entry(
 class SmartChargingSwitch(CoordinatorEntity, SwitchEntity):
     """Switch between smart grid charging and the ordinary strategies."""
 
+    _unrecorded_attributes = frozenset(
+        {
+            "hold_load_w",
+        }
+    )
+
     def __init__(
         self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry
     ) -> None:

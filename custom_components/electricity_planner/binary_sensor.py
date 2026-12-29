@@ -207,6 +207,14 @@ class LowPriceBinarySensor(ElectricityPlannerBinarySensorBase):
 class SolarProductionBinarySensor(ElectricityPlannerBinarySensorBase):
     """DIAGNOSTIC SENSOR: Solar production status indicator."""
 
+    _unrecorded_attributes = frozenset(
+        {
+            "current_production",
+            "house_consumption",
+            "available_surplus",
+        }
+    )
+
     def __init__(
         self,
         coordinator: ElectricityPlannerCoordinator,
@@ -244,6 +252,12 @@ class SolarProductionBinarySensor(ElectricityPlannerBinarySensorBase):
 
 class DataAvailabilityBinarySensor(ElectricityPlannerBinarySensorBase):
     """DIAGNOSTIC SENSOR: Nord Pool data availability status."""
+
+    _unrecorded_attributes = frozenset(
+        {
+            "last_successful_update",
+        }
+    )
 
     def __init__(
         self,
@@ -360,6 +374,12 @@ class FeedinSolarBinarySensor(ElectricityPlannerBinarySensorBase):
 
 class InverterDeratingAlarmBinarySensor(ElectricityPlannerBinarySensorBase):
     """AUTOMATION SENSOR: Alarm when low-SOC bypass still needs derating."""
+
+    _unrecorded_attributes = frozenset(
+        {
+            "grid_power",
+        }
+    )
 
     def __init__(
         self,

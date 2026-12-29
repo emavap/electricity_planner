@@ -9,6 +9,7 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import MATCH_ALL
 
 try:
     from homeassistant.const import EntityCategory
@@ -171,6 +172,12 @@ class ElectricityPlannerSensorBase(CoordinatorEntity, SensorEntity):
 
 class ChargingDecisionSensor(ElectricityPlannerSensorBase):
     """Sensor for grid charging decision status."""
+
+    _unrecorded_attributes = frozenset(
+        {
+            "next_evaluation",
+        }
+    )
 
     def __init__(
         self,
@@ -348,6 +355,21 @@ class PriceAnalysisSensor(ElectricityPlannerSensorBase):
 class PowerAnalysisSensor(ElectricityPlannerSensorBase):
     """Sensor for power flow analysis."""
 
+    _unrecorded_attributes = frozenset(
+        {
+            "solar_production",
+            "house_consumption",
+            "house_consumption_without_car",
+            "solar_surplus",
+            "car_charging_power",
+            "grid_power",
+            "grid_import",
+            "grid_export",
+            "available_surplus_for_batteries",
+            "solar_coverage_ratio",
+        }
+    )
+
     def __init__(
         self,
         coordinator: ElectricityPlannerCoordinator,
@@ -425,6 +447,12 @@ class PowerAnalysisSensor(ElectricityPlannerSensorBase):
 class DataAvailabilitySensor(ElectricityPlannerSensorBase):
     """Sensor for data availability duration tracking."""
 
+    _unrecorded_attributes = frozenset(
+        {
+            "last_successful_update",
+        }
+    )
+
     def __init__(
         self,
         coordinator: ElectricityPlannerCoordinator,
@@ -485,6 +513,12 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
     Shows at a glance which entities are available/unavailable,
     helping users understand which data the planner is considering.
     """
+
+    _unrecorded_attributes = frozenset(
+        {
+            MATCH_ALL,
+        }
+    )
 
     def __init__(
         self,
@@ -829,6 +863,14 @@ class PhaseGridSetpointSensor(ElectricityPlannerSensorBase):
 class InverterDeratingTargetSensor(ElectricityPlannerSensorBase):
     """AUTOMATION SENSOR: Recommended inverter derating target in Watts."""
 
+    _unrecorded_attributes = frozenset(
+        {
+            "grid_power",
+            "solar_production",
+            "house_consumption",
+        }
+    )
+
     def __init__(
         self,
         coordinator: ElectricityPlannerCoordinator,
@@ -880,6 +922,26 @@ class InverterDeratingTargetSensor(ElectricityPlannerSensorBase):
 
 class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
     """Comprehensive diagnostics sensor exposing all decision parameters for validation."""
+
+    _unrecorded_attributes = frozenset(
+        {
+            "strategy_trace",
+            "forecast_summary",
+            "phase_details",
+            "phase_capacity_map",
+            "phase_batteries",
+            "price_analysis",
+            "battery_analysis",
+            "power_analysis",
+            "power_allocation",
+            "time_context",
+            "configured_limits",
+            "solar_forecast",
+            "validation_flags",
+            "last_evaluation",
+            "next_evaluation",
+        }
+    )
 
     def __init__(
         self,
@@ -1183,6 +1245,13 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
 
 class ForecastInsightsSensor(ElectricityPlannerSensorBase):
     """Sensor exposing upcoming price forecast insights."""
+
+    _unrecorded_attributes = frozenset(
+        {
+            "evaluated_at",
+            "timeline_generated_at",
+        }
+    )
 
     def __init__(
         self,
