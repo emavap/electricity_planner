@@ -202,6 +202,18 @@
         "scatter_smart_104"
       ],
       "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "fix: no grid charging of the house battery without the main battery's level",
+      "scenarios": [
+        "battery_lost_rules",
+        "missing_inputs",
+        "scatter_rules_102",
+        "scatter_rules_103",
+        "scatter_smart_101",
+        "scatter_smart_104"
+      ],
+      "source_sha256": "9c4be3acee1878de6e9323811a6c6c56b2947672bc08aba2f62719580be284ea"
     }
   ]
 }

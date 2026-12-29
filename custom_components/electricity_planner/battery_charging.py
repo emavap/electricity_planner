@@ -89,6 +89,19 @@ class BatteryChargingDecisionCalculator:
                 "strategy_trace": [],
             }
 
+        # The grid setpoint charges the main battery. When its level is unknown
+        # (longer than the hold of the last reading), another battery's level says
+        # nothing about it, so nothing is charged: not cheaply, not as an emergency.
+        if self._settings.battery_capacities and ctx.main_battery_missing:
+            self._strategy_manager.reset_solar_priority()
+            return {
+                "battery_grid_charging": False,
+                "battery_grid_charging_reason": (
+                    "Main battery level unavailable - no grid charging"
+                ),
+                "strategy_trace": [],
+            }
+
         if battery_analysis.get("batteries_count", 0) == 0:
             self._strategy_manager.reset_solar_priority()
             return {
