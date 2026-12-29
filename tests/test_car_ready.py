@@ -1,0 +1,778 @@
+"""Car ready by a time: a simulated car, charger and house battery."""
+
+from __future__ import annotations
+
+import os
+import random
+from datetime import datetime, time, timedelta
+from itertools import product
+from types import SimpleNamespace
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.electricity_planner import car_ready
+from custom_components.electricity_planner import time as time_platform
+from custom_components.electricity_planner.car_ready import (
+    CarReadyPlanner,
+    next_occurrence,
+)
+from custom_components.electricity_planner.car_ready_optimizer import (
+    START_COST,
+    CarSlot,
+    cost_at_once,
+    plan_car,
+)
+from custom_components.electricity_planner.const import DOMAIN
+from custom_components.electricity_planner.sensor import CarReadyPlanSensor
+from custom_components.electricity_planner.switch import (
+    CarReadyBySwitch,
+    CarReadyUseBatterySwitch,
+)
+from tools.offline_replay import car_world as cw
+from tools.offline_replay.closed_loop import (
+    LOCAL_TZ,
+    Plant,
+    Site,
+    run_sync,
+    synthetic_site,
+)
+
+LIMIT_KW = 3.6  # 90% of the 4000 W base
+DAY = datetime(2026, 1, 14, tzinfo=LOCAL_TZ)
+
+
+def ts(day: int, hour: float) -> int:
+    """Return hours after midnight of DAY + day as a timestamp."""
+    moment = DAY + timedelta(days=day)
+    return int(moment.timestamp() + hour * 3600)
+
+
+def switch_on(battery: bool = True):
+    async def action(_world, coordinator):
+        await coordinator.car_ready.async_set_enabled(True)
+        if not battery:
+            await coordinator.car_ready.async_set_use_battery(False)
+
+    return action
+
+
+def flat_site(prices=None, *, start: datetime = DAY, days: int = 2, **config) -> Site:
+    """A quiet house: 300 W, no sun; ``prices`` maps a local hour to a raw price."""
+    site = synthetic_site(start, days, 1, **config)
+    site.house = [300.0] * len(site.house)
+    site.solar = [0.0] * len(site.solar)
+    site.car = [0.0] * len(site.car)
+    prices = prices or (lambda moment: 0.10)
+    site.prices = {
+        t: prices(datetime.fromtimestamp(t, LOCAL_TZ)) for t in sorted(site.prices)
+    }
+    return site.finer(300)
+
+
+def night(moment: datetime) -> float:
+    return 0.05 if 2 <= moment.hour < 6 else 0.20
+
+
+def drive(site, world, begin, end, *, soc=50.0, plant=Plant(), **options):
+    result = run_sync(
+        site,
+        datetime.fromtimestamp(begin, LOCAL_TZ),
+        datetime.fromtimestamp(end, LOCAL_TZ),
+        start_soc=soc,
+        plant=plant,
+        world=world,
+        **options,
+    )
+    assert not result.errors, result.errors[:2]
+    return result
+
+
+def evening(site=None, *, soc=70.0, house_soc=50.0, until=8.0, battery=True, **kw):
+    """Plug in at 21:00 with ready at 07:00; return (world, result)."""
+    options = kw.pop("options", {})
+    world = cw.CarWorld(
+        soc=soc,
+        plugged=kw.pop("plugged", [(ts(0, 21), ts(2, 0))]),
+        events=[(ts(0, 21), switch_on(battery)), *kw.pop("events", [])],
+        **kw,
+    )
+    site = site or flat_site(night)
+    return world, drive(site, world, ts(0, 20), ts(1, until), soc=house_soc, **options)
+
+
+def at(world, day, hour):
+    moment = ts(day, hour)
+    return max((e for e in world.log if e["t"] <= moment), key=lambda e: e["t"])
+
+
+def runs(world, key="allowed"):
+    """Return the length in minutes of every on and off period in between."""
+    out, begin, value = [], None, None
+    for entry in world.log:
+        if entry[key] != value:
+            if begin is not None:
+                out.append((value, (entry["t"] - begin) / 60))
+            begin, value = entry["t"], entry[key]
+    return out[1:]  # the first period began before the replay
+
+
+# -- the calculation ---------------------------------------------------------
+
+
+def test_plan_matches_every_possible_choice():
+    rnd = random.Random(3)
+    for _ in range(60):
+        slots = [CarSlot(rnd.uniform(-0.1, 0.4), 1.0) for _ in range(8)]
+        need = rnd.choice((1, 3, 5))
+        plan = plan_car(slots, need)
+
+        def cost(choice):
+            total, on = 0.0, False
+            for index, (used, slot) in enumerate(zip(choice, slots)):
+                if used:
+                    total += slot.price + index * 1e-4 + (index == 7) * 0.02
+                    total += 0 if on else START_COST
+                on = used
+            return total
+
+        best = min(
+            cost(choice)
+            for choice in product((False, True), repeat=8)
+            if sum(choice) == need
+        )
+        assert cost([g > 0 for g in plan.grid]) == pytest.approx(best)
+        assert plan.total == pytest.approx(need)
+
+
+def test_battery_helps_only_when_needed_or_cheaper():
+    slots = [CarSlot(0.10, 1.0, 1.0), CarSlot(0.10, 1.0, 1.0), CarSlot(0.50, 1.0, 1.0)]
+    # Enough time, no value known: the grid alone.
+    assert sum(plan_car(slots, 3, battery_kwh=9).battery) == 0
+    # The dear slot is replaced when battery energy is worth less than its price.
+    cheap = plan_car(slots, 3, battery_kwh=9, battery_value=0.2)
+    assert cheap.grid[2] == 0 and sum(cheap.battery) == pytest.approx(1)
+    assert cheap.cost == pytest.approx(0.2 + 0.2)
+    assert sum(plan_car(slots, 3, battery_kwh=9, battery_value=0.49).battery) == 0
+    # Not enough time: the battery adds what is missing and it has.
+    late = plan_car(slots, 5, battery_kwh=1.5)
+    assert sum(late.battery) == pytest.approx(1.5)
+    assert late.short_kwh == pytest.approx(0.5)
+    assert plan_car(slots, 5, battery_kwh=9).short_kwh == 0
+
+
+def test_cost_at_once_stops_when_full():
+    slots = [CarSlot(0.3, 2.0), CarSlot(0.1, 2.0)]
+    assert cost_at_once(slots, 3) == pytest.approx(0.7)
+
+
+@pytest.mark.parametrize(
+    ("now", "clock", "expected"),
+    [
+        ("2026-01-14T21:00:00+01:00", time(7), "2026-01-15T07:00:00+01:00"),
+        ("2026-01-14T07:00:00+01:00", time(7), "2026-01-15T07:00:00+01:00"),
+        ("2026-03-28T21:00:00+01:00", time(7), "2026-03-29T07:00:00+02:00"),
+        ("2026-03-28T21:00:00+01:00", time(2, 30), "2026-03-29T03:30:00+02:00"),
+        ("2026-10-24T21:00:00+02:00", time(7), "2026-10-25T07:00:00+01:00"),
+    ],
+)
+def test_next_occurrence_follows_the_local_clock(now, clock, expected):
+    saved = dt_util.get_default_time_zone()
+    dt_util.set_default_time_zone(LOCAL_TZ)
+    try:
+        result = next_occurrence(clock, datetime.fromisoformat(now))
+    finally:
+        dt_util.set_default_time_zone(saved)
+    assert result == datetime.fromisoformat(expected)
+
+
+# -- a normal night ------------------------------------------------------------
+
+
+def test_waits_for_the_cheap_hours_and_switches_itself_off():
+    world, _ = evening(soc=80)
+    first = at(world, 0, 21.2)
+    assert first["state"] == "waiting" and not first["allowed"]
+    assert first["expected_soc_at_ready"] == 90 and first["target_soc"] == 90
+    assert first["needed_kwh"] == pytest.approx(8)
+    assert first["estimated_cost_eur"] < first["estimated_cost_now_eur"]
+    assert len(first["reason"]) <= 80
+    charged = [e for e in world.log if e["car_kw"] > 0]
+    assert ts(1, 2) <= charged[0]["t"] and charged[-1]["t"] < ts(1, 7)
+    assert at(world, 1, 7)["soc"] == pytest.approx(90, abs=0.5)
+    assert at(world, 1, 7)["state"] == "done"
+    assert at(world, 1, 8)["state"] == "done"  # the result stays on the screen
+
+
+def test_both_switches_go_off_after_the_session():
+    seen = []
+    world, _ = evening(
+        events=[
+            (
+                ts(1, 1),
+                lambda _w, c: seen.append(
+                    (c.car_ready.enabled, c.car_ready.use_battery)
+                ),
+            ),
+            (
+                ts(1, 7.5),
+                lambda _w, c: seen.append(
+                    (c.car_ready.enabled, c.car_ready.use_battery)
+                ),
+            ),
+        ]
+    )
+    assert seen == [(True, True), (False, False)]
+
+
+def test_switched_off_the_ordinary_rules_decide():
+    world = cw.CarWorld(soc=50, plugged=[(ts(0, 21), ts(2, 0))])
+    drive(flat_site(lambda m: 0.01), world, ts(0, 20), ts(0, 23))
+    assert at(world, 0, 22.9)["state"] == "off"
+    assert at(world, 0, 22.9)["allowed"]  # flat price below the threshold
+
+
+def test_permissive_mode_has_no_influence():
+    async def strict(_world, coordinator):
+        await coordinator.async_clear_car_permissive_mode()
+
+    normal, _ = evening()
+    other, _ = evening(events=[(ts(0, 21.1), strict)])
+    assert [e["car_kw"] for e in normal.log] == [e["car_kw"] for e in other.log]
+
+
+def test_dear_night_still_makes_the_deadline():
+    world, _ = evening(flat_site(lambda m: 0.9 if m.hour >= 20 or m.hour < 9 else 0.02))
+    assert at(world, 1, 7)["soc"] >= 89.5
+
+
+# -- not enough time and the house battery ---------------------------------------
+
+
+def test_not_enough_time_starts_at_once_and_says_so():
+    world, result = evening(soc=20, battery=False, until=12)
+    first = at(world, 0, 21.2)
+    assert first["state"] == "late" and first["allowed"]
+    reached = at(world, 1, 7)["soc"]
+    assert first["expected_soc_at_ready"] == pytest.approx(reached, abs=3)
+    assert reached < 70
+    # Late: it goes on to the target after the chosen time, then switches off.
+    assert at(world, 1, 8)["state"] == "late" and at(world, 1, 8)["car_kw"] > 0
+    assert max(r["grid_kw"] for r in result.rows) <= LIMIT_KW + 0.01
+
+
+def test_house_battery_adds_power_without_a_higher_peak():
+    alone, _ = evening(soc=40, house_soc=95, battery=False)
+    helped, result = evening(soc=40, house_soc=95)
+    assert at(alone, 1, 7)["soc"] < 85
+    assert at(helped, 1, 7)["soc"] >= 89.5
+    assert at(helped, 0, 21.2)["battery_kwh_planned"] > 0
+    assert max(e["car_kw"] for e in helped.log) > LIMIT_KW
+    assert max(r["grid_kw"] for r in result.rows) <= LIMIT_KW + 0.01
+    # Never charging the battery and helping the car at the same moment.
+    assert not any(e["help_w"] and e["battery_charge"] for e in helped.log)
+    # The house keeps its reserve.
+    assert min(r["soc"] for r in result.rows) >= 20 - 1
+
+
+def test_low_house_battery_does_not_help():
+    world, _ = evening(soc=40, house_soc=22)
+    assert not any(e["help_w"] for e in world.log if e["t"] < ts(1, 1))
+
+
+def test_the_largest_battery_counts_not_the_average():
+    site = flat_site(night)
+    site.other_soc = [100.0] * len(site.house)
+    world, _ = evening(site, soc=40, house_soc=21)
+    assert not any(e["help_w"] for e in world.log if e["t"] < ts(1, 1))
+
+
+def test_battery_loss_halfway_slows_the_car_at_once():
+    gone = (ts(0, 22), ts(1, 8), "soc_victron")
+    world, _ = evening(soc=40, house_soc=95, options={"outages": [gone]})
+    before = at(world, 0, 21.9)
+    after = [e for e in world.log if ts(0, 22) <= e["t"] < ts(1, 6)]
+    assert before["help_w"] > 0 and before["car_kw"] > LIMIT_KW
+    # In the very step in which the reading disappears.
+    assert all(e["help_w"] == 0 and e["limit"] <= LIMIT_KW * 1000 for e in after)
+
+
+def test_import_above_the_limit_stops_the_help():
+    class Weak(Plant):
+        """An inverter that gives nothing although its level is fine."""
+
+        def step(self, energy, net_kw, setpoint_kw, hours):
+            return energy, net_kw
+
+    world = cw.CarWorld(
+        soc=40, plugged=[(ts(0, 21), ts(2, 0))], events=[(ts(0, 21), switch_on())]
+    )
+    drive(flat_site(night), world, ts(0, 20), ts(0, 23), soc=95, plant=Weak())
+    helped = [e["t"] for e in world.log if e["help_w"]]
+    assert helped, "the plan wanted help"
+    assert at(world, 0, 21.5)["help_w"] == 0
+    pauses = [b - a for a, b in zip(helped, helped[1:]) if b - a > 300]
+    assert all(pause >= 900 for pause in pauses)
+
+
+def test_battery_plans_around_the_car():
+    world, result = evening(soc=50, house_soc=25, battery=False)
+    charging = [e for e in world.log if e["car_kw"] > 0]
+    assert charging
+    # The car gets the whole limit, also with a low house battery.
+    assert min(e["limit"] for e in charging) >= 3000
+    assert max(r["grid_kw"] for r in result.rows) <= LIMIT_KW + 0.01
+
+
+# -- the car's own limit -----------------------------------------------------------
+
+
+def new_limit(value):
+    def action(world, _coordinator):
+        world.limit = value
+
+    return action
+
+
+@pytest.mark.parametrize("hour", [21.5, 26.5])
+def test_raised_limit_before_and_during_the_session(hour):
+    world, _ = evening(events=[(ts(0, hour), new_limit(100))], silent=[])
+    assert at(world, 0, hour + 0.2)["target_soc"] == 100
+    assert at(world, 1, 7)["soc"] >= 99
+
+
+def test_raised_limit_after_the_session_goes_on():
+    world, _ = evening(soc=88, events=[(ts(1, 5), new_limit(100))])
+    assert at(world, 1, 4.9)["state"] == "done"
+    assert at(world, 1, 5.2)["state"] in ("charging", "late")
+    assert at(world, 1, 7)["soc"] > 95
+
+
+def test_lowered_limit_stops_and_is_done():
+    world, _ = evening(soc=85, limit=100, events=[(ts(0, 22), new_limit(80))])
+    assert at(world, 0, 22.2)["state"] == "done"
+    assert not any(e["car_kw"] for e in world.log if e["t"] > ts(0, 22.2))
+
+
+def test_unavailable_limit_keeps_the_last_one():
+    def gone(world, _c):
+        world.override[cw.LIMIT] = "unavailable"
+
+    world, _ = evening(events=[(ts(0, 22), gone)])
+    assert at(world, 0, 23)["target_soc"] == 90
+    assert at(world, 1, 7)["soc"] >= 89
+
+
+def test_never_known_limit_is_an_unknown_battery():
+    world, _ = evening(override={cw.LIMIT: "unknown"})
+    assert at(world, 0, 21.2)["state"] == "unknown_battery"
+    assert at(world, 0, 21.2)["expected_soc_at_ready"] is None
+    assert at(world, 1, 7)["soc"] >= 89
+
+
+# -- battery level: late, missing, another car ----------------------------------------
+
+
+def test_silent_car_is_counted_with_the_charger_meter():
+    world, _ = evening(silent=[(ts(0, 21), ts(1, 8))])
+    during = [e for e in world.log if 0 < e["soc"] - 70 < 15 and e["battery_soc"]]
+    assert during
+    assert all(abs(e["battery_soc"] - e["soc"]) < 1.5 for e in during)
+    assert at(world, 1, 7)["soc"] >= 89.5
+    assert at(world, 1, 7)["state"] == "done"
+
+
+def test_old_report_from_before_plugging_in():
+    # Last report at 20:00, plugged in at 21:00, switched on later while charging.
+    world, _ = evening(silent=[(ts(0, 20.2), ts(1, 8))], soc=60)
+    assert at(world, 0, 22)["battery_soc"] == pytest.approx(60, abs=0.1)
+    assert at(world, 1, 7)["soc"] >= 89
+
+
+def test_unknown_level_charges_early():
+    world, _ = evening(soc=40, override={cw.SOC: "unavailable"}, battery=False)
+    first = at(world, 0, 21.2)
+    assert first["state"] == "unknown_battery" and first["allowed"]
+    assert first["needed_kwh"] is None
+    assert at(world, 1, 7)["soc"] > 75
+
+
+def test_another_car_does_not_get_this_cars_level():
+    world, _ = evening(override={cw.LOCATION: "not_home"})
+    first = at(world, 0, 21.2)
+    assert first["state"] == "unknown_battery" and "Another car" in first["reason"]
+
+
+def test_meter_outage_is_bridged_with_measured_power():
+    def meter(value):
+        def action(world, _c):
+            world.override.pop(cw.METER, None)
+            if value:
+                world.override[cw.METER] = value
+
+        return action
+
+    world, _ = evening(
+        silent=[(ts(0, 21), ts(1, 8))],
+        events=[(ts(1, 2.5), meter("unavailable")), (ts(1, 4), meter(None))],
+    )
+    assert at(world, 1, 3.9)["battery_soc"] == pytest.approx(
+        at(world, 1, 3.9)["soc"], abs=2
+    )
+    assert at(world, 1, 4.2)["battery_soc"] == pytest.approx(
+        at(world, 1, 4.2)["soc"], abs=1.2
+    )
+
+
+def test_car_that_stops_early_is_done():
+    def full(world, _c):
+        world.max_w = 0.0
+
+    world, _ = evening(
+        soc=80, silent=[(ts(0, 21), ts(1, 8))], events=[(ts(1, 4), full)]
+    )
+    assert 86 <= at(world, 1, 4)["soc"] < 89.5
+    assert at(world, 1, 4.5)["state"] == "done"
+
+
+def test_no_power_although_allowed_is_reported():
+    world, _ = evening(soc=30, max_w=0.0)
+    assert at(world, 0, 21.5)["state"] == "blocked"
+    assert "no power" in at(world, 0, 21.5)["reason"]
+
+
+# -- session end ------------------------------------------------------------------------
+
+
+def test_unplugged_for_three_minutes_ends_the_session():
+    world, _ = evening(plugged=[(ts(0, 21), ts(0, 23)), (ts(1, 1), ts(2, 0))])
+    assert at(world, 0, 23.0)["state"] == "waiting"  # not yet: three minutes
+    assert at(world, 0, 23.2)["state"] == "off"
+    assert "Unplugged at about 70%" in at(world, 0, 23.2)["reason"]
+    # Plugged in again: the ordinary rules, not the old plan.
+    assert at(world, 1, 1.5)["reason"] == "Switched off"
+
+
+def test_unavailable_charger_is_not_unplugged():
+    def gone(world, _c):
+        world.override[cw.CONNECTED] = "unavailable"
+
+    world, _ = evening(events=[(ts(0, 22), gone)])
+    assert at(world, 0, 23)["state"] == "waiting"
+    assert at(world, 1, 7)["soc"] >= 89.5
+
+
+def test_set_before_plugging_in_waits_and_expires():
+    world, _ = evening(plugged=[(ts(0, 23), ts(2, 0))])
+    assert at(world, 0, 22)["state"] == "not_connected"
+    assert at(world, 1, 7)["soc"] >= 89.5
+    never, _ = evening(plugged=[])
+    assert at(never, 1, 6.9)["state"] == "not_connected"
+    assert at(never, 1, 7.2)["state"] == "off"
+    assert "No car connected" in at(never, 1, 7.2)["reason"]
+
+
+def test_never_rolls_on_to_the_next_morning():
+    seen = []
+    world, _ = evening(
+        soc=60,
+        until=9,
+        events=[(ts(1, 7.2), lambda _w, c: seen.append(c.car_ready.ready_at))],
+    )
+    assert at(world, 1, 7.2)["state"] == "done"
+    assert seen == [None]
+
+
+class _Store:
+    def __init__(self, data=None):
+        self.data = data
+
+    async def async_load(self):
+        return self.data
+
+    async def async_save(self, data):
+        self.data = data
+
+
+def restart(coordinator_store=None):
+    async def action(_world, coordinator):
+        import json
+
+        old = coordinator._car_ready_planner
+        planner = CarReadyPlanner(coordinator)
+        planner.store = _Store(json.loads(json.dumps(old._as_dict())))
+        await planner.async_load()
+        assert planner._as_dict() == old._as_dict()
+        coordinator._car_ready_planner = planner
+        coordinator.data = None
+
+    return action
+
+
+def test_restart_halfway_goes_on():
+    calm, _ = evening()
+    world, _ = evening(events=[(ts(1, 1), restart()), (ts(1, 3), restart())])
+    assert at(world, 1, 7)["soc"] >= 89.5
+    assert sum(e["car_kw"] for e in world.log) == pytest.approx(
+        sum(e["car_kw"] for e in calm.log), rel=0.03
+    )
+    assert at(world, 1, 7.5)["state"] == "done"
+
+
+# -- the charger does not follow -----------------------------------------------------------
+
+
+def test_charger_switched_off_is_reported():
+    world, _ = evening(override={cw.CHARGER: "off"})
+    entry = at(world, 0, 21.3)
+    assert entry["state"] == "blocked" and entry["reason"] == "Charger is switched off"
+
+
+@pytest.mark.parametrize(
+    ("begin", "end", "blocked"),
+    [("09:00", "19:00", True), ("21:00", "08:00", False), ("01:00", "07:00", False)],
+)
+def test_the_cars_own_schedule(begin, end, blocked):
+    world, _ = evening(
+        override={
+            cw.SCHEDULE: "on",
+            cw.SCHEDULE_START: begin,
+            cw.SCHEDULE_END: end,
+        }
+    )
+    assert (at(world, 0, 21.3)["state"] == "blocked") is blocked
+
+
+# -- prices -----------------------------------------------------------------------------------
+
+
+def test_hours_without_a_price_yet_are_expected_like_today():
+    # Plugged in at 09:00; tomorrow is published at 13:00, ready at 07:00. The
+    # cheap hours of this night are known from the prices of last night.
+    world = cw.CarWorld(
+        soc=80,
+        plugged=[(ts(0, 9), ts(2, 0))],
+        events=[(ts(0, 9), switch_on())],
+    )
+    drive(flat_site(night), world, ts(0, 8), ts(1, 8))
+    assert at(world, 0, 12)["state"] == "waiting"
+    charged = [e["t"] for e in world.log if e["car_kw"] > 0]
+    assert charged[0] >= ts(1, 2)
+    assert at(world, 1, 7)["soc"] >= 89.5
+
+
+def test_no_published_price_at_all_keeps_enough_time():
+    world, _ = evening(options={"publish": (23, 59)}, soc=40, battery=False)
+    assert at(world, 0, 21.2)["allowed"]
+    assert at(world, 1, 7)["soc"] > 75
+
+
+def test_price_dropout_does_not_switch_the_charger():
+    calm, _ = evening()
+    gone = (ts(1, 3), ts(1, 3) + 299, "current_price")
+    world, _ = evening(options={"outages": [gone]})
+    assert [e["allowed"] for e in world.log] == [e["allowed"] for e in calm.log]
+
+
+def test_negative_prices_are_used_first():
+    site = flat_site(lambda m: -0.25 if 4 <= m.hour < 6 else 0.15)
+    world, result = evening(site, soc=82)
+    charged = [e["t"] for e in world.log if e["car_kw"] > 0]
+    assert all(ts(1, 4) <= t < ts(1, 6) for t in charged) and charged
+    assert max(r["grid_kw"] for r in result.rows) <= LIMIT_KW + 0.01
+
+
+# -- special nights ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("day", [datetime(2026, 3, 28), datetime(2026, 10, 24)])
+def test_nights_with_a_clock_change(day):
+    start = day.replace(tzinfo=LOCAL_TZ)
+    evening_at = int(start.timestamp()) + 21 * 3600
+    ready = int((day + timedelta(days=1)).replace(hour=7, tzinfo=LOCAL_TZ).timestamp())
+    world = cw.CarWorld(
+        soc=50,
+        plugged=[(evening_at, ready + 7200)],
+        events=[(evening_at, switch_on(False))],
+    )
+    drive(flat_site(night, start=start, days=2), world, evening_at - 3600, ready + 3600)
+    last = [e for e in world.log if e["t"] < ready][-1]
+    assert last["soc"] >= 89 or last["state"] == "late"
+    # 40% is 32 kWh: too much for the short spring night, enough in autumn.
+    assert (last["soc"] >= 89.5) is (day.month == 10)
+
+
+def test_new_month_uses_the_lower_import_limit():
+    start = datetime(2026, 1, 31, tzinfo=LOCAL_TZ)
+    evening_at = int(start.timestamp()) + 21 * 3600
+    world = cw.CarWorld(
+        soc=50,
+        plugged=[(evening_at, evening_at + 12 * 3600)],
+        events=[(evening_at, switch_on(False))],
+    )
+    result = drive(
+        flat_site(start=start),
+        world,
+        evening_at - 3600,
+        evening_at + 10 * 3600,
+        monthly_peak_w=6000,
+    )
+    midnight = evening_at + 3 * 3600
+    # Before midnight 5.4 kW is allowed; the plan uses it because later is less.
+    assert max(r["grid_kw"] for r in result.rows if r["t"] < midnight - 900) > 4.5
+    assert (
+        max(r["grid_kw"] for r in result.rows if r["t"] >= midnight) <= LIMIT_KW + 0.01
+    )
+
+
+# -- random sessions -------------------------------------------------------------------------------
+
+FIRST = int(os.environ.get("CAR_FIRST_SEED", "0"))
+SEEDS = range(FIRST, FIRST + int(os.environ.get("CAR_SEEDS", "6")))
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_random_sessions_keep_every_promise(seed):
+    rnd = random.Random(seed)
+    site = synthetic_site(DAY, 3, seed)
+    site.car = [0.0] * len(site.car)
+    site.house = [min(value, 3000.0) for value in site.house]
+    plug = rnd.uniform(12, 30)
+    unplug = 31 + rnd.uniform(1, 6)
+    silent = []
+    if rnd.random() < 0.5:
+        a = rnd.uniform(plug - 2, 31)
+        silent.append((ts(0, a), ts(0, a + rnd.uniform(1, 8))))
+    world = cw.CarWorld(
+        soc=rnd.uniform(15, 88),
+        limit=rnd.choice((80, 90, 90, 100)),
+        plugged=[(ts(0, plug), ts(0, unplug))],
+        silent=silent,
+        achieved=rnd.uniform(0.85, 0.97),
+        events=[
+            (ts(0, plug + rnd.uniform(-1, 1)), switch_on(rnd.random() < 0.6)),
+        ],
+    )
+    house_soc = rnd.uniform(10, 100)
+    result = drive(
+        site.finer(300), world, ts(0, plug - 1.5), ts(0, unplug + 1), soc=house_soc
+    )
+    # A house load may exceed the limit when the battery is empty; the car never adds.
+    for entry, row in zip(world.log, result.rows):
+        if row["grid_kw"] > LIMIT_KW + 0.05:
+            assert entry["car_kw"] == 0 or row["soc"] < 20.5 or entry["limit"] <= 3600
+        assert not (entry["help_w"] and entry["battery_charge"])
+        assert entry["reason"] is None or len(entry["reason"]) <= 80
+    active = [
+        i
+        for i, e in enumerate(world.log)
+        if e["state"] in ("waiting", "charging", "late")
+    ]
+    if not active:
+        return
+    # No flapping while the plan decides.
+    part = SimpleNamespace(log=world.log[active[0] : active[-1] + 1])
+    assert all(minutes >= 25 for _, minutes in runs(part)[:-1]), runs(part)
+    # Never slower than promised: what the first plan expects is reached.
+    first = world.log[active[0]]
+    ready = at(world, 1, 7)
+    if first["t"] < ts(1, 6) and first["expected_soc_at_ready"] is not None:
+        assert ready["soc"] >= first["expected_soc_at_ready"] - 8
+
+
+# -- entities -----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def controls():
+    refreshed = []
+
+    async def refresh():
+        refreshed.append(True)
+
+    coordinator = SimpleNamespace(config={}, data={}, hass=None)
+    coordinator.async_request_refresh = refresh
+    coordinator.last_update_success = True
+    planner = CarReadyPlanner(coordinator)
+    planner.store = _Store()
+    coordinator.car_ready = planner
+    entry = MockConfigEntry(domain=DOMAIN, title="Electricity Planner", entry_id="abc")
+    entities = [
+        kind(coordinator, entry)
+        for kind in (
+            CarReadyBySwitch,
+            CarReadyUseBatterySwitch,
+            time_platform.CarReadyTime,
+            CarReadyPlanSensor,
+        )
+    ]
+    for entity in entities:
+        entity.async_write_ha_state = lambda: None
+    return coordinator, entities
+
+
+def test_entity_names_of_the_contract(controls):
+    _, entities = controls
+    assert [entity.entity_id for entity in entities] == [
+        "switch.electricity_planner_car_ready_by",
+        "switch.electricity_planner_car_ready_use_battery",
+        "time.electricity_planner_car_ready_time",
+        "sensor.electricity_planner_car_ready_plan",
+    ]
+
+
+async def test_switches_and_time(controls):
+    coordinator, (ready_by, battery, clock, sensor) = controls
+    assert not ready_by.is_on and not battery.is_on
+    assert clock.native_value == time(7)
+    with pytest.raises(HomeAssistantError):
+        await battery.async_turn_on()
+    await ready_by.async_turn_on()
+    assert ready_by.is_on and battery.is_on
+    await battery.async_turn_off()
+    assert ready_by.is_on and not battery.is_on
+    await clock.async_set_value(time(6, 30))
+    assert clock.native_value == time(6, 30)
+    assert dt_util.as_local(coordinator.car_ready.ready_at).strftime("%H:%M") == "06:30"
+    await ready_by.async_turn_off()
+    assert not ready_by.is_on
+    assert clock.native_value == time(6, 30)  # remembered
+    assert coordinator.car_ready.store.data["ready_time"] == "06:30"
+    coordinator.data = {"car_ready_plan": coordinator.car_ready._plain("off", "x" * 99)}
+    assert sensor.native_value == "off"
+    assert set(sensor.extra_state_attributes) == {
+        "ready_at",
+        "target_soc",
+        "battery_soc",
+        "battery_age_min",
+        "needed_kwh",
+        "planned_windows",
+        "next_start",
+        "expected_soc_at_ready",
+        "estimated_cost_eur",
+        "estimated_cost_now_eur",
+        "battery_kwh_planned",
+        "reason",
+    }
+    assert len(sensor.extra_state_attributes["reason"]) == 80
+
+
+async def test_without_car_sensors_it_says_so(controls):
+    coordinator, _ = controls
+    coordinator.hass = SimpleNamespace(states=SimpleNamespace(get=lambda _id: None))
+    await coordinator.car_ready.async_set_enabled(True)
+    plan = await coordinator.car_ready.async_build_plan({})
+    assert plan["state"] == "blocked" and "not configured" in plan["reason"]
+    assert plan["control"] is False
+
+
+async def test_unreadable_storage_starts_switched_off(controls):
+    coordinator, _ = controls
+    for data in (None, [], {"enabled": True}, {"enabled": True, "ready_at": "x"}):
+        planner = CarReadyPlanner(coordinator)
+        planner.store = _Store(data)
+        await planner.async_load()
+        assert planner.enabled is False
+    assert car_ready.DEFAULT_CAR_READY_TIME == "07:00"

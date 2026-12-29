@@ -26,6 +26,7 @@ from typing import Any
 
 from custom_components.electricity_planner import strategies as strategies_module
 
+from .car_world import CAR_CONFIG
 from .runtime import (
     ENT,
     LOCAL_TZ,
@@ -221,18 +222,23 @@ async def run(
     outages: list[tuple[int, int, str]] | None = None,
     plant_car_w: float = 7400.0,
     constants: dict[str, Any] | None = None,
+    world: Any = None,
 ) -> RunResult:
     """Drive the coordinator from ``start`` to ``end``; ``policy`` "none" never buys.
 
     ``outages`` is a list of (from, to, input) with input one of ``ENT``'s names;
     the state reads "unavailable" during that time. ``constants`` changes module
     constants of the integration for this run, e.g.
-    ``{"smart_charging._START_TOLERANCE": 0.0}``.
+    ``{"smart_charging._START_TOLERANCE": 0.0}``. ``world`` is a
+    :class:`~tools.offline_replay.car_world.CarWorld`: a car that follows the
+    planner instead of the recorded car.
     """
     t, stop = int(start.timestamp()), int(end.timestamp())
     clock = SimClock(start)
     hass = FakeHass(_Prices(site.prices, publish), clock)
     config = {**base_entity_config(), **site.config, **(overrides or {})}
+    if world is not None:
+        config.update(CAR_CONFIG)
     config["battery_capacities"] = {
         ENT.soc_victron: plant.capacity_kwh,
         ENT.soc_huawei: 10.0,
@@ -314,6 +320,8 @@ async def run(
                 car_waiting += (site.at(site.car, t) or 0.0) * hours
                 car = min(car_waiting / hours, car_limit, plant_car_w)
                 car_waiting -= car * hours
+                if world is not None:
+                    car = world.watts
                 local = _local(t)
                 if local.month != month:
                     if month is not None:
@@ -354,6 +362,11 @@ async def run(
                 for entity_id, value in states.items():
                     unit = {"unit_of_measurement": "%"} if "soc" in entity_id else None
                     hass.states.set(entity_id, value, unit)
+                if world is not None:
+                    # The planner's meter convention: import is negative.
+                    imported = rows[-1]["grid_kw"] * 1000 if rows else 0.0
+                    hass.states.set(ENT.grid, -imported)
+                    await world.before(hass, coordinator, t)
                 if policy == "none":
                     data = {"grid_setpoint": car}
                 else:
@@ -367,6 +380,8 @@ async def run(
                 # No permission stops the charger; 6 A is the least it can do.
                 car_limit = float(data.get("charger_limit") or 0)
                 car_limit = max(1400.0, car_limit) if car_limit > 0 else 0.0
+                if world is not None:
+                    car = world.step(t, data, hours)
                 net = (house + car - solar) / 1000
                 previous = energy
                 energy, grid = plant.step(energy, net, setpoint / 1000, hours)
