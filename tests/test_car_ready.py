@@ -1076,3 +1076,15 @@ async def test_smart_charging_pauses_while_the_battery_helps():
     )
     assert any(help_w for help_w, _ in seen) and any(charge for _, charge in seen)
     assert not any(help_w and charge for help_w, charge in seen)
+
+
+@pytest.mark.parametrize(
+    "data", [None, {}, {"car_ready_plan": {}}, {"car_ready_plan": {"state": "off"}}]
+)
+def test_the_plan_sensor_never_leaves_an_attribute_out(controls, data):
+    coordinator, entities = controls
+    coordinator.data = data
+    attributes = entities[3].extra_state_attributes
+    assert set(attributes) == set(CarReadyPlanSensor._ATTRIBUTES)
+    assert len(attributes) == 12
+    assert all(value is None for value in attributes.values())
