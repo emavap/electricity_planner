@@ -131,6 +131,76 @@ MISTAKES = [
         "float(current_slot_price) >= threshold",
     ),
     ("battery_charging.py", "if charge and solar_reason:", "if False:"),
+    ("car_ready_optimizer.py", "charge += START_COST", "charge += 0"),
+    ("car_ready_optimizer.py", "if short > _SMALL_KWH:", "if False:"),
+    ("car_ready_optimizer.py", "energy > battery_kwh", "False"),
+    ("car_ready_optimizer.py", "elif battery_value is not None:", "elif False:"),
+    (
+        "car_ready.py",
+        "_UNPLUGGED_AFTER = timedelta(minutes=3)",
+        "_UNPLUGGED_AFTER = timedelta()",
+    ),
+    ("car_ready.py", "if state is None:  # unavailable", "if False:  # unavailable"),
+    (
+        "car_ready.py",
+        "self.enabled = self.use_battery = False\n        self.ready_at",
+        "self.use_battery = False\n        self.ready_at",
+    ),
+    ("car_ready.py", "added / self.kwh_per_percent", "0"),
+    ("car_ready.py", "counter = self._counter_at_plug\n", "counter = self._counter\n"),
+    (
+        "car_ready.py",
+        "if raised and self._connected and ready_at and ready_at > now:",
+        "if False:",
+    ),
+    ("car_ready.py", "limit_new if new_month or late else limit_now", "limit_now"),
+    ("car_ready.py", "- _HOUSE_JUMP_W - house", "- house"),
+    (
+        "car_ready.py",
+        "return state is not None and _number(state.state) is not None",
+        "return True",
+    ),
+    ("car_ready.py", 'battery["soc"] - smart._reserve_soc()', 'battery["soc"]'),
+    (
+        "car_ready.py",
+        "elif now - self._over_import_since >= _IMPORT_TRIP:",
+        "elif False:",
+    ),
+    (
+        "car_ready.py",
+        "if now - self._changed_at < _MIN_RUN - timedelta(minutes=1):",
+        "if False:",
+    ),
+    ("car_ready.py", "time_needed += top * _TAPER_EXTRA", "pass"),
+    (
+        "car_ready.py",
+        "until = now + timedelta(hours=12) if overdue else self.ready_at",
+        "until = self.ready_at + timedelta(hours=1)",
+    ),
+    (
+        "car_ready.py",
+        "dt_util.as_utc(dt_util.start_of_local_day(now)),  # also past hours",
+        "now,",
+    ),
+    (
+        "car_ready.py",
+        "if now - self._charger_off_since >= _BLOCKED_AFTER:",
+        "if False:",
+    ),
+    ("car_charging.py", 'if plan.get("control"):', "if False:"),
+    ("charger_limit.py", "and not ctx.car_ready_charge", ""),
+    (
+        "smart_charging.py",
+        'if plan["charge"] and car_plan.get("battery_help_w"):',
+        "if False:",
+    ),
+    ("coordinator.py", 'if data["current_price"] is None:', "if False:"),
+    (
+        "nordpool_service.py",
+        "or 0 < self._covered_seconds(known)",
+        "or False and 0 < self._covered_seconds(known)",
+    ),
+    ("diagnostics.py", '.pop("slots", None)', '.pop("none", None)'),
 ]
 
 

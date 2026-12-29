@@ -321,9 +321,8 @@ def test_import_above_the_limit_stops_the_help():
     drive(flat_site(night), world, ts(0, 20), ts(0, 23), soc=95, plant=Weak())
     helped = [e["t"] for e in world.log if e["help_w"]]
     assert helped, "the plan wanted help"
-    assert at(world, 0, 21.5)["help_w"] == 0
-    pauses = [b - a for a, b in zip(helped, helped[1:]) if b - a > 300]
-    assert all(pause >= 900 for pause in pauses)
+    # Two attempts of at most two readings each, then no more this session.
+    assert len(helped) <= 4 and helped[-1] < ts(0, 22)
 
 
 def test_battery_plans_around_the_car():
@@ -789,3 +788,54 @@ async def test_unreadable_storage_starts_switched_off(controls):
         await planner.async_load()
         assert planner.enabled is False
     assert car_ready.DEFAULT_CAR_READY_TIME == "07:00"
+
+
+async def test_diagnostics_can_be_stored_as_json(controls):
+    import json
+
+    from custom_components.electricity_planner.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    coordinator, _ = controls
+    plan = {"state": "waiting", "slots": {dt_util.utcnow(): (1.0, 0.0)}}
+    coordinator.data = {"car_ready_plan": plan}
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="abc")
+    hass = SimpleNamespace(data={DOMAIN: {"abc": coordinator}})
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    json.dumps(result, default=str)
+    assert result["diagnostics"]["car_ready_plan"] == {"state": "waiting"}
+    assert plan["slots"]  # the live plan is untouched
+
+
+def test_plan_after_a_restart_knows_last_nights_prices():
+    """Past hours of today are the forecast for tomorrow's unpublished hours."""
+    world = cw.CarWorld(
+        soc=80, plugged=[(ts(0, 9), ts(2, 0))], events=[(ts(0, 9), switch_on())]
+    )
+    drive(flat_site(night), world, ts(0, 8.75), ts(0, 12))
+    windows = at(world, 0, 11)["planned_windows"]
+    assert windows and all(
+        w["start"][11:13] in ("02", "03", "04", "05") for w in windows
+    )
+
+
+def test_time_for_the_last_percents_is_longer():
+    site = flat_site(night)
+    begins = []
+    for limit in (90, 100):
+        world, _ = evening(site, soc=limit - 20, limit=limit)
+        charged = [e["t"] for e in world.log if e["allowed"] and e["t"] > ts(0, 21)]
+        ends = max(e["t"] for e in world.log if e["car_kw"] > 0)
+        first = at(world, 0, 21.2)["planned_windows"]
+        begins.append(
+            sum(
+                (
+                    datetime.fromisoformat(w["end"])
+                    - datetime.fromisoformat(w["start"])
+                ).total_seconds()
+                for w in first
+            )
+        )
+        assert charged and ends
+    assert begins[1] > begins[0]

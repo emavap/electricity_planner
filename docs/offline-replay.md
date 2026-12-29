@@ -36,3 +36,9 @@ looks like repeated short charges that do not happen in reality.
 Limits: one round-trip efficiency (80%), no taper near full, only the largest battery
 (others keep their recorded level), hourly loads hide short peaks, and without a
 stored forecast the sun of the day before is used.
+
+## A simulated car
+
+`tools/offline_replay/car_world.py` adds a car and a charger that follow the planner:
+pass `world=CarWorld(...)` to `run()`. `tests/test_car_ready.py` uses it; set `CAR_SEEDS`
+for more random sessions.

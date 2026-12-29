@@ -155,6 +155,7 @@ class CarReadyPlanner:
         self._prices: dict[datetime, tuple[datetime, float]] = {}
         self._over_import_since: datetime | None = None
         self._help_paused_until: datetime | None = None
+        self._help_failures = 0
         self._dirty = False
 
     # -- storage ----------------------------------------------------------
@@ -229,8 +230,8 @@ class CarReadyPlanner:
     # -- controls ---------------------------------------------------------
     async def async_set_enabled(self, enabled: bool) -> None:
         """Switch the plan on for this charge, or off."""
-        self._result = self._resume = None
-        self._decision = None
+        self._result = self._resume = self._decision = None
+        self._help_paused_until, self._help_failures = None, 0
         self.enabled = self.use_battery = enabled
         self.ready_at = self._next_ready() if enabled else None
         await self.async_save()
@@ -671,13 +672,14 @@ class CarReadyPlanner:
         if overdue:
             plan = self._everything(slots, time_needed)
         else:
+            value = self._battery_value(data, now)
             plan = await self._coordinator.hass.async_add_executor_job(
                 lambda: plan_car(
                     slots,
                     time_needed,
                     running=self._charging,
                     battery_kwh=spare,
-                    battery_value=self._battery_value(data, now),
+                    battery_value=value,
                 )
             )
         charge = plan.grid[0] + plan.battery[0] > 0
@@ -743,7 +745,10 @@ class CarReadyPlanner:
             self._over_import_since = now
         elif now - self._over_import_since >= _IMPORT_TRIP:
             self._over_import_since = None
-            self._help_paused_until = now + _HELP_PAUSE
+            self._help_failures += 1
+            # A second failure: no more help during this session.
+            pause = _HELP_PAUSE if self._help_failures < 2 else timedelta(days=2)
+            self._help_paused_until = now + pause
             self._decision = None
             return 0
         house = max(0.0, _number(data.get("house_consumption")) or 0.0)
@@ -752,7 +757,9 @@ class CarReadyPlanner:
                 CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER
             )
         )
-        return int(max(0.0, min(help_w, maximum * _BATTERY_SHARE - _HOUSE_JUMP_W - house)))
+        return int(
+            max(0.0, min(help_w, maximum * _BATTERY_SHARE - _HOUSE_JUMP_W - house))
+        )
 
     # -- result -------------------------------------------------------------
     def _blocked(self, now: datetime, windows: list[tuple[datetime, datetime]]) -> str:

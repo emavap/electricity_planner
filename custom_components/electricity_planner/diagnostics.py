@@ -45,6 +45,8 @@ async def async_get_config_entry_diagnostics(
     diagnostics = {
         _key: deepcopy(data.get(_key)) for _key in _EXPORT_KEYS if _key in data
     }
+    # Internal: keyed by moments, which JSON cannot store.
+    (diagnostics.get("car_ready_plan") or {}).pop("slots", None)
     # The live ledger is authoritative: a refresh may have moved it after the
     # last snapshot was written into coordinator.data.
     ledger_diagnostics = getattr(coordinator, "energy_ledger_diagnostics", None)
