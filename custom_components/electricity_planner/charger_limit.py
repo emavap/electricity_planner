@@ -27,6 +27,7 @@ _GRID_TRACKING_DEADBAND_W = 500
 _GRID_TRACKING_RELEASE_STEP_W = 250
 _GRID_TRACKING_SETTLE_WINDOW = 180
 _GRID_TRACKING_APPLICATION_TOLERANCE_W = 250
+_LEAST_CHARGER_W = 1400
 
 
 class ChargerLimitCalculator:
@@ -49,6 +50,19 @@ class ChargerLimitCalculator:
             self._grid_setpoint.get_safe_setpoint(monthly_peak),
             self._grid_setpoint.get_max_grid_power(),
         )
+
+    def _car_allowance(self, ctx: "CycleContext") -> int:
+        """Return the import budget for the car.
+
+        Without its main battery the grid also supplies the house, so the car gets
+        what is left. It never drops below the least a charger can do: a limit of
+        zero may be read as "keep the present power".
+        """
+        allowance = self._get_grid_allowance(ctx.monthly_grid_peak)
+        if not ctx.main_battery_missing:
+            return allowance
+        house = max(0.0, ctx.house_consumption - ctx.solar_production)
+        return min(allowance, max(_LEAST_CHARGER_W, allowance - int(house)))
 
     @staticmethod
     def format_power_sources(sources: list[tuple[float, str]]) -> str:
@@ -278,10 +292,7 @@ class ChargerLimitCalculator:
             }
 
         if average_soc is None:
-            monthly_peak = ctx.monthly_grid_peak
-            grid_allowance = (
-                self._get_grid_allowance(monthly_peak) if car_grid_import_allowed else 0
-            )
+            grid_allowance = self._car_allowance(ctx) if car_grid_import_allowed else 0
             limit = min(solar_headroom + grid_allowance, car_limit_cap)
             sources = self.format_power_sources(
                 [
@@ -301,8 +312,7 @@ class ChargerLimitCalculator:
                 non_grid_floor=solar_headroom,
             )
 
-        monthly_peak = ctx.monthly_grid_peak
-        max_setpoint = self._get_grid_allowance(monthly_peak)
+        max_setpoint = self._car_allowance(ctx)
         # While the battery keeps its peak reserve, the grid also has to supply the
         # house. Without this the car takes the whole allowance and drains it.
         max_setpoint = max(0, max_setpoint - int(reserve_hold_load_w(ctx)))

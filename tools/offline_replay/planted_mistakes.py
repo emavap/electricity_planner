@@ -201,6 +201,12 @@ MISTAKES = [
         "or 0 < self._covered_seconds(known)",
         "or False and 0 < self._covered_seconds(known)",
     ),
+    (
+        "car_ready.py",
+        "self._idle_since = None  # a missing reading is not a stopped car",
+        "self._follow_power(now, 0.0)",
+    ),
+    ("charger_limit.py", "if not ctx.main_battery_missing:", "if True:"),
     ("diagnostics.py", '.pop("slots", None)', '.pop("none", None)'),
 ]
 

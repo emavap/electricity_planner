@@ -37,6 +37,9 @@ energy meter make the plan exact.
   while the published prices were known. The published price of the slot is now used.
 - **Corrected price list.** A corrected list with fewer rows was ignored until the
   end of the day. It is now used when it covers the same hours.
+- **House battery not readable.** The car could take the whole import limit while the
+  grid also had to supply the house. The house load is now subtracted from the car's
+  limit.
 
 ## Rollback
 

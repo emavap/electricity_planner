@@ -1035,6 +1035,9 @@ def _limits(**plan):
         battery_grid_charging=True,
         car_peak_limited=False,
         battery_reserve_hold=False,
+        main_battery_missing=False,
+        house_consumption=0.0,
+        solar_production=0.0,
         **{"car_ready_charge": False, "car_ready_help_w": 0, **plan},
     )
     battery = {"average_soc": 20, "max_soc_threshold": 40}

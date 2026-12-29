@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.electricity_planner import nordpool_service
-from tools.offline_replay.closed_loop import LOCAL_TZ, run_sync, synthetic_site
+from tools.offline_replay.closed_loop import LOCAL_TZ, Plant, run_sync, synthetic_site
 
 START = datetime(2026, 1, 14, 20, tzinfo=LOCAL_TZ)
 END = datetime(2026, 1, 15, 2, tzinfo=LOCAL_TZ)
@@ -92,3 +92,66 @@ async def test_a_corrected_shorter_list_is_used(monkeypatch, first, second, acce
     assert await service.fetch_prices("entry", "today") == first
     expected = second if accepted else first
     assert await service.fetch_prices("entry", "today") == expected
+
+
+@pytest.mark.parametrize("ready_by", [False, True])
+def test_without_the_main_battery_house_and_car_share_the_limit(ready_by):
+    from tools.offline_replay import car_world as cw
+
+    site = _site()
+    site.house = [1200.0] * len(site.house)
+    site.solar = [0.0] * len(site.solar)
+    begin = int(START.timestamp())
+
+    async def switch_on(_world, coordinator):
+        if ready_by:
+            await coordinator.car_ready.async_set_enabled(True)
+
+    world = cw.CarWorld(
+        soc=20, plugged=[(begin, begin + 86400)], events=[(begin, switch_on)]
+    )
+    lost = begin + 7200
+    empty = Plant(minimum_soc=100.0)  # gives nothing, takes nothing
+    result = run_sync(
+        site,
+        START,
+        END,
+        start_soc=100.0,
+        plant=empty,
+        world=world,
+        outages=[(begin, lost + 86400, "soc_victron")],
+    )
+    assert not result.errors
+    later = [(e, r) for e, r in zip(world.log, result.rows) if e["t"] > begin + 900]
+    limits = {e["limit"] for e, _ in later}
+    # The ordinary rules may also share with a low second battery.
+    assert limits == {2400} if ready_by else max(limits) <= 2400
+    assert all(e["car_kw"] > 1 for e, _ in later)
+    assert max(r["grid_kw"] for _, r in later) <= 3.61
+
+
+@pytest.mark.parametrize(
+    ("house", "solar", "missing", "expected"),
+    [
+        (1200, 0, True, 2400),
+        (1200, 1000, True, 3400),
+        (5000, 0, True, 1400),  # zero would mean "keep the present power"
+        (0, 3000, True, 3600),  # never more than before
+        (1200, 0, False, 3600),
+    ],
+)
+def test_car_allowance_without_the_main_battery(house, solar, missing, expected):
+    from custom_components.electricity_planner.charger_limit import (
+        ChargerLimitCalculator,
+    )
+
+    setpoint = SimpleNamespace(
+        get_safe_setpoint=lambda _peak: 3600, get_max_grid_power=lambda: 7400
+    )
+    ctx = SimpleNamespace(
+        monthly_grid_peak=0,
+        main_battery_missing=missing,
+        house_consumption=house,
+        solar_production=solar,
+    )
+    assert ChargerLimitCalculator(None, setpoint)._car_allowance(ctx) == expected

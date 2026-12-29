@@ -2171,6 +2171,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         )
 
         data["battery_soc"] = battery_soc_values
+        data["main_battery_missing"] = self._main_battery_missing(battery_soc_values)
         _LOGGER.debug("Final battery SOC data: %s", battery_soc_values)
 
         # Map batteries to phases (always available for diagnostics)
@@ -2562,6 +2563,15 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         data["entity_status"] = self.get_all_entity_statuses()
 
         return data
+
+    def _main_battery_missing(self, known: list[dict[str, Any]]) -> bool:
+        """Return whether the largest battery, which feeds the house, is lost."""
+        capacities = self.config.get(CONF_BATTERY_CAPACITIES) or {}
+        batteries = self.config.get(CONF_BATTERY_SOC_ENTITIES) or []
+        if not batteries:
+            return False
+        largest = max(batteries, key=lambda entity_id: capacities.get(entity_id) or 0)
+        return all(item["entity_id"] != largest for item in known)
 
     def _published_price(
         self,
