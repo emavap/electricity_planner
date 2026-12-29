@@ -60,8 +60,8 @@ async def test_charge_near_the_price_limit_runs_once(smart, clock):  # noqa: F81
 
 
 async def test_a_clearly_higher_price_still_stops_the_charge(
-    smart, clock
-):  # noqa: F811
+    smart, clock  # noqa: F811
+):
     smart.prices = lambda start: 100.0
     smart.site.set("sensor.current_price", 0.1)
     smart.site.set("sensor.battery_soc_1", 30)
