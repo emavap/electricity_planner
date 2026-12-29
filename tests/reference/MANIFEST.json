@@ -1,0 +1,207 @@
+{
+  "history": [
+    {
+      "reason": "base",
+      "scenarios": [
+        "no_prices_at_all"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "restarts"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "battery_lost_rules"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "car_feedback"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "no_history"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "peak_near"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "daylight_saving"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "arbitrage_evening"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "month_end"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "missing_prices"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "winter_rules"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "negative_prices"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "sunny_rules"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "negative_prices_full_battery"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "car_ready_short"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "reserve_hold"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "transport_sensor"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "overrides"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "missing_inputs"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "car_ready_restart"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "static_threshold"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "three_phase"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "car_ready_night"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "sunny_smart"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "scatter_rules_103"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "scatter_rules_102"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "winter_smart"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "scatter_smart_101"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    },
+    {
+      "reason": "base",
+      "scenarios": [
+        "scatter_smart_104"
+      ],
+      "source_sha256": "cf6447464d74f6b9e2ee3ae278ef4f279f2b334e965207c20f06bcd475f69acf"
+    }
+  ]
+}
