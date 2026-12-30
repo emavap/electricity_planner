@@ -191,10 +191,6 @@ ENTITY_REFERENCES: tuple[EntityReference, ...] = (
         "significant_solar_threshold",
     ),
     EntityReference(
-        "sensor.electricity_planner_diagnostics_monitoring_very_low_price_threshold",
-        "very_low_price_threshold",
-    ),
-    EntityReference(
         "sensor.electricity_planner_diagnostics_monitoring_emergency_soc_threshold",
         "emergency_soc_threshold",
     ),

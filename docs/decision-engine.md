@@ -6,7 +6,7 @@
 
 1. **Input validation** — sanity-check prices, SOC, PV, load. Missing inputs degrade to "permissive" defaults.
 2. **Forecast resolution** — resolve today's solar forecast from cache, with overnight fallback.
-3. **Dynamic threshold** — compute the buy/sell thresholds from Nord Pool prices (`dynamic_threshold.py`).
+3. **Price limit** — the 24-hour average, or the fixed limit (`threshold_calculator.py`).
 4. **Strategy chain** — run ordered strategies (`battery_charging`, `car_charging`, `arbitrage_mode`, `negative_buy`, `feedin_decision`, …). Each strategy may add reason lines and override values.
 5. **Solar allocation** — distribute PV power across batteries, EV charger, and house load (`_allocate_solar_power`).
 6. **Charger limit** — apply peak-import limits, inverter derating, and 3-phase safety bounds (`charger_limit.py`, `inverter_derating.py`).

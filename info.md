@@ -1,9 +1,11 @@
 # Electricity Planner – Project Summary
 
-**Version 6.10.0** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.10.1** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 A Home Assistant custom integration that analyses live Nord Pool prices, battery SOC, and solar production to recommend when you should charge from the grid. It never controls hardware directly—instead it exposes boolean decisions, grid power limits, and human-readable reasons that you wire into your own automations.
 
+> Release note for v6.10.1: The planner can compare the main battery's level with a second sensor, and stops buying and warns when it is clearly wrong. A car that must be ready in time also charges without any price. Lost sensor readings are bridged better, and a wait of some hours no longer ends *Never charge from the grid*. The rules for the bottom part of the day and for confidence are gone. Details: `docs/release-6.10.1.md`. No config migration is required.
+>
 > Release note for v6.10.0: New dashboard pages that say in plain words what the planner does, why, and what comes next. Force charge of the battery to a percentage you choose, or of the car to its own limit. Repairs: a restart no longer ends a running car charge, the reserve for load peaks always counts, a fresh month peak raises the import limit only after 12 hours. Details: `docs/release-6.10.0.md`.
 >
 > Release note for v6.9.1: One repair. Without the main battery's level the planner no longer charges the house battery from the grid. Details: `docs/release-6.9.1.md`. No config migration is required.
@@ -38,9 +40,8 @@ A Home Assistant custom integration that analyses live Nord Pool prices, battery
 
 - **Multi-battery support** with capacity-weighted SOC averaging and per-battery configuration
 - **Separate decisions** for home batteries and electric vehicles with distinct logic
-- **Six charging strategies** in priority order: Solar Priority, Predictive, Very Low Price, SOC Buffer, Dynamic Price, SOC-Based
+- **Four charging strategies** in priority order: Solar Priority, Predictive, SOC Buffer, SOC-Based
 - **Three-phase support** for installations with phase-specific batteries or inverters
-- **Dynamic threshold mode** with volatility-aware confidence scoring
 - **24-hour average threshold** using rolling Nord Pool price data
 - **SOC-based price relaxation** that accepts higher prices when battery is critically low
 - **Car charging hysteresis** with minimum window validation and threshold floor pattern

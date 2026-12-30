@@ -120,8 +120,6 @@ class PriceAnalysisCalculator:
         else:
             price_threshold = self._settings.price_threshold
 
-        very_low_threshold = self._settings.very_low_price_threshold_ratio
-
         # Use cached price position calculation with explicit None handling
         # Note: Use explicit None checks to handle zero and negative prices correctly
         # If both highest and lowest are None, we don't have daily range data
@@ -166,8 +164,6 @@ class PriceAnalysisCalculator:
             "next_price_higher": next_price_higher,
             "price_trend_improving": price_trend_improving,
             "significant_price_drop": significant_price_drop,
-            "very_low_price": price_position is not None
-            and price_position <= very_low_threshold,
             "data_available": True,
         }
 
@@ -203,7 +199,6 @@ class PriceAnalysisCalculator:
             "next_price_higher": False,
             "price_trend_improving": False,
             "significant_price_drop": False,
-            "very_low_price": False,
             "data_available": False,
             "raw_current_price": None,
             "raw_highest_price": highest_price,

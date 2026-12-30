@@ -149,6 +149,26 @@ class BatteryChargingDecisionCalculator:
                 "strategy_trace": [],
             }
 
+        # A level that is clearly wrong is as bad as none.
+        if wrong := getattr(ctx, "main_battery_wrong", None):
+            self._strategy_manager.reset_solar_priority()
+            against = (
+                f" against {wrong['second']:.0f}% of the second reading"
+                if wrong["second"] is not None
+                else ""
+            )
+            level = (
+                f"{wrong['level']:.0f}%" if wrong["level"] is not None else "unknown"
+            )
+            return {
+                "battery_grid_charging": False,
+                "battery_grid_charging_reason": (
+                    f"Main battery level is clearly wrong ({level}{against}) - "
+                    "no grid charging"
+                ),
+                "strategy_trace": [],
+            }
+
         if battery_analysis.get("batteries_count", 0) == 0:
             self._strategy_manager.reset_solar_priority()
             return {
@@ -209,7 +229,7 @@ class BatteryChargingDecisionCalculator:
                 "battery_grid_charging_reason": (
                     f"Significant solar surplus ({solar_surplus:.0f}W) available - "
                     f"SOC {average_soc:.0f}% ≥ {surplus_block_soc}% so waiting for free solar "
-                    f"(even at very low prices)"
+                    f"(also at a low price)"
                 ),
                 "strategy_trace": [],
             }

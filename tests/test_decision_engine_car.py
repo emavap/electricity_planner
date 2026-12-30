@@ -19,7 +19,6 @@ def test_car_uses_grid_when_price_low_even_with_solar_allocation():
         "current_price": 0.10,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": False,
     }
     data = {
         "previous_car_charging": False,
@@ -55,7 +54,6 @@ def test_car_limits_to_solar_only_when_price_high():
         "current_price": 0.22,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
     decision = engine._decide_car_grid_charging(
         price_analysis,
@@ -83,7 +81,6 @@ def test_car_does_not_wait_for_future_price_drop():
         "current_price": 0.12,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": False,
         "price_trend_improving": True,
         "significant_price_drop": True,
         "next_price": 0.05,
@@ -113,7 +110,6 @@ def test_car_continues_when_threshold_drops_but_price_below_lock():
         "current_price": 0.18,
         "price_threshold": 0.15,  # new lower threshold
         "is_low_price": False,
-        "very_low_price": False,
     }
     data = {
         "previous_car_charging": True,
@@ -142,7 +138,6 @@ def test_car_stops_when_price_exceeds_locked_threshold():
         "current_price": 0.23,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
     data = {
         "previous_car_charging": True,
@@ -164,8 +159,8 @@ def test_car_stops_when_price_exceeds_locked_threshold():
     assert "0.230€/kWh > 0.200€/kWh" in reason
 
 
-def test_car_charges_during_very_low_price_with_window():
-    """Very low prices should trigger charging when minimum window is available."""
+def test_car_charges_during_low_price_with_window():
+    """Low prices should trigger charging when minimum window is available."""
     engine = _create_engine()
 
     price_analysis = {
@@ -173,7 +168,6 @@ def test_car_charges_during_very_low_price_with_window():
         "current_price": 0.06,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": True,
     }
     data = {
         "previous_car_charging": False,
@@ -189,14 +183,14 @@ def test_car_charges_during_very_low_price_with_window():
 
     assert decision["car_grid_charging"] is True
     reason = decision["car_grid_charging_reason"]
-    assert "Very low price" in reason
+    assert "Low price" in reason
     assert "window available" in reason
     assert "solar" in reason
     assert data["car_charging_locked_threshold"] == pytest.approx(0.15, rel=1e-6)
 
 
-def test_car_waits_for_window_even_with_very_low_price():
-    """Very low prices without a sufficient window but no solar should not start charging."""
+def test_car_waits_for_window_even_with_low_price():
+    """Low prices without a sufficient window but no solar should not start charging."""
     engine = _create_engine()
 
     price_analysis = {
@@ -204,7 +198,6 @@ def test_car_waits_for_window_even_with_very_low_price():
         "current_price": 0.05,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": True,
     }
     decision = engine._decide_car_grid_charging(
         price_analysis,
@@ -218,12 +211,12 @@ def test_car_waits_for_window_even_with_very_low_price():
 
     assert decision["car_grid_charging"] is False
     reason = decision["car_grid_charging_reason"]
-    assert "Very low price" in reason
+    assert "Low price" in reason
     assert "waiting for longer window" in reason
 
 
-def test_car_solar_only_when_very_low_price_no_window_but_solar_available():
-    """Very low price without a sufficient grid window should fall back to solar-only when solar is allocated."""
+def test_car_solar_only_at_the_lowest_price_without_a_window():
+    """Low price without a sufficient grid window should fall back to solar-only when solar is allocated."""
     engine = _create_engine()
 
     price_analysis = {
@@ -231,7 +224,6 @@ def test_car_solar_only_when_very_low_price_no_window_but_solar_available():
         "current_price": 0.05,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": True,
     }
     decision = engine._decide_car_grid_charging(
         price_analysis,
@@ -246,7 +238,7 @@ def test_car_solar_only_when_very_low_price_no_window_but_solar_available():
     assert decision["car_grid_charging"] is True
     assert decision.get("car_solar_only") is True
     reason = decision["car_grid_charging_reason"]
-    assert "Very low price" in reason
+    assert "Low price" in reason
     assert "solar power only" in reason
     assert "2000W" in reason
 
@@ -260,7 +252,6 @@ def test_car_solar_only_when_low_price_no_window_but_solar_available():
         "current_price": 0.12,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": False,
     }
     decision = engine._decide_car_grid_charging(
         price_analysis,
@@ -295,7 +286,6 @@ def test_car_solar_only_when_waiting_for_window_but_solar_available():
         "current_price": 0.16,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
     decision = engine._decide_car_grid_charging(
         price_analysis,
@@ -328,7 +318,6 @@ def test_car_transitions_to_solar_only_when_price_rises_above_threshold():
         "current_price": 0.22,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
     data = {
         "previous_car_charging": True,  # Was charging from grid
@@ -367,7 +356,6 @@ def test_car_stops_completely_when_price_high_no_solar():
         "current_price": 0.22,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
     data = {
         "previous_car_charging": True,

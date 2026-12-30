@@ -97,7 +97,11 @@ class CarForceChargeBinarySensor(_ForceEntity, BinarySensorEntity):
     ) -> None:
         """Initialize the binary sensor."""
         super().__init__(
-            coordinator, entry, "car_force_charge", "Car Force Charge", "mdi:car-electric"
+            coordinator,
+            entry,
+            "car_force_charge",
+            "Car Force Charge",
+            "mdi:car-electric",
         )
 
     @property
@@ -155,7 +159,11 @@ class MainBreakerLimitNumber(_ForceEntity, NumberEntity):
     ) -> None:
         """Initialize the number."""
         super().__init__(
-            coordinator, entry, CONF_MAIN_BREAKER_LIMIT, "Main Breaker Limit", "mdi:fuse"
+            coordinator,
+            entry,
+            CONF_MAIN_BREAKER_LIMIT,
+            "Main Breaker Limit",
+            "mdi:fuse",
         )
         self._entry = entry
 

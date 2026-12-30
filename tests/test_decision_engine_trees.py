@@ -430,108 +430,6 @@ def test_battery_hold_releases_when_floor_drops_during_hold() -> None:
     assert result["battery_grid_charging"] is False
 
 
-@pytest.mark.parametrize(
-    ("price_analysis", "data", "expected_branch"),
-    [
-        (
-            {
-                "data_available": True,
-                "current_price": 0.06,
-                "price_threshold": 0.15,
-                "very_low_price": True,
-                "is_low_price": True,
-            },
-            {"previous_car_charging": False, "has_min_charging_window": True},
-            "very_low",
-        ),
-        (
-            {
-                "data_available": True,
-                "current_price": 0.10,
-                "price_threshold": 0.15,
-                "very_low_price": False,
-                "is_low_price": True,
-            },
-            {"previous_car_charging": False, "has_min_charging_window": True},
-            "low",
-        ),
-        (
-            {
-                "data_available": True,
-                "current_price": 0.18,
-                "price_threshold": 0.15,
-                "very_low_price": False,
-                "is_low_price": False,
-            },
-            {
-                "previous_car_charging": True,
-                "has_min_charging_window": True,
-                "car_charging_locked_threshold": 0.20,
-            },
-            "low",
-        ),
-        (
-            {
-                "data_available": True,
-                "current_price": 0.14,
-                "price_threshold": 0.12,
-                "very_low_price": False,
-                "is_low_price": False,
-            },
-            {
-                "previous_car_charging": False,
-                "has_min_charging_window": True,
-                "car_permissive_mode_active": True,
-            },
-            "low",
-        ),
-        (
-            {
-                "data_available": True,
-                "current_price": 0.30,
-                "price_threshold": 0.15,
-                "very_low_price": False,
-                "is_low_price": False,
-            },
-            {"previous_car_charging": False, "has_min_charging_window": False},
-            "high",
-        ),
-    ],
-)
-def test_car_decision_tree_selects_expected_top_level_branch(
-    price_analysis: dict[str, Any],
-    data: dict[str, Any],
-    expected_branch: str,
-) -> None:
-    engine = _engine()
-    calls: list[str] = []
-
-    def _stub(name: str):
-        def _inner(context, ctx, raw_data):
-            calls.append(name)
-            return {
-                "car_grid_charging": name != "high",
-                "car_grid_charging_reason": name,
-                "car_solar_only": False,
-            }
-
-        return _inner
-
-    engine._car_decision_for_very_low_price = _stub("very_low")
-    engine._car_decision_for_low_price = _stub("low")
-    engine._car_decision_for_high_price = _stub("high")
-
-    result = engine._decide_car_grid_charging(
-        price_analysis=price_analysis,
-        battery_analysis={"average_soc": 90, "max_soc_threshold": 90},
-        power_allocation={"solar_for_car": 0, "car_current_solar_usage": 0},
-        data=data,
-    )
-
-    assert calls == [expected_branch]
-    assert result["car_grid_charging_reason"] == expected_branch
-
-
 def test_car_decision_tree_blocks_immediately_when_price_data_is_missing() -> None:
     engine = _engine()
 
@@ -556,7 +454,6 @@ def test_car_decision_tree_blocks_immediately_when_price_data_is_missing() -> No
                 "current_price": 0.30,
                 "price_threshold": 0.10,
                 "is_low_price": False,
-                "very_low_price": False,
             },
             False,
         ),
@@ -566,7 +463,6 @@ def test_car_decision_tree_blocks_immediately_when_price_data_is_missing() -> No
                 "current_price": 0.05,
                 "price_threshold": 0.10,
                 "is_low_price": True,
-                "very_low_price": True,
             },
             False,
         ),
@@ -960,3 +856,99 @@ def test_decision_tree_combinations_keep_charger_limit_and_grid_setpoint_coheren
         + grid_setpoint["grid_components"]["car"]
         == expected_setpoint
     )
+
+
+@pytest.mark.parametrize(
+    ("price_analysis", "data", "expected_branch"),
+    [
+        (
+            {
+                "data_available": True,
+                "current_price": 0.06,
+                "price_threshold": 0.15,
+                "is_low_price": True,
+            },
+            {"previous_car_charging": False, "has_min_charging_window": True},
+            "low",
+        ),
+        (
+            {
+                "data_available": True,
+                "current_price": 0.10,
+                "price_threshold": 0.15,
+                "is_low_price": True,
+            },
+            {"previous_car_charging": False, "has_min_charging_window": True},
+            "low",
+        ),
+        (
+            {
+                "data_available": True,
+                "current_price": 0.18,
+                "price_threshold": 0.15,
+                "is_low_price": False,
+            },
+            {
+                "previous_car_charging": True,
+                "has_min_charging_window": True,
+                "car_charging_locked_threshold": 0.20,
+            },
+            "low",
+        ),
+        (
+            {
+                "data_available": True,
+                "current_price": 0.14,
+                "price_threshold": 0.12,
+                "is_low_price": False,
+            },
+            {
+                "previous_car_charging": False,
+                "has_min_charging_window": True,
+                "car_permissive_mode_active": True,
+            },
+            "low",
+        ),
+        (
+            {
+                "data_available": True,
+                "current_price": 0.30,
+                "price_threshold": 0.15,
+                "is_low_price": False,
+            },
+            {"previous_car_charging": False, "has_min_charging_window": False},
+            "high",
+        ),
+    ],
+)
+def test_car_decision_tree_selects_expected_top_level_branch(
+    price_analysis: dict[str, Any],
+    data: dict[str, Any],
+    expected_branch: str,
+) -> None:
+    engine = _engine()
+    calls: list[str] = []
+
+    def _stub(name: str):
+        def _inner(context, ctx, raw_data):
+            calls.append(name)
+            return {
+                "car_grid_charging": name != "high",
+                "car_grid_charging_reason": name,
+                "car_solar_only": False,
+            }
+
+        return _inner
+
+    engine._car_decision_for_low_price = _stub("low")
+    engine._car_decision_for_high_price = _stub("high")
+
+    result = engine._decide_car_grid_charging(
+        price_analysis=price_analysis,
+        battery_analysis={"average_soc": 90, "max_soc_threshold": 90},
+        power_allocation={"solar_for_car": 0, "car_current_solar_usage": 0},
+        data=data,
+    )
+
+    assert calls == [expected_branch]
+    assert result["car_grid_charging_reason"] == expected_branch

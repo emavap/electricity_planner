@@ -99,7 +99,9 @@ def test_charges_at_any_price_and_stops_at_the_percentage():
     assert status["state"] == "battery"
     assert status["text"] == "Forced by you: battery to 55 %, until 06:10 at the latest"
     assert "ready about" in forced(seen[15])["detail"]
-    assert {item["soc"] for item in status["batteries"]} and len(status["batteries"]) == 2
+    assert {item["soc"] for item in status["batteries"]} and len(
+        status["batteries"]
+    ) == 2
     ended = next(m for m in range(11, 240) if forced(seen[m])["state"] == "off")
     assert forced(seen[ended])["battery_level"] >= 55
     assert forced(seen[ended - 1])["battery_level"] < 55
@@ -170,9 +172,9 @@ def test_never_longer_than_twelve_hours_also_for_the_old_service(minutes):
 def test_month_peak_and_connection_limit_apply():
     assert play(8, [(5, force())], peak_w=4800)[6]["grid_setpoint"] == 4320
     config = {"max_grid_power": 3000.0}
-    assert play(8, [(5, force())], peak_w=4800, config=config)[6][
-        "grid_setpoint"
-    ] == 3000
+    assert (
+        play(8, [(5, force())], peak_w=4800, config=config)[6]["grid_setpoint"] == 3000
+    )
 
 
 @pytest.mark.parametrize(
@@ -224,9 +226,10 @@ def test_main_level_lost_pauses_and_continues():
     assert forced(seen[30])["state"] == "paused"
     assert seen[30]["battery_grid_charging"] is False
     assert seen[30]["grid_setpoint"] == 0
-    assert "Paused: the level of the main battery is missing." in forced(seen[30])[
-        "detail"
-    ]
+    assert (
+        "Paused: the level of the main battery is missing."
+        in forced(seen[30])["detail"]
+    )
     assert forced(seen[41])["state"] == "battery"
     assert seen[41]["grid_setpoint"] == IMPORT_LIMIT
 
@@ -377,9 +380,10 @@ def test_an_older_version_reads_only_never_charge():
 def test_a_force_stored_by_an_older_version_gets_a_percentage_and_an_end():
     async def old_file(run):
         manager = run.coordinator._manual_override_manager
-        name = next(
-            (k for k in MemoryStore.files if k.endswith("manual_overrides")), None
-        ) or manager._coordinator._manual_override_store.key
+        name = (
+            next((k for k in MemoryStore.files if k.endswith("manual_overrides")), None)
+            or manager._coordinator._manual_override_store.key
+        )
         MemoryStore.files[name] = json.dumps(
             {"overrides": {"battery_grid_charging": {"value": True, "reason": "old"}}}
         )
@@ -454,9 +458,7 @@ def test_car_below_the_margin_or_without_power_from_the_planner_does_not_end():
         run.car.override[CHARGER] = "off"
 
     # The charger is switched off at 87 %, inside the margin.
-    seen = play(
-        60, [(5, force("car")), (20, switched_off)], car=_world(86, 90.0, 90.0)
-    )
+    seen = play(60, [(5, force("car")), (20, switched_off)], car=_world(86, 90.0, 90.0))
     assert forced(seen[58])["car_active"] is True
     # The car stops by itself far below its limit.
     seen = play(90, [(5, force("car"))], car=_world(70, 72.0, 90.0))
@@ -530,17 +532,13 @@ def test_car_ends_when_unplugged_and_at_a_typed_end():
     assert forced(seen[18])["car_active"] is True
     assert forced(seen[24])["car_active"] is False
     assert "unplugged" in forced(seen[24])["detail"]
-    seen = play(
-        30, [(5, force("car", minutes=10))], car=_car(EVENING, 0, 900, 45)
-    )
+    seen = play(30, [(5, force("car", minutes=10))], car=_car(EVENING, 0, 900, 45))
     assert forced(seen[14])["text"].endswith("until its own limit or 18:15")
     assert forced(seen[15])["car_active"] is False
 
 
 def test_car_waits_for_the_plug_and_survives_a_restart():
-    seen = play(
-        40, [(5, force("car")), (20, _restart)], car=_car(EVENING, 10, 900, 45)
-    )
+    seen = play(40, [(5, force("car")), (20, _restart)], car=_car(EVENING, 10, 900, 45))
     assert "No car is connected" in forced(seen[7])["detail"]
     assert seen[25]["car_grid_charging"] is True
 

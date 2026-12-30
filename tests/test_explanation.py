@@ -350,7 +350,9 @@ def test_no_prices(world):
     out = world.text()
     assert out["mode"] == "no_prices"
     assert out["now"] == "The battery powers the house"  # still measured
-    assert out["why"] == "There are no prices, so nothing is charged from the grid."
+    assert out["why"] == (
+        "There are no prices, so the battery does not charge from the grid."
+    )
     assert out["next"] == "Starts again when the prices are back"
     assert out["car_why"].endswith("without prices it gets no power from the grid.")
     assert out["warning"] is None
@@ -460,7 +462,8 @@ def test_forced_battery_stops_at_the_percentage(world):
     }
     world.data["battery_grid_charging"] = True
     out = world.text()
-    assert "It stops at 80%, at the latest at 02:30." in out["why"]
+    assert out["why"].endswith("You chose this by hand, at any price.")
+    assert "at 80%, at the latest at 02:30" in out["next"]
     assert out["next"] == "Stops at 80%, at the latest at 02:30"
     assert "ready about 01:10. “Stop” on the page Settings" in out["next_detail"]
     assert out["money"] is None
@@ -529,6 +532,13 @@ def test_small_benefit_is_not_promised(world):
     assert "benefit" not in world.text()["money"]
 
 
+def test_a_charge_that_adds_almost_nothing(world):
+    world.plan_tonight()
+    for row in world.smart.schedule["rows"]:
+        row["soc_before"], row["soc_after"] = 95.8, 96.2
+    assert "and stays at about 96%." in world.text()["next_detail"]
+
+
 def test_charging_car_takes_the_promise_away(world):
     world.plan_tonight()
     world.data["car_charging_power"] = 4200
@@ -554,6 +564,8 @@ def test_solar_held_back_is_explained_and_normal(world):
     assert out["warning"] is None
     world.data["feedin_effective_price"] = 0.004
     assert "pays only 0 cent" in world.text()["sun_why"]
+    world.data["inverter_derating_alarm"] = True
+    assert "normal" not in world.text()["sun_why"]
     for change in (
         {"feedin_solar": True},
         {"inverter_derating_target": 0, "solar_production": 0},  # night

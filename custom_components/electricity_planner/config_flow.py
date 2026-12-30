@@ -22,6 +22,7 @@ from .const import (
     CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
     CONF_BASE_GRID_SETPOINT,
     CONF_BATTERY_CAPACITIES,
+    CONF_BATTERY_LEVEL_CHECK_ENTITY,
     CONF_BATTERY_PHASE_ASSIGNMENTS,
     CONF_BATTERY_SOC_ENTITIES,
     CONF_BUY_VAT_MULTIPLIER,
@@ -30,7 +31,6 @@ from .const import (
     CONF_CAR_READY_KWH_PER_PERCENT,
     CONF_CAR_USE_BATTERY_ARBITRAGE,
     CONF_CURRENT_PRICE_ENTITY,
-    CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
     CONF_EMERGENCY_SOC_THRESHOLD,
     CONF_ENERGY_COST_GSC,
     CONF_ENERGY_COST_WKK,
@@ -87,8 +87,6 @@ from .const import (
     CONF_TRANSPORT_COST_ENTITY,
     CONF_TRANSPORT_COST_NIGHT,
     CONF_USE_AVERAGE_THRESHOLD,
-    CONF_USE_DYNAMIC_THRESHOLD,
-    CONF_VERY_LOW_PRICE_THRESHOLD,
     DEFAULT_ARBITRAGE_DEGRADATION_COST,
     DEFAULT_ARBITRAGE_MINIMUM_PROFIT,
     DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
@@ -101,7 +99,6 @@ from .const import (
     DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     DEFAULT_CAR_READY_KWH_PER_PERCENT,
     DEFAULT_CAR_USE_BATTERY_ARBITRAGE,
-    DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
     DEFAULT_EMERGENCY_SOC,
     DEFAULT_ENERGY_COST_GSC,
     DEFAULT_ENERGY_COST_WKK,
@@ -139,8 +136,6 @@ from .const import (
     DEFAULT_TRANSPORT_COST_DAY,
     DEFAULT_TRANSPORT_COST_NIGHT,
     DEFAULT_USE_AVERAGE_THRESHOLD,
-    DEFAULT_USE_DYNAMIC_THRESHOLD,
-    DEFAULT_VERY_LOW_PRICE_THRESHOLD,
     DOMAIN,
     PHASE_IDS,
     PHASE_MODE_SINGLE,
@@ -938,16 +933,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.05)
                 ),
                 vol.Optional(
-                    CONF_VERY_LOW_PRICE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_VERY_LOW_PRICE_THRESHOLD, DEFAULT_VERY_LOW_PRICE_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=10, max=50, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
                     CONF_SIGNIFICANT_SOLAR_THRESHOLD,
                     default=self.data.get(
                         CONF_SIGNIFICANT_SOLAR_THRESHOLD,
@@ -994,23 +979,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_USE_DYNAMIC_THRESHOLD,
-                    default=self.data.get(
-                        CONF_USE_DYNAMIC_THRESHOLD, DEFAULT_USE_DYNAMIC_THRESHOLD
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
-                    default=self.data.get(
-                        CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
-                        DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=30, max=90, step=5, unit_of_measurement="%"
-                    )
                 ),
                 vol.Optional(
                     CONF_USE_AVERAGE_THRESHOLD,
@@ -1276,15 +1244,6 @@ def validate_config_consistency(config: dict[str, Any]) -> list[str]:
     price_threshold = config.get(CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD)
     if price_threshold < 0:
         errors.append(f"price_threshold ({price_threshold}€/kWh) cannot be negative")
-
-    # Very low price threshold validation
-    very_low_price = config.get(
-        CONF_VERY_LOW_PRICE_THRESHOLD, DEFAULT_VERY_LOW_PRICE_THRESHOLD
-    )
-    if not 0 <= very_low_price <= 100:
-        errors.append(
-            f"very_low_price_threshold ({very_low_price}%) must be between 0 and 100"
-        )
 
     sunny_forecast_threshold_kwh = config.get(
         CONF_SUNNY_FORECAST_THRESHOLD_KWH,
@@ -1700,6 +1659,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     battery_capacities[entity_id] = current_capacities[entity_id]
 
             self.data[CONF_BATTERY_CAPACITIES] = battery_capacities
+            # A cleared selector is missing from the input.
+            self.data[CONF_BATTERY_LEVEL_CHECK_ENTITY] = (
+                user_input.get(CONF_BATTERY_LEVEL_CHECK_ENTITY) or None
+            )
             if self.data.get(CONF_PHASE_MODE) == PHASE_MODE_THREE and battery_entities:
                 return await self.async_step_battery_phase_assignment()
             return await self.async_step_settings()
@@ -1726,6 +1689,15 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     mode=selector.NumberSelectorMode.BOX,
                 )
             )
+
+        schema_dict[
+            vol.Optional(
+                CONF_BATTERY_LEVEL_CHECK_ENTITY,
+                description={
+                    "suggested_value": self.data.get(CONF_BATTERY_LEVEL_CHECK_ENTITY)
+                },
+            )
+        ] = selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor"))
 
         return self.async_show_form(
             step_id="battery_capacities",
@@ -1981,16 +1953,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.05)
                 ),
                 vol.Optional(
-                    CONF_VERY_LOW_PRICE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_VERY_LOW_PRICE_THRESHOLD, DEFAULT_VERY_LOW_PRICE_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=10, max=50, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
                     CONF_SIGNIFICANT_SOLAR_THRESHOLD,
                     default=self.data.get(
                         CONF_SIGNIFICANT_SOLAR_THRESHOLD,
@@ -2037,23 +1999,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_USE_DYNAMIC_THRESHOLD,
-                    default=self.data.get(
-                        CONF_USE_DYNAMIC_THRESHOLD, DEFAULT_USE_DYNAMIC_THRESHOLD
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
-                    default=self.data.get(
-                        CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
-                        DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=30, max=90, step=5, unit_of_measurement="%"
-                    )
                 ),
                 vol.Optional(
                     CONF_USE_AVERAGE_THRESHOLD,

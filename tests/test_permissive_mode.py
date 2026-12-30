@@ -20,7 +20,6 @@ def test_permissive_mode_increases_threshold():
         "current_price": 0.18,  # Would normally be too high
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     # With permissive mode active, threshold becomes 0.15 * 1.3 = 0.195
@@ -62,7 +61,6 @@ def test_permissive_mode_off_uses_normal_threshold():
         "current_price": 0.18,  # Above normal threshold
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     data = {
@@ -101,7 +99,6 @@ def test_permissive_mode_shown_in_reason_when_active():
         "current_price": 0.10,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": False,
     }
 
     data = {
@@ -139,7 +136,6 @@ def test_permissive_mode_not_shown_when_inactive():
         "current_price": 0.10,
         "price_threshold": 0.15,
         "is_low_price": True,
-        "very_low_price": False,
     }
 
     data = {
@@ -177,7 +173,6 @@ def test_permissive_mode_reason_shows_base_threshold_window():
         "current_price": 0.196,
         "price_threshold": 0.172,
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     decision = engine._decide_car_grid_charging(
@@ -218,7 +213,6 @@ def test_permissive_mode_starts_when_window_available():
         "current_price": 0.18,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     decision = engine._decide_car_grid_charging(
@@ -245,7 +239,7 @@ def test_permissive_mode_starts_when_window_available():
     assert "[Permissive: +20%]" in reason
 
 
-def test_permissive_mode_shown_for_very_low_price_start():
+def test_permissive_mode_shown_for_low_price_start():
     """Permissive mode indicator should appear for very low price start decisions."""
     config = {"car_permissive_threshold_multiplier": 1.25}
     engine = _create_engine(config)
@@ -255,7 +249,6 @@ def test_permissive_mode_shown_for_very_low_price_start():
         "current_price": 0.08,
         "price_threshold": 0.10,
         "is_low_price": True,
-        "very_low_price": True,
     }
 
     data = {
@@ -278,11 +271,11 @@ def test_permissive_mode_shown_for_very_low_price_start():
 
     assert decision["car_grid_charging"] is True
     reason = decision["car_grid_charging_reason"]
-    assert "Very low price" in reason
+    assert "Low price" in reason
     assert "[Permissive: +25%]" in reason
 
 
-def test_permissive_mode_indicator_for_very_low_price_wait():
+def test_permissive_mode_indicator_for_low_price_wait():
     """Permissive mode indicator should appear when waiting due to short window."""
     config = {"car_permissive_threshold_multiplier": 1.25}
     engine = _create_engine(config)
@@ -292,7 +285,6 @@ def test_permissive_mode_indicator_for_very_low_price_wait():
         "current_price": 0.08,
         "price_threshold": 0.10,
         "is_low_price": True,
-        "very_low_price": True,
     }
 
     decision = engine._decide_car_grid_charging(
@@ -337,7 +329,6 @@ def test_permissive_mode_works_with_hysteresis():
         "current_price": 0.14,  # Above locked threshold but below permissive
         "price_threshold": 0.10,  # Current threshold dropped
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     # With hysteresis: max(0.12, 0.10) = 0.12
@@ -380,7 +371,6 @@ def test_permissive_mode_continues_charging_when_threshold_drops():
         "current_price": 0.13,
         "price_threshold": 0.10,  # Base threshold dropped
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     data = {
@@ -420,7 +410,6 @@ def test_permissive_mode_with_solar_allocation():
         "current_price": 0.17,
         "price_threshold": 0.15,
         "is_low_price": False,
-        "very_low_price": False,
     }
 
     # With permissive: max(0.15, 0.15) * 1.3 = 0.195, so 0.17 allows continuing

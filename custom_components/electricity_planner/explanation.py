@@ -336,16 +336,20 @@ class PlanExplainer:
                 return "Grid charging is switched off by hand."
             force = self._force(data, "battery")
             if force:
-                return f"You chose this by hand. It stops {self._force_stop(force, now)}."
+                # The end stands under "Next".
+                return "You chose this by hand, at any price."
             return self._by_hand(override, now)
         if self._force_paused(data):
-            return "Your forced charge is paused: the battery level is missing."
+            fault = "clearly wrong" if data.get("main_battery_wrong") else "missing"
+            return f"Your forced charge is paused: the battery level is {fault}."
         if mode == "no_prices":
-            return "There are no prices, so nothing is charged from the grid."
+            return "There are no prices, so the battery does not charge from the grid."
         if mode == "paid_to_use":
             return f"{costs} You get money for using it."
         if mode == "selling":
             return "The price for selling is high now."
+        if data.get("main_battery_wrong") and not allowed:
+            return f"The level of the {self._main_battery()} is clearly wrong."
         level = _number((data.get("battery_analysis") or {}).get("average_soc"))
         emergency = _number(
             self._coordinator.config.get(
@@ -407,14 +411,15 @@ class PlanExplainer:
         force = self._force(data, "battery")
         if self._force_paused(data):
             return {
-                "next": "Goes on when the battery level is back",
+                "next": "Goes on when the battery level is "
+                + ("right again" if data.get("main_battery_wrong") else "back"),
                 "next_detail": f"It stops {self._force_stop(force, now)}. "
                 "“Stop” on the page Settings ends it now.",
             }
         if mode == "no_prices":
             return {
                 "next": "Starts again when the prices are back",
-                "next_detail": "Until then nothing charges from the grid.",
+                "next_detail": "Until then the battery does not charge from the grid.",
             }
         if mode == "by_hand":
             if force:
@@ -436,6 +441,12 @@ class PlanExplainer:
             return {
                 "next": f"{when}the planner decides again",
                 "next_detail": "“Back to automatic” on the page Settings does it now.",
+            }
+        if data.get("main_battery_wrong") and not data.get("battery_grid_charging"):
+            return {
+                "next": "No charging from the grid",
+                "next_detail": "It can start again when the level of the "
+                f"{self._main_battery()} is right again.",
             }
         if data.get("main_battery_missing") and not data.get("battery_grid_charging"):
             name = self._main_battery()
@@ -522,10 +533,10 @@ class PlanExplainer:
                 f", mostly between {clock(main[0]['start'])} "
                 f"and {clock(main[-1]['end'])}"
             )
-        detail = (
-            f"The {self._main_battery()} charges from the grid{mostly}, "
-            f"from {low:.0f}% to about {max(low, high):.0f}%."
-        )
+        levels = f"from {low:.0f}% to about {max(low, high):.0f}%"
+        if f"{low:.0f}" == f"{max(low, high):.0f}":
+            levels = f"and stays at about {low:.0f}%"
+        detail = f"The {self._main_battery()} charges from the grid{mostly}, {levels}."
         if len(charges) > 1:
             later = charges[1][0]["start"]
             word = _lower_day(day_word(later, now))
@@ -675,7 +686,9 @@ class PlanExplainer:
             return {
                 "sun_now": f"The solar panels are held back to {target / 1000:.1f} kW",
                 "sun_why": f"{why}. So they make only what the house, the "
-                "batteries and the car can use. This is normal.",
+                "batteries and the car can use."
+                # Not next to the warning that the inverter ignores its limit.
+                + ("" if data.get("inverter_derating_alarm") else " This is normal."),
             }
         return {
             "sun_now": "No sun is sold now",
@@ -755,6 +768,8 @@ class PlanExplainer:
         if override is not None:
             return self._by_hand(override, now)
         if not self._has_prices(data):
+            if plan.get("control") and allowed:
+                return "There are no prices, but it must be ready in time."
             return "Without prices it gets no power from the grid."
         if plan.get("control"):
             return self._ready_text(plan)
@@ -851,6 +866,19 @@ class PlanExplainer:
         since = after("plan", bool(no_plan), _WARN_PLAN)
         if since:
             found.append((f"No plan since {clock(since)}", self._no_plan(plan)))
+        if wrong := data.get("main_battery_wrong"):
+            shown = (
+                f"It says {wrong['level']:.0f}%" if wrong["level"] is not None else ""
+            )
+            if shown and wrong["second"] is not None:
+                shown += f", the second reading says {wrong['second']:.0f}%"
+            found.append(
+                (
+                    f"The level of the {self._main_battery()} is clearly wrong",
+                    f"{shown + '. ' if shown else ''}Nothing is bought for the battery "
+                    "until they agree again. Look at the battery system.",
+                )
+            )
         car = data.get("car_ready_plan") or {}
         if car.get("control") and car.get("state") == "blocked":
             found.append(

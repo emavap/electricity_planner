@@ -28,6 +28,7 @@ _GRID_TRACKING_RELEASE_STEP_W = 250
 _GRID_TRACKING_SETTLE_WINDOW = 180
 _GRID_TRACKING_APPLICATION_TOLERANCE_W = 250
 _LEAST_CHARGER_W = 1400
+_SHARING_MARGIN_SOC = 3.0
 
 
 class ChargerLimitCalculator:
@@ -40,6 +41,7 @@ class ChargerLimitCalculator:
     ) -> None:
         self._settings = settings
         self._grid_setpoint = grid_setpoint
+        self._sharing = False
 
     def refresh(self, settings: "EngineSettings") -> None:
         self._settings = settings
@@ -344,19 +346,25 @@ class ChargerLimitCalculator:
         battery_grid_charging = ctx.battery_grid_charging
         predictive_min_soc = self._settings.predictive_min_soc
 
-        if (
-            average_soc < predictive_min_soc
+        # Once car and battery share, they go on until a little above the level: at
+        # the level itself the charger would jump between half and full power.
+        share_below = predictive_min_soc + (
+            _SHARING_MARGIN_SOC if self._sharing else 0.0
+        )
+        self._sharing = bool(
+            average_soc < share_below
             and battery_grid_charging
             and car_grid_import_allowed
             # A car with a deadline goes first; the battery takes the rest.
             and not ctx.car_ready_charge
-        ):
+        )
+        if self._sharing:
             shared_grid_allowance = grid_allowance / 2
             limit = min(solar_headroom + shared_grid_allowance, car_limit_cap)
             _LOGGER.info(
                 "Low SOC power sharing: battery %.0f%% < %.0f%%, limiting car to 50%% of grid (%dW)",
                 average_soc,
-                predictive_min_soc,
+                share_below,
                 int(limit),
             )
             sources = self.format_power_sources(
@@ -369,7 +377,7 @@ class ChargerLimitCalculator:
                 {
                     "charger_limit": int(limit),
                     "charger_limit_reason": (
-                        f"Low battery SOC ({average_soc:.0f}% < {predictive_min_soc}%) - "
+                        f"Low battery SOC ({average_soc:.0f}% < {share_below}%) - "
                         f"sharing grid power with batteries using {sources} "
                         f"({int(limit)}W total)"
                     ),

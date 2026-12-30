@@ -150,6 +150,19 @@ CLEAR_OVERRIDE_SERVICE_SCHEMA = vol.Schema(
 )
 
 
+def _remove_old_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the entities of rules that no longer exist.
+
+    An older version makes them again, with the same name.
+    """
+    registry = er.async_get(hass)
+    for platform, key in (("sensor", "very_low_price_threshold"),):
+        if entity_id := registry.async_get_entity_id(
+            platform, DOMAIN, f"{entry.entry_id}_{key}"
+        ):
+            registry.async_remove(entity_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Electricity Planner from a config entry."""
     # Perform migration if needed
@@ -173,6 +186,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     _register_services_once(hass)
 
+    _remove_old_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_migrate_number_entity_ids(hass, entry)
     await _async_migrate_switch_entity_ids(hass, entry)

@@ -46,7 +46,6 @@ from .const import (
     CONF_PRICE_THRESHOLD,
     CONF_SIGNIFICANT_SOLAR_THRESHOLD,
     CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-    CONF_VERY_LOW_PRICE_THRESHOLD,
     DEFAULT_BASE_GRID_SETPOINT,
     DEFAULT_BUY_VAT_MULTIPLIER,
     DEFAULT_EMERGENCY_SOC,
@@ -68,7 +67,6 @@ from .const import (
     DEFAULT_PRICE_THRESHOLD,
     DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
     DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
-    DEFAULT_VERY_LOW_PRICE_THRESHOLD,
     DOMAIN,
     INTEGRATION_VERSION,
     PHASE_IDS,
@@ -133,7 +131,6 @@ async def async_setup_entry(
         FeedinPriceMarginSensor(coordinator, entry, "_diagnostic"),
         FeedinPriceSensor(coordinator, entry, "_diagnostic"),
         BuyVatMultiplierSensor(coordinator, entry, "_diagnostic"),
-        VeryLowPriceThresholdSensor(coordinator, entry, "_diagnostic"),
         SignificantSolarThresholdSensor(coordinator, entry, "_diagnostic"),
         EmergencySOCThresholdSensor(coordinator, entry, "_diagnostic"),
         NordPoolPricesSensor(coordinator, entry, "_diagnostic"),
@@ -349,13 +346,11 @@ class PriceAnalysisSensor(ElectricityPlannerSensorBase):
             "price_adjustment_offset": price_analysis.get("price_adjustment_offset"),
             "transport_cost": price_analysis.get("transport_cost"),
             "price_threshold": price_analysis.get("price_threshold"),
-            "dynamic_threshold": price_analysis.get("dynamic_threshold"),
             "is_low_price": price_analysis.get("is_low_price"),
             "is_lowest_price": price_analysis.get("is_lowest_price"),
             "price_position": price_analysis.get("price_position"),
             "next_price_higher": price_analysis.get("next_price_higher"),
             "price_trend_improving": price_analysis.get("price_trend_improving"),
-            "very_low_price": price_analysis.get("very_low_price"),
         }
 
 
@@ -1194,7 +1189,6 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
                     "battery_effective_threshold"
                 ),
                 "is_low_price": price_analysis.get("is_low_price", False),
-                "very_low_price": price_analysis.get("very_low_price", False),
                 "price_position": price_analysis.get("price_position"),
                 "significant_price_drop": price_analysis.get(
                     "significant_price_drop", False
@@ -1262,7 +1256,6 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
                 "significant_solar_threshold": config.get(
                     "significant_solar_threshold", 1000
                 ),
-                "very_low_price_threshold": config.get("very_low_price_threshold", 30),
                 "price_threshold": config.get("price_threshold", 0.15),
                 "feedin_price_threshold": config.get("feedin_price_threshold", 0.05),
                 "inverter_export_limit": config.get(
@@ -1645,7 +1638,6 @@ class BuyPriceMarginSensor(ElectricityPlannerSensorBase):
             "current_price": current_price,
             "price_threshold": threshold,
             "margin": round(margin, 4) if margin is not None else None,
-            "very_low_price": price_analysis.get("very_low_price"),
         }
 
 
@@ -1697,51 +1689,6 @@ class FeedinPriceMarginSensor(ElectricityPlannerSensorBase):
             "threshold": threshold,
             "effective_price": effective_price,
             "margin": round(margin, 4) if margin is not None else None,
-        }
-
-
-class VeryLowPriceThresholdSensor(ElectricityPlannerSensorBase):
-    """Sensor displaying the very low price threshold percentage."""
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the very low price threshold sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Very Low Price Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_very_low_price_threshold"
-        self._attr_icon = "mdi:percent"
-        self._attr_device_class = None
-        self._attr_native_unit_of_measurement = "%"
-
-    @property
-    def native_value(self) -> int:
-        """Return the configured very low price threshold."""
-        return self.coordinator.config.get(
-            CONF_VERY_LOW_PRICE_THRESHOLD, DEFAULT_VERY_LOW_PRICE_THRESHOLD
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional attributes."""
-        if not self.coordinator.data:
-            return {}
-
-        price_analysis = self.coordinator.data.get("price_analysis", {})
-        price_position = price_analysis.get("price_position")
-        very_low_price = price_analysis.get("very_low_price", False)
-        threshold = self.native_value / 100.0
-
-        return {
-            "description": "Bottom percentage of daily price range considered 'very low'",
-            "price_position": (
-                f"{price_position:.0%}" if price_position is not None else None
-            ),
-            "is_very_low_price": very_low_price,
-            "threshold_decimal": threshold,
         }
 
 

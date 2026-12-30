@@ -64,7 +64,9 @@ def _state(**fields):
 
 
 def _peak(**fields):
-    return _state(month_peak={"applied": 3000, "seen": 4000, "month": "2026-01", **fields})
+    return _state(
+        month_peak={"applied": 3000, "seen": 4000, "month": "2026-01", **fields}
+    )
 
 
 def _without(key):

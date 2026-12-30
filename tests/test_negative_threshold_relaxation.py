@@ -52,7 +52,7 @@ def test_negative_soc_relaxation_guard(price, allowed):
             "soc_price_multiplier_max": 1.3,
         },
     }
-    result, _ = StrategyManager(use_dynamic_threshold=True).evaluate(context)
+    result, _ = StrategyManager().evaluate(context)
     assert result is allowed
 
 
@@ -101,5 +101,5 @@ def test_negative_threshold_emergency_boundary(soc, expected):
         "battery_analysis": {"average_soc": soc, "max_soc_threshold": 90},
         "config": {"emergency_soc_threshold": 15},
     }
-    result, _ = StrategyManager(use_dynamic_threshold=True).evaluate(context)
+    result, _ = StrategyManager().evaluate(context)
     assert result is expected

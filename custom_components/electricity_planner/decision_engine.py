@@ -23,7 +23,6 @@ from .const import (
     CONF_BUY_VAT_MULTIPLIER,
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     CONF_CAR_USE_BATTERY_ARBITRAGE,
-    CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
     CONF_EMERGENCY_SOC_THRESHOLD,
     CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
     CONF_FEEDIN_ADJUSTMENT_OFFSET,
@@ -53,15 +52,12 @@ from .const import (
     CONF_SOC_PRICE_MULTIPLIER_MAX,
     CONF_SUNNY_FORECAST_THRESHOLD_KWH,
     CONF_USE_AVERAGE_THRESHOLD,
-    CONF_USE_DYNAMIC_THRESHOLD,
-    CONF_VERY_LOW_PRICE_THRESHOLD,
     DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
     DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
     DEFAULT_BASE_GRID_SETPOINT,
     DEFAULT_BUY_VAT_MULTIPLIER,
     DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     DEFAULT_CAR_USE_BATTERY_ARBITRAGE,
-    DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
     DEFAULT_EMERGENCY_SOC,
     DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER,
     DEFAULT_FEEDIN_ADJUSTMENT_OFFSET,
@@ -90,8 +86,6 @@ from .const import (
     DEFAULT_SOC_PRICE_MULTIPLIER_MAX,
     DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
     DEFAULT_USE_AVERAGE_THRESHOLD,
-    DEFAULT_USE_DYNAMIC_THRESHOLD,
-    DEFAULT_VERY_LOW_PRICE_THRESHOLD,
     MAX_CAR_POWER_VALIDATION_W,
     MAX_POWER_VALIDATION_W,
     PERMISSIVE_MULTIPLIER_MAX,
@@ -266,8 +260,6 @@ class EngineSettings:
     feedin_adjustment_offset: float
     buy_vat_multiplier: float
     price_threshold: float
-    very_low_price_threshold_ratio: float
-    very_low_price_threshold_pct: float
     feedin_threshold: float
     significant_solar_threshold: int
     min_soc_threshold: float
@@ -279,8 +271,6 @@ class EngineSettings:
     sunny_forecast_threshold_kwh: float
     emergency_soc_threshold: float
     predictive_min_soc: float
-    use_dynamic_threshold: bool
-    dynamic_threshold_confidence: float
     use_average_threshold: bool
     soc_price_multiplier_max: float
     soc_buffer_target: float
@@ -424,12 +414,6 @@ class EngineSettings:
         price_threshold = extractor.get_float(
             CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD, "price_threshold"
         )
-        very_low_threshold_pct = extractor.get_float(
-            CONF_VERY_LOW_PRICE_THRESHOLD,
-            DEFAULT_VERY_LOW_PRICE_THRESHOLD,
-            "very_low_price_threshold",
-        )
-        very_low_threshold_ratio = max(0.0, min(very_low_threshold_pct / 100.0, 1.0))
         feedin_threshold = extractor.get_float(
             CONF_FEEDIN_PRICE_THRESHOLD,
             DEFAULT_FEEDIN_PRICE_THRESHOLD,
@@ -485,20 +469,12 @@ class EngineSettings:
         )
 
         # Extract boolean flags
-        use_dynamic_threshold = extractor.get_bool(
-            CONF_USE_DYNAMIC_THRESHOLD, DEFAULT_USE_DYNAMIC_THRESHOLD
-        )
         use_average_threshold = extractor.get_bool(
             CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD
         )
         grid_import_negative_feedback = extractor.get_bool(
             CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
             DEFAULT_GRID_IMPORT_NEGATIVE_FEEDBACK,
-        )
-        dynamic_threshold_confidence = extractor.get_float(
-            CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
-            DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
-            "dynamic_threshold_confidence",
         )
 
         # Extract SOC-based price multiplier settings
@@ -539,8 +515,6 @@ class EngineSettings:
             feedin_adjustment_offset=feed_offset,
             buy_vat_multiplier=buy_vat_multiplier,
             price_threshold=price_threshold,
-            very_low_price_threshold_ratio=very_low_threshold_ratio,
-            very_low_price_threshold_pct=very_low_threshold_pct,
             feedin_threshold=feedin_threshold,
             significant_solar_threshold=significant_solar_threshold,
             min_soc_threshold=min_soc_threshold,
@@ -552,8 +526,6 @@ class EngineSettings:
             sunny_forecast_threshold_kwh=sunny_forecast_threshold_kwh,
             emergency_soc_threshold=emergency_soc_threshold,
             predictive_min_soc=predictive_min_soc,
-            use_dynamic_threshold=use_dynamic_threshold,
-            dynamic_threshold_confidence=dynamic_threshold_confidence,
             use_average_threshold=use_average_threshold,
             soc_price_multiplier_max=soc_price_multiplier_max,
             soc_buffer_target=soc_buffer_target,
@@ -652,6 +624,7 @@ class CycleContext:
     # Battery forced: what it leaves for the car (W); None when nothing is shared.
     forced_share_extra_w: float | None
     main_battery_missing: bool
+    main_battery_wrong: dict[str, Any] | None
 
     @classmethod
     def from_data(
@@ -923,11 +896,10 @@ class CycleContext:
             smart_charge_plan=dict(data.get("smart_charge_plan") or {}),
             battery_reserve_hold=bool(data.get("battery_reserve_hold", False)),
             main_battery_missing=bool(data.get("main_battery_missing", False)),
+            main_battery_wrong=data.get("main_battery_wrong"),
             car_ready_charge=bool((data.get("car_ready_plan") or {}).get("charge")),
             # The battery never charges and helps at the same moment.
-            forced_share_extra_w=_safe_optional_float(
-                data.get("forced_share_extra_w")
-            ),
+            forced_share_extra_w=_safe_optional_float(data.get("forced_share_extra_w")),
             car_ready_help_w=(
                 0
                 if battery_grid_charging or not car_grid_charging
@@ -947,8 +919,6 @@ class CarDecisionContext:
     has_min_window: bool
     min_duration: int
     allocated_solar: float
-    very_low_price: bool
-    very_low_percent: float
     is_low_price_flag: bool
     effective_low_price: bool
     permissive_mode_active: bool
@@ -996,10 +966,7 @@ class ChargingDecisionEngine:
             self._settings, self.validator
         )
 
-        # Initialize strategy manager with dynamic threshold configuration
-        self.strategy_manager = StrategyManager(
-            use_dynamic_threshold=self._settings.use_dynamic_threshold
-        )
+        self.strategy_manager = StrategyManager()
 
         self._battery_charging = BatteryChargingDecisionCalculator(
             self._settings, self.strategy_manager, self.config
@@ -1075,7 +1042,9 @@ class ChargingDecisionEngine:
         # Validate critical data availability
         current_price = data.get("current_price")
         if current_price is None:
-            return self._create_no_data_decision(decision_data)
+            return self._car_ready_without_price(
+                self._create_no_data_decision(decision_data), data
+            )
         self._price_outage_logged = False
 
         # Analyze all aspects
@@ -1162,24 +1131,6 @@ class ChargingDecisionEngine:
             power_analysis,
             power_allocation,
         )
-
-        # Get dynamic threshold from strategy manager (if dynamic pricing enabled)
-        context = {
-            "price_analysis": price_analysis,
-            "battery_analysis": grid_battery_analysis,
-            "power_allocation": power_allocation,
-            "power_analysis": power_analysis,
-            "time_context": time_context,
-            "config": self.config,
-            "settings": self._settings,
-            "battery_stable_threshold": cycle_ctx.battery_stable_threshold,
-            "effective_threshold": cycle_ctx.effective_battery_price_threshold,
-            "soc_price_multiplier": cycle_ctx.soc_price_multiplier,
-            "threshold_relaxed": cycle_ctx.threshold_relaxed,
-        }
-        dynamic_threshold = self.strategy_manager.get_dynamic_threshold(context)
-        if dynamic_threshold is not None:
-            price_analysis["dynamic_threshold"] = dynamic_threshold
 
         car_decision_input = {**data, **decision_data}
         car_decision = self._decide_car_grid_charging(
@@ -1391,6 +1342,43 @@ class ChargingDecisionEngine:
         self._price_outage_logged = True
         return decision_data
 
+    def _car_ready_without_price(
+        self, decision_data: dict[str, Any], data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Let a car that must be ready in time charge also without any price.
+
+        The owner asked for a ready car. The import limit, and at the reserve the
+        house, count as always. Nothing else is bought without a price.
+        """
+        plan = data.get("car_ready_plan") or {}
+        if not (plan.get("control") and plan.get("charge")):
+            return decision_data
+        decision_data.update(
+            car_grid_charging=True,
+            car_grid_import_allowed=True,
+            car_solar_only=False,
+            car_grid_charging_reason=f"Car ready by: {plan.get('reason')}",
+            battery_reserve_hold=bool(
+                (data.get("smart_charge_plan") or {}).get("hold")
+            ),
+        )
+        battery = self._analyze_battery_status(data.get("battery_soc", []))
+        decision_data["battery_analysis"] = battery
+        power = self._analyze_power_flow(data)
+
+        def context() -> CycleContext:
+            return CycleContext.from_data(
+                {**data, **decision_data}, self._settings, battery, {}, power, {}
+            )
+
+        decision_data.update(self._charger_limit.calculate(battery, context()))
+        decision_data.update(
+            self._grid_setpoint.calculate(
+                {}, battery, {}, decision_data["charger_limit"], context()
+            )
+        )
+        return decision_data
+
     def _analyze_comprehensive_pricing(self, data: dict[str, Any]) -> dict[str, Any]:
         """Delegate to the price analysis calculator collaborator."""
         return self._price_analysis.analyze(data)
@@ -1519,9 +1507,6 @@ class ChargingDecisionEngine:
         Returns a (possibly modified) copy of battery_analysis.
         """
         solar_forecast = _safe_optional_float(data.get("solar_forecast_production"))
-        if solar_forecast is None:
-            return battery_analysis
-
         sunny_threshold = self._settings.max_soc_threshold_sunny
         normal_threshold = self._settings.max_soc_threshold
 
@@ -1531,7 +1516,8 @@ class ChargingDecisionEngine:
 
         sunny_production_threshold = self._settings.sunny_forecast_threshold_kwh
 
-        if solar_forecast >= sunny_production_threshold:
+        # Without a forecast it is an ordinary day, with the ordinary margin.
+        if solar_forecast is not None and solar_forecast >= sunny_production_threshold:
             _LOGGER.debug(
                 "Sunny day detected: forecast %.1f kWh >= %.1f kWh threshold - "
                 "grid max SOC reduced from %.0f%% to %.0f%%",
@@ -1564,7 +1550,7 @@ class ChargingDecisionEngine:
             return grid_analysis
 
         _LOGGER.debug(
-            "Not a sunny day: forecast %.1f kWh < %.1f kWh threshold",
+            "Not a sunny day: forecast %s kWh, threshold %.1f kWh",
             solar_forecast,
             sunny_production_threshold,
         )
@@ -1673,15 +1659,6 @@ class ChargingDecisionEngine:
     ) -> CarDecisionContext:
         """Delegate to the car charging decision calculator."""
         return self._car_charging.build_context(price_analysis, ctx)
-
-    def _car_decision_for_very_low_price(
-        self,
-        context: CarDecisionContext,
-        ctx: CycleContext,
-        data: dict[str, Any],
-    ) -> CarChargingDecision:
-        """Delegate to the car charging decision calculator."""
-        return self._car_charging.decision_for_very_low_price(context, ctx, data)
 
     def _car_decision_for_low_price(
         self,

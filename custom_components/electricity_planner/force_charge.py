@@ -73,11 +73,26 @@ _UNUSED_MARGIN_W = 300.0
 _UNUSED_FOR = timedelta(minutes=3)
 
 LEVEL_MISSING = "The level of the main battery is missing"
+LEVEL_WRONG = "The level of the main battery is clearly wrong"
 
 
 def is_force(record: dict[str, Any] | None) -> bool:
     """Return whether this override record is a force charge."""
     return bool(record) and record.get("value") is True
+
+
+def living(record: dict[str, Any] | None, now: datetime) -> dict[str, Any] | None:
+    """Return the first choice in the chain that has not ended yet.
+
+    A choice may wait behind another: "never charge" behind a wait of two hours,
+    and both behind a force.
+    """
+    while record:
+        expires_at = record.get("expires_at")
+        if expires_at is None or expires_at > now:
+            return record
+        record = record.get("suspended")
+    return None
 
 
 def number(value: Any) -> float | None:
@@ -107,6 +122,7 @@ class ForceCharge:
         self._idle_since: datetime | None = None
         self._unused_since: datetime | None = None
         self._share_extra: float = 0.0
+        self._status_failed = False
 
     # -- inputs -----------------------------------------------------------
     @property
@@ -138,7 +154,9 @@ class ForceCharge:
         capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
         if not batteries:
             return None
-        return max(batteries, key=lambda entity_id: number(capacities.get(entity_id)) or 0)
+        return max(
+            batteries, key=lambda entity_id: number(capacities.get(entity_id)) or 0
+        )
 
     def main_level(self, data: dict[str, Any] | None) -> float | None:
         """Return the level of the main battery (short dropouts are bridged)."""
@@ -185,7 +203,7 @@ class ForceCharge:
         }
         previous = self._slots.get(SLOTS[target])
         suspended = previous.get("suspended") if is_force(previous) else previous
-        if self._alive(suspended, now):
+        if suspended := living(suspended, now):
             record["suspended"] = suspended
         if target == "battery":
             limited = min(duration or MAX_BATTERY_FORCE, MAX_BATTERY_FORCE)
@@ -208,8 +226,7 @@ class ForceCharge:
         record = self.record(target)
         if record is None:
             return
-        suspended = record.get("suspended")
-        self._slots[slot] = suspended if self._alive(suspended, now) else None
+        self._slots[slot] = living(record.get("suspended"), now)
         for key in NUMBERS:
             # Numbers typed together with this force end with it.
             typed = self._slots.get(key)
@@ -242,6 +259,8 @@ class ForceCharge:
         if battery:
             level = self.main_level(data)
             paused = LEVEL_MISSING if level is None else None
+            if data.get("main_battery_wrong"):
+                paused, level = LEVEL_WRONG, None
             if battery.get("paused") != paused:
                 battery["paused"] = paused
                 _LOGGER.info("Force charge of the battery: %s", paused or "continues")
@@ -285,7 +304,9 @@ class ForceCharge:
         else:
             self._unused_since = self._unused_since or now
             if now - self._unused_since >= _UNUSED_FOR:
-                half = (number(previous.get("charger_limit")) or 0.0) - self._share_extra
+                half = (
+                    number(previous.get("charger_limit")) or 0.0
+                ) - self._share_extra
                 more = car + unused - _UNUSED_MARGIN_W - half
                 self._share_extra = max(0.0, self._share_extra, more)
         data["forced_share_extra_w"] = self._share_extra
@@ -370,11 +391,33 @@ class ForceCharge:
             ):
                 return None
         if is_force(record) and record.get("paused"):
-            suspended = record.get("suspended")
-            return suspended if self._alive(suspended, dt_util.utcnow()) else None
+            return living(record.get("suspended"), dt_util.utcnow())
         return record
 
     # -- words ------------------------------------------------------------
+    def safe_status(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Return the status; an error in the words never stops the planner."""
+        try:
+            result = self.status(data)
+            self._status_failed = False
+            return result
+        except Exception:
+            if not self._status_failed:
+                _LOGGER.exception("The words about the forced charge failed")
+            self._status_failed = True
+        battery, car = self.record("battery"), self.record("car")
+        state = "battery" if battery else "car" if car else "off"
+        # The next update shares the power by "battery_active".
+        return {
+            "state": "both" if battery and car else state,
+            "battery_active": battery is not None,
+            "battery_paused": bool(battery and battery.get("paused")),
+            "battery_target": battery.get("target_soc") if battery else None,
+            "battery_until": battery.get("expires_at") if battery else None,
+            "car_active": car is not None,
+            "car_until": car.get("expires_at") if car else None,
+        }
+
     def status(self, data: dict[str, Any]) -> dict[str, Any]:
         """Return what the pages show."""
         now = dt_util.utcnow()
@@ -417,9 +460,7 @@ class ForceCharge:
         parts = [t for t in (result["battery_text"], result["car_text"]) if t]
         result["text"] = f"Forced by you: {'; '.join(parts)}" if parts else None
         result["detail"] = (
-            " ".join(
-                t for t in (result["battery_detail"], result["car_detail"]) if t
-            )
+            " ".join(t for t in (result["battery_detail"], result["car_detail"]) if t)
             or None
         )
         return result
@@ -436,7 +477,8 @@ class ForceCharge:
         parts = []
         level = self.main_level(data)
         if record.get("paused"):
-            parts.append(f"Paused: {LEVEL_MISSING[0].lower()}{LEVEL_MISSING[1:]}.")
+            why = str(record["paused"])
+            parts.append(f"Paused: {why[0].lower()}{why[1:]}.")
         elif level is not None:
             parts.append(self._progress(level, target, end, data, now))
             # Only when a car really takes power.

@@ -347,6 +347,65 @@
         "winter_smart"
       ],
       "source_sha256": "b4c13cddfa605a04914002d3879bfe04f518290e3aefa794178c5b97a3a1ce26"
+    },
+    {
+      "reason": "6.10.1: bridged readings, margins for sharing and the limit, texts",
+      "scenarios": [
+        "car_ready_short",
+        "daylight_saving",
+        "missing_inputs",
+        "missing_prices",
+        "month_end",
+        "no_history",
+        "no_prices_at_all",
+        "overrides",
+        "restarts",
+        "scatter_rules_102",
+        "scatter_rules_103",
+        "scatter_smart_101",
+        "scatter_smart_104",
+        "static_threshold",
+        "sunny_rules",
+        "sunny_smart",
+        "winter_rules",
+        "winter_smart"
+      ],
+      "source_sha256": "729b660931727f68b0b14fe735570d37ba2149727d5994a7000cd562e2389241"
+    },
+    {
+      "reason": "6.10.1: rules bottom of the day and confidence removed; texts and one entity only",
+      "scenarios": [
+        "arbitrage_evening",
+        "battery_lost_rules",
+        "car_feedback",
+        "car_ready_night",
+        "car_ready_restart",
+        "car_ready_short",
+        "daylight_saving",
+        "missing_inputs",
+        "missing_prices",
+        "month_end",
+        "negative_prices",
+        "negative_prices_full_battery",
+        "no_history",
+        "no_prices_at_all",
+        "overrides",
+        "peak_near",
+        "reserve_hold",
+        "restarts",
+        "scatter_rules_102",
+        "scatter_rules_103",
+        "scatter_smart_101",
+        "scatter_smart_104",
+        "static_threshold",
+        "sunny_rules",
+        "sunny_smart",
+        "three_phase",
+        "transport_sensor",
+        "winter_rules",
+        "winter_smart"
+      ],
+      "source_sha256": "d1d5239dc6b35bcf8b844d494aee5bd73964b8fa2ef5a0493cf34f0b7f56786e"
     }
   ]
 }

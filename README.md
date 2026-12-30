@@ -1,9 +1,11 @@
 # Electricity Planner
 
-**Version 6.10.0** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.10.1** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
+> Release note for v6.10.1: The planner can compare the main battery's level with a second sensor, and stops buying and warns when it is clearly wrong. A car that must be ready in time also charges without any price. Lost sensor readings are bridged better, and a wait of some hours no longer ends *Never charge from the grid*. The rules for the bottom part of the day and for confidence are gone. Details: `docs/release-6.10.1.md`. No config migration is required.
+>
 > Release note for v6.10.0: New dashboard pages that say in plain words what the planner does, why, and what comes next. Force charge of the battery to a percentage you choose, or of the car to its own limit. Repairs: a restart no longer ends a running car charge, the reserve for load peaks always counts, a fresh month peak raises the import limit only after 12 hours. Details: `docs/release-6.10.0.md`.
 >
 > Release note for v6.9.1: One repair. Without the main battery's level the planner no longer charges the house battery from the grid. Details: `docs/release-6.9.1.md`. No config migration is required.
@@ -113,8 +115,6 @@ The integration processes data through a multi-stage pipeline every 30 seconds (
    - Price position within daily range (0–100%)
    - Volatility detection (high/medium/low)
    - Next-hour price trend
-   - "Very low" percentage band check
-   - Dynamic confidence score (optional)
 
 3. **Battery Analysis** – Calculates:
    - Capacity-weighted average SOC across multiple batteries
@@ -137,10 +137,8 @@ The integration processes data through a multi-stage pipeline every 30 seconds (
 6. **Strategy Evaluation** – Ordered strategy stack returns "charge" or "wait" with human-readable reason:
    - **SolarPriorityStrategy** (Priority 1) – Prefer solar over grid
    - **PredictiveChargingStrategy** (Priority 2) – Delay for better prices (advisory)
-   - **VeryLowPriceStrategy** (Priority 3) – Charge at excellent prices
-   - **SOCBufferChargingStrategy** (Priority 4) – Buffer charging at acceptable prices when SOC low
-   - **DynamicPriceStrategy** (Priority 5) – Dynamic price analysis with confidence scoring
-   - **SOCBasedChargingStrategy** (Priority 6) – Safety net for low SOC situations
+   - **SOCBufferChargingStrategy** (Priority 3) – Buffer charging at acceptable prices when SOC low
+   - **SOCBasedChargingStrategy** (Priority 4) – Charge below the price limit, up to the maximum level
 
 7. **Car Decision Logic** – Applies hysteresis for OFF→ON transitions (see [Car Charging Logic](#6-car-charging-logic))
 
@@ -163,18 +161,6 @@ Before strategies run, the **PriceThresholdGuard** enforces:
 ### Static Threshold
 
 Set `price_threshold` to your maximum acceptable price (e.g., €0.15/kWh). Batteries and EVs only consider grid charging beneath this ceiling.
-
-### Dynamic Threshold (Optional)
-
-Enable `use_dynamic_threshold` to use intelligent confidence-based pricing within your static ceiling:
-
-- **Inputs:** Current/high/low price, next-hour price, volatility, SOC, solar surplus
-- **Volatility adaptation:**
-  - High volatility (>50% range): Charge only at bottom 40% of acceptable range
-  - Medium volatility (30–50%): Charge at bottom 60%
-  - Low volatility (<30%): Charge at bottom 80%
-- **Confidence scoring:** Weighted combination of price quality, dynamic threshold position, and next-hour trend
-- **SOC/Solar adjustments:** Low SOC relaxes requirements; significant solar tightens them
 
 ### Average Threshold (Optional)
 
@@ -358,7 +344,7 @@ When car charging starts (OFF→ON):
 4. **Allows increases** – Threshold increases take effect immediately
 5. **Clear** – Lock clears when charging stops (ON→OFF)
 
-This is critical for charging continuity when using dynamic or average thresholds.
+This is critical for charging continuity when using the average threshold.
 
 ### Permissive Mode
 
@@ -467,7 +453,6 @@ data:
 | `sensor.electricity_planner_current_feed_in_price` | Effective feed-in price used for decisions | €/kWh |
 | `sensor.electricity_planner_buy_price_margin` | Current buy-price vs threshold status | - |
 | `sensor.electricity_planner_feed_in_price_margin` | Current feed-in price vs threshold status | - |
-| `sensor.electricity_planner_very_low_price_threshold` | Very low price cutoff | €/kWh |
 | `sensor.electricity_planner_significant_solar_threshold` | Significant solar cutoff | W |
 | `sensor.electricity_planner_emergency_soc_threshold` | Emergency SOC cutoff | % |
 | `sensor.electricity_planner_car_charging_window` | Remaining low-price window | min |
@@ -506,7 +491,6 @@ highest_price: 0.35
 lowest_price: 0.08
 price_position: 0.25
 price_threshold: 0.15
-dynamic_threshold: 0.11
 is_low_price: true
 
 # Battery Analysis
@@ -526,8 +510,8 @@ significant_solar_surplus: true
 
 # Decision Results
 battery_should_charge: true
-battery_reason: "Very low price - charge recommended"
-battery_strategy: "VeryLowPriceStrategy"
+battery_reason: "Low price, SOC 46% < 70% maximum"
+battery_strategy: "SOCBasedChargingStrategy"
 car_should_charge: true
 car_reason: "Price below threshold with valid charging window"
 
@@ -586,10 +570,7 @@ phase_results:
 | Option | Default | Range | Description |
 |--------|---------|-------|-------------|
 | `price_threshold` | 0.15 €/kWh | 0.01–1.0 | Maximum acceptable price |
-| `very_low_price_percent` | 30% | 5–50% | Bottom % of range = "very low" |
 | `feedin_threshold` | 0.10 €/kWh | 0.01–1.0 | Minimum price for solar export |
-| `use_dynamic_threshold` | false | - | Enable dynamic threshold |
-| `dynamic_threshold_confidence` | 70% | 50–95% | Confidence level for dynamic |
 | `use_average_threshold` | false | - | Enable 24h average threshold |
 | `price_adjustment_multiplier` | 1.04 | 0.5–2.0 | Price multiplier |
 | `price_adjustment_offset` | 0.005 | -0.5–0.5 | Price offset (€/kWh) |
@@ -830,7 +811,7 @@ See [DASHBOARD.md](DASHBOARD.md) for the current dashboard structure and card re
 
 1. Enable permissive mode for less strict thresholds
 2. Increase `min_car_charging_duration` for longer windows
-3. Adjust `price_threshold` or enable dynamic threshold
+3. Adjust `price_threshold`
 
 #### Three-phase imbalance
 
@@ -891,7 +872,6 @@ custom_components/electricity_planner/
 ├── coordinator.py        # Data coordination, state management
 ├── decision_engine.py    # Core charging algorithms (4500+ lines)
 ├── strategies.py         # 6 strategy classes + StrategyManager
-├── dynamic_threshold.py  # DynamicThresholdAnalyzer class
 ├── defaults.py           # Default values, SOC price multiplier calculation
 ├── config_flow.py        # Multi-step configuration wizard
 ├── sensor.py             # 19 sensor entities
@@ -916,7 +896,7 @@ custom_components/electricity_planner/
 
 ### Q: How does the integration handle negative prices?
 
-**A:** Negative prices are treated as "very low" and will trigger charging recommendations. The price position calculation handles negative values correctly.
+**A:** Negative prices are below every normal price limit and will trigger charging recommendations. The price position calculation handles negative values correctly.
 
 ### Q: What happens if Nord Pool data is unavailable?
 

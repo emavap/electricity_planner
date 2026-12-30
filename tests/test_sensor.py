@@ -29,7 +29,6 @@ from custom_components.electricity_planner.sensor import (
     PriceAnalysisSensor,
     PriceThresholdSensor,
     SignificantSolarThresholdSensor,
-    VeryLowPriceThresholdSensor,
 )
 
 
@@ -217,33 +216,6 @@ def test_decision_diagnostics_exposes_phase_grid_setpoints_as_decisions():
     }
 
 
-def test_threshold_sensors_use_native_units():
-    """Diagnostic threshold sensors should publish native units for HA UI rendering."""
-    coordinator = SimpleNamespace(
-        data={},
-        config={},
-        async_add_listener=lambda update_callback, context=None: lambda: None,
-        last_update_success=True,
-    )
-    entry = MockConfigEntry(domain=DOMAIN, title="Planner", data={})
-
-    assert (
-        PriceThresholdSensor(coordinator, entry).native_unit_of_measurement == "€/kWh"
-    )
-    assert (
-        FeedinPriceThresholdSensor(coordinator, entry).native_unit_of_measurement
-        == "€/kWh"
-    )
-    assert (
-        VeryLowPriceThresholdSensor(coordinator, entry).native_unit_of_measurement
-        == "%"
-    )
-    assert (
-        EmergencySOCThresholdSensor(coordinator, entry).native_unit_of_measurement
-        == "%"
-    )
-
-
 def _entry():
     return MockConfigEntry(domain=DOMAIN, title="Planner", data={}, entry_id="entry1")
 
@@ -298,7 +270,6 @@ def test_core_analysis_sensors_report_values_and_empty_defaults():
                 "price_position": 0.25,
                 "next_price_higher": True,
                 "price_trend_improving": False,
-                "very_low_price": True,
             },
             "grid_power": -250,
             "power_analysis": {
@@ -320,7 +291,7 @@ def test_core_analysis_sensors_report_values_and_empty_defaults():
     price = PriceAnalysisSensor(coordinator, entry)
     assert price.native_value == 0.12
     assert price.extra_state_attributes["raw_highest_price"] == 0.28
-    assert price.extra_state_attributes["very_low_price"] is True
+    assert "very_low_price" not in price.extra_state_attributes
 
     power = PowerAnalysisSensor(coordinator, entry)
     assert power.native_value == 1500
@@ -521,62 +492,6 @@ def test_forecast_and_data_availability_sensors():
     assert forecast.extra_state_attributes == {}
 
 
-def test_price_margin_and_threshold_sensors_cover_status_bands():
-    """Price/feed-in margin sensors should classify cheap, watch, profitable and loss bands."""
-    entry = _entry()
-    coordinator = _coordinator(
-        {
-            "price_analysis": {
-                "current_price": 0.10,
-                "price_threshold": 0.12,
-                "very_low_price": True,
-                "price_position": 0.2,
-            },
-            "feedin_effective_price": 0.07,
-            "feedin_solar": True,
-            "power_analysis": {
-                "solar_surplus": 1400,
-                "significant_solar_surplus": True,
-            },
-            "battery_analysis": {"average_soc": 10},
-        },
-        config={
-            "feedin_price_threshold": 0.05,
-            "very_low_price_threshold": 25,
-            "significant_solar_threshold": 1000,
-            "emergency_soc_threshold": 15,
-        },
-    )
-
-    buy_margin = BuyPriceMarginSensor(coordinator, entry)
-    assert buy_margin.native_value == "favorable"
-    assert buy_margin.extra_state_attributes["margin"] == -0.02
-    coordinator.data["price_analysis"]["current_price"] = 0.13
-    assert buy_margin.native_value == "watch"
-    coordinator.data["price_analysis"]["current_price"] = 0.20
-    assert buy_margin.native_value == "expensive"
-
-    feed_margin = FeedinPriceMarginSensor(coordinator, entry)
-    assert feed_margin.native_value == "profitable"
-    coordinator.data["feedin_effective_price"] = 0.04
-    assert feed_margin.native_value == "near"
-    coordinator.data["feedin_effective_price"] = 0.01
-    assert feed_margin.native_value == "loss"
-    assert feed_margin.extra_state_attributes["margin"] == 0.04
-
-    very_low = VeryLowPriceThresholdSensor(coordinator, entry)
-    assert very_low.native_value == 25
-    assert very_low.extra_state_attributes["price_position"] == "20%"
-
-    significant_solar = SignificantSolarThresholdSensor(coordinator, entry)
-    assert significant_solar.native_value == 1000
-    assert significant_solar.extra_state_attributes["margin"] == 400
-
-    emergency = EmergencySOCThresholdSensor(coordinator, entry)
-    assert emergency.native_value == 15
-    assert emergency.extra_state_attributes["is_emergency"] is True
-
-
 def test_feedin_price_sensor_and_nordpool_price_helpers():
     """Feed-in price and Nord Pool helper branches are covered with compact intervals."""
     entry = _entry()
@@ -646,3 +561,76 @@ def test_decision_diagnostics_exposes_effective_threshold_and_held_soc():
     assert attrs["price_analysis"]["battery_effective_threshold"] == 0.157
     assert attrs["battery_analysis"]["soc_hold_active"] is True
     assert attrs["battery_analysis"]["soc_held_entity_ids"] == ["sensor.pack"]
+
+
+def test_price_margin_and_threshold_sensors_cover_status_bands():
+    """Price/feed-in margin sensors should classify cheap, watch, profitable and loss bands."""
+    entry = _entry()
+    coordinator = _coordinator(
+        {
+            "price_analysis": {
+                "current_price": 0.10,
+                "price_threshold": 0.12,
+                "price_position": 0.2,
+            },
+            "feedin_effective_price": 0.07,
+            "feedin_solar": True,
+            "power_analysis": {
+                "solar_surplus": 1400,
+                "significant_solar_surplus": True,
+            },
+            "battery_analysis": {"average_soc": 10},
+        },
+        config={
+            "feedin_price_threshold": 0.05,
+            "significant_solar_threshold": 1000,
+            "emergency_soc_threshold": 15,
+        },
+    )
+
+    buy_margin = BuyPriceMarginSensor(coordinator, entry)
+    assert buy_margin.native_value == "favorable"
+    assert buy_margin.extra_state_attributes["margin"] == -0.02
+    coordinator.data["price_analysis"]["current_price"] = 0.13
+    assert buy_margin.native_value == "watch"
+    coordinator.data["price_analysis"]["current_price"] = 0.20
+    assert buy_margin.native_value == "expensive"
+
+    feed_margin = FeedinPriceMarginSensor(coordinator, entry)
+    assert feed_margin.native_value == "profitable"
+    coordinator.data["feedin_effective_price"] = 0.04
+    assert feed_margin.native_value == "near"
+    coordinator.data["feedin_effective_price"] = 0.01
+    assert feed_margin.native_value == "loss"
+    assert feed_margin.extra_state_attributes["margin"] == 0.04
+
+    significant_solar = SignificantSolarThresholdSensor(coordinator, entry)
+    assert significant_solar.native_value == 1000
+    assert significant_solar.extra_state_attributes["margin"] == 400
+
+    emergency = EmergencySOCThresholdSensor(coordinator, entry)
+    assert emergency.native_value == 15
+    assert emergency.extra_state_attributes["is_emergency"] is True
+
+
+def test_threshold_sensors_use_native_units():
+    """Diagnostic threshold sensors should publish native units for HA UI rendering."""
+    coordinator = SimpleNamespace(
+        data={},
+        config={},
+        async_add_listener=lambda update_callback, context=None: lambda: None,
+        last_update_success=True,
+    )
+    entry = MockConfigEntry(domain=DOMAIN, title="Planner", data={})
+
+    assert (
+        PriceThresholdSensor(coordinator, entry).native_unit_of_measurement == "€/kWh"
+    )
+    assert (
+        FeedinPriceThresholdSensor(coordinator, entry).native_unit_of_measurement
+        == "€/kWh"
+    )
+    assert (
+        EmergencySOCThresholdSensor(coordinator, entry).native_unit_of_measurement
+        == "%"
+    )

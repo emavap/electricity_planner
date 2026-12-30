@@ -26,10 +26,14 @@
       perform_action: button.press
       target:
         entity_id: button.electricity_planner_force_stop
-- type: entities
-  entities:
-    - entity: number.electricity_planner_force_charge_target
-      name: Charge the battery to
+- type: tile
+  grid_options: {columns: 12}
+  entity: number.electricity_planner_force_charge_target
+  name: Charge the battery to
+  icon: mdi:battery-charging-high
+  hide_state: true
+  features:
+    - {type: numeric-input, style: buttons}
 - type: button
   grid_options: {columns: 6, rows: 2}
   entity: button.electricity_planner_force_battery_start

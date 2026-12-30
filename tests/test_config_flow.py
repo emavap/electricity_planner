@@ -313,17 +313,8 @@ async def test_options_flow_defaults_reflect_existing_options():
             CONF_EMERGENCY_SOC_THRESHOLD: _default_for(
                 schema, CONF_EMERGENCY_SOC_THRESHOLD
             ),
-            CONF_VERY_LOW_PRICE_THRESHOLD: _default_for(
-                schema, CONF_VERY_LOW_PRICE_THRESHOLD
-            ),
             CONF_SIGNIFICANT_SOLAR_THRESHOLD: _default_for(
                 schema, CONF_SIGNIFICANT_SOLAR_THRESHOLD
-            ),
-            CONF_USE_DYNAMIC_THRESHOLD: _default_for(
-                schema, CONF_USE_DYNAMIC_THRESHOLD
-            ),
-            CONF_DYNAMIC_THRESHOLD_CONFIDENCE: _default_for(
-                schema, CONF_DYNAMIC_THRESHOLD_CONFIDENCE
             ),
             CONF_USE_AVERAGE_THRESHOLD: _default_for(
                 schema, CONF_USE_AVERAGE_THRESHOLD
@@ -954,3 +945,29 @@ def test_grid_maximum_accepts_steps_of_100_watts():
         r"CONF_MAX_GRID_POWER,\n(?:(?!vol\.Optional).)*?step=(\d+)", source, re.S
     )
     assert steps == ["100", "100"]
+
+
+@pytest.mark.asyncio
+async def test_options_flow_keeps_and_clears_the_second_battery_level():
+    battery = "sensor.battery"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        options={
+            CONF_BATTERY_SOC_ENTITIES: [battery],
+            CONF_BATTERY_CAPACITIES: {battery: 20.0},
+        },
+    )
+    handler = _make_handler(entry)
+    handler._ensure_loaded()
+    form = await handler.async_step_battery_capacities()
+    assert "battery_level_check_entity" in {
+        str(key) for key in form["data_schema"].schema
+    }
+    await handler.async_step_battery_capacities(
+        {"battery_level_check_entity": "sensor.packs"}
+    )
+    assert handler.data["battery_level_check_entity"] == "sensor.packs"
+    assert handler.data[CONF_BATTERY_CAPACITIES] == {battery: 20.0}
+    await handler.async_step_battery_capacities({})
+    assert handler.data["battery_level_check_entity"] is None

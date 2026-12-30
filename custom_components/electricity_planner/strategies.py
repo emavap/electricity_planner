@@ -10,14 +10,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .const import (
-    DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
     DEFAULT_EMERGENCY_SOC,
     DEFAULT_MAX_SOC,
     DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
     DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
     DEFAULT_SOC_BUFFER_TARGET,
     DEFAULT_SOC_PRICE_MULTIPLIER_MAX,
-    DEFAULT_VERY_LOW_PRICE_THRESHOLD,
     FORECAST_DEFERRAL_MAX_WAIT_HOURS,
     FORECAST_DEFERRAL_MIN_ABSOLUTE_DROP,
     FORECAST_DEFERRAL_MIN_CHEAP_HOURS,
@@ -29,7 +27,6 @@ from .defaults import (
     relax_price_threshold,
     soc_for_price_limit,
 )
-from .dynamic_threshold import DynamicThresholdAnalyzer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -145,9 +142,7 @@ class PredictiveChargingStrategy(ChargingStrategy):
 
     The advisory reason is only surfaced to the user when no later
     strategy produces a reason of its own. In practice that means the
-    "waiting for price drop" text is visible primarily when dynamic
-    pricing is disabled (DynamicPriceStrategy always emits a reason when
-    a current price is available and would otherwise overwrite it).
+    "waiting for price drop" text is visible only when nothing charges.
     """
 
     def should_charge(self, context: dict[str, Any]) -> tuple[bool, str]:
@@ -202,54 +197,6 @@ class PredictiveChargingStrategy(ChargingStrategy):
         return 2  # Early - can delay charging for better prices
 
 
-class VeryLowPriceStrategy(ChargingStrategy):
-    """Charge when price is in bottom percentage of daily range."""
-
-    def should_charge(self, context: dict[str, Any]) -> tuple[bool, str]:
-        """Check if price is very low."""
-        price = context.get("price_analysis", {})
-        battery = context.get("battery_analysis", {})
-        config = context.get("config", {}) or {}
-        settings = context.get("settings")
-
-        if not price.get("very_low_price", False):
-            return False, ""
-
-        # Simple logic: Very low price → charge (unless battery is full)
-        max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
-        average_soc = battery.get("average_soc")
-
-        # If battery data unavailable, default to charging (price is very low!)
-        very_low_threshold = (
-            getattr(settings, "very_low_price_threshold_pct", None)
-            if settings is not None
-            else None
-        )
-        if very_low_threshold is None:
-            very_low_threshold = config.get(
-                "very_low_price_threshold", DEFAULT_VERY_LOW_PRICE_THRESHOLD
-            )
-
-        if average_soc is None:
-            current_price = price.get("current_price", 0)
-            return (
-                True,
-                f"Very low price ({current_price:.3f}€/kWh) - bottom {very_low_threshold}% (battery data unavailable, charging anyway)",
-            )
-
-        if average_soc >= max_soc:
-            return False, ""  # Let other strategies handle full battery
-
-        current_price = price.get("current_price", 0)
-        return (
-            True,
-            f"Very low price ({current_price:.3f}€/kWh) - bottom {very_low_threshold}% of daily range",
-        )
-
-    def get_priority(self) -> int:
-        return 3
-
-
 class SOCBufferChargingStrategy(ChargingStrategy):
     """Charge at acceptable prices when battery SOC is low to prevent peak issues.
 
@@ -300,7 +247,7 @@ class SOCBufferChargingStrategy(ChargingStrategy):
         )
 
     def get_priority(self) -> int:
-        return 4  # After VeryLowPriceStrategy (3), before DynamicPriceStrategy (5)
+        return 3  # Before the ordinary rule
 
 
 class SOCBasedChargingStrategy(ChargingStrategy):
@@ -349,163 +296,19 @@ class SOCBasedChargingStrategy(ChargingStrategy):
                 f"(surplus: {solar_surplus}W) - waiting for solar instead of grid"
             )
 
-        # Medium SOC → charge at low price
-        if average_soc < DEFAULT_ALGORITHM_THRESHOLDS.medium_soc_threshold:
-            return True, (
-                f"Medium SOC {average_soc:.0f}% < {DEFAULT_ALGORITHM_THRESHOLDS.medium_soc_threshold}% - "
-                f"charge at low price"
-            )
+        # Below the price limit → charge, up to the maximum. From half full on it can
+        # wait for a price that drops a lot next hour.
+        max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
+        half_full = average_soc >= DEFAULT_ALGORITHM_THRESHOLDS.medium_soc_threshold
+        if average_soc < max_soc and not (
+            half_full and price.get("significant_price_drop", False)
+        ):
+            return True, f"Low price, SOC {average_soc:.0f}% < {max_soc:.0f}% maximum"
 
         return False, ""
 
     def get_priority(self) -> int:
-        return 6  # Last - safety net
-
-
-class DynamicPriceStrategy(ChargingStrategy):
-    """Dynamic price-based charging with intelligent threshold logic."""
-
-    def __init__(self):
-        """Initialize dynamic price strategy."""
-        self.dynamic_analyzer = None
-
-    def should_charge(self, context: dict[str, Any]) -> tuple[bool, str]:
-        """Check if charging should occur based on dynamic price analysis."""
-        price = context.get("price_analysis", {})
-        battery = context.get("battery_analysis", {})
-        config = context.get("config", {}) or {}
-        settings = context.get("settings")
-
-        current_price = price.get("current_price")
-        if current_price is None:
-            return False, ""
-
-        # Check if battery is already full - no need to charge
-        average_soc = battery.get("average_soc")
-        max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
-        if average_soc is not None and average_soc >= max_soc:
-            return (
-                False,
-                f"Battery full ({average_soc:.0f}% ≥ {max_soc}%) - no grid charging needed",
-            )
-
-        # Use stable threshold snapshot for current 15-min interval if available
-        # This prevents threshold fluctuations from causing on/off cycles within same price period
-        stable_threshold = context.get("battery_stable_threshold")
-        base_threshold = price.get("price_threshold", 0.15)
-
-        if stable_threshold is not None:
-            threshold = stable_threshold
-            if abs(stable_threshold - base_threshold) > 0.001:  # Only log if different
-                _LOGGER.debug(
-                    "Using stable threshold snapshot %.4f€/kWh for current interval (current calculated: %.4f€/kWh)",
-                    stable_threshold,
-                    base_threshold,
-                )
-        else:
-            threshold = base_threshold
-
-        # Get base confidence from config (default 60%) and clamp to sensible range
-        config_confidence = (
-            getattr(settings, "dynamic_threshold_confidence", None)
-            if settings is not None
-            else None
-        )
-        if config_confidence is None:
-            config_confidence = config.get(
-                "dynamic_threshold_confidence", DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE
-            )
-        try:
-            config_confidence = float(config_confidence) / 100.0
-        except (TypeError, ValueError):
-            config_confidence = 0.6
-        config_confidence = min(max(config_confidence, 0.3), 0.9)
-
-        # Get solar info for context messages (average_soc already fetched above)
-        soc_available = average_soc is not None
-
-        power = context.get("power_analysis", {})
-        has_significant_solar = power.get("significant_solar_surplus", False)
-        solar_surplus = power.get("solar_surplus", 0)
-
-        # NOTE: SOC-based confidence adjustment was removed - the SOC price multiplier
-        # in StrategyManager.evaluate() now handles low-SOC scenarios by relaxing
-        # the price threshold instead. This avoids double-relaxation.
-        confidence_threshold = config_confidence
-
-        # Adjust based on actual solar surplus only
-        # Significant surplus → need +10% more confidence (be picky, wait for solar)
-        # No surplus → need -10% less confidence (less picky, no solar available)
-        if has_significant_solar:
-            confidence_threshold = min(0.9, confidence_threshold + 0.1)
-            solar_context = f"significant solar surplus ({solar_surplus}W) - waiting for better prices"
-        elif solar_surplus > 0:
-            solar_context = f"minor solar surplus ({solar_surplus}W)"
-        else:
-            confidence_threshold = max(0.3, confidence_threshold - 0.1)
-            solar_context = "no solar surplus - accepting okay prices"
-
-        # Initialize analyzer if needed, or update threshold if config changed
-        if self.dynamic_analyzer is None:
-            self.dynamic_analyzer = DynamicThresholdAnalyzer(
-                threshold, confidence_threshold
-            )
-        else:
-            # Update threshold and confidence in case user changed config at runtime
-            self.dynamic_analyzer.max_threshold = threshold
-            self.dynamic_analyzer.base_confidence = confidence_threshold
-
-        # Get price data (handle None during Nord Pool refresh)
-        # IMPORTANT: Use explicit None checks since 0.0 and negative prices are valid
-        highest_price = price.get("highest_price")
-        if highest_price is None:
-            highest_price = current_price
-
-        lowest_price = price.get("lowest_price")
-        if lowest_price is None:
-            lowest_price = current_price
-
-        next_price = price.get("next_price")  # Can be None
-
-        # Get dynamic analysis (only uses real Nord Pool data)
-        analysis = self.dynamic_analyzer.analyze_price_window(
-            current_price=current_price,
-            highest_today=highest_price,
-            lowest_today=lowest_price,
-            next_price=next_price,
-        )
-
-        # Simple decision: does price analysis meet confidence requirement?
-        if analysis["confidence"] >= confidence_threshold:
-            # Build user-friendly reason without exposing confidence internals
-            if not soc_available:
-                soc_context = "battery SOC unavailable"
-            elif average_soc < 40:
-                soc_context = f"low battery ({average_soc:.0f}%)"
-            elif average_soc >= 70:
-                soc_context = f"high battery ({average_soc:.0f}%)"
-            else:
-                soc_context = f"battery at {average_soc:.0f}%"
-
-            reason = f"{analysis['reason']} - {soc_context}, {solar_context}"
-            return True, reason
-
-        # Not charging: provide clear reason without confusing confidence percentages
-        if has_significant_solar and (not soc_available or average_soc >= 40):
-            return (
-                False,
-                f"{analysis['reason']} - waiting for solar (surplus: {solar_surplus}W)",
-            )
-        elif soc_available and average_soc >= 70:
-            return (
-                False,
-                f"{analysis['reason']} - battery already at {average_soc:.0f}%",
-            )
-        else:
-            return False, f"{analysis['reason']} - price conditions not optimal yet"
-
-    def get_priority(self) -> int:
-        return 5  # After solar, predictive, very low price, and SOC buffer
+        return 4  # Last
 
 
 # Extra relative drop required to *stop* a charge that is already running, so
@@ -581,7 +384,7 @@ def evaluate_forecast_deferral(
       ``FORECAST_DEFERRAL_MAX_WAIT_HOURS`` (gaps break the run),
     * SOC unavailable, or any battery / the average at or below emergency SOC,
       or the average at or below the predictive-charging reserve SOC,
-    * non-positive current price or a very-low-price interval,
+    * non-positive current price,
     * any single battery unable to carry the whole observed house load (×2)
       until the window starts from its own energy above emergency SOC.  Pack
       load sharing is not observable, so energy is never pooled.
@@ -595,10 +398,6 @@ def evaluate_forecast_deferral(
     if price_now is None or threshold is None or emergency is None:
         return None
     if price_now <= 0:
-        return None
-
-    price = context.get("price_analysis", {}) or {}
-    if price.get("very_low_price"):
         return None
 
     battery = context.get("battery_analysis", {}) or {}
@@ -717,7 +516,7 @@ def _bridge_energy_check(
 class StrategyManager:
     """Manage and execute charging strategies."""
 
-    def __init__(self, use_dynamic_threshold: bool = True):
+    def __init__(self) -> None:
         """Initialize strategy manager."""
         self._last_trace: list[dict[str, Any]] = []
         # Core strategies in priority order
@@ -727,19 +526,9 @@ class StrategyManager:
         self.strategies = [
             SolarPriorityStrategy(),  # Priority 1: Prefer solar
             PredictiveChargingStrategy(),  # Priority 2: Delay for better prices
-            VeryLowPriceStrategy(),  # Priority 3: Charge at excellent prices
-            SOCBufferChargingStrategy(),  # Priority 4: Buffer charging at acceptable prices
+            SOCBufferChargingStrategy(),  # Priority 3: Buffer when the level is low
+            SOCBasedChargingStrategy(),  # Priority 4: Below the average, up to the limit
         ]
-
-        # Conditionally add dynamic or traditional strategies
-        if use_dynamic_threshold:
-            self.dynamic_price_strategy = DynamicPriceStrategy()
-            self.strategies.append(self.dynamic_price_strategy)  # Priority 5
-        else:
-            self.dynamic_price_strategy = None
-
-        # Add safety net strategy
-        self.strategies.append(SOCBasedChargingStrategy())  # Priority 6: Safety net
 
         # Sort by priority
         self.strategies.sort(key=lambda s: s.get_priority())
@@ -763,10 +552,8 @@ class StrategyManager:
         Strategy priority order:
         1. SolarPriorityStrategy - Prefer solar over grid
         2. PredictiveChargingStrategy - Delay for better prices (advisory)
-        3. VeryLowPriceStrategy - Charge at excellent prices
-        4. SOCBufferChargingStrategy - Buffer charging at acceptable prices when SOC low
-        5. DynamicPriceStrategy - Dynamic price analysis with confidence
-        6. SOCBasedChargingStrategy - Safety net for low SOC situations
+        3. SOCBufferChargingStrategy - Buffer charging at acceptable prices when SOC low
+        4. SOCBasedChargingStrategy - Charge below the price limit, up to the maximum
 
         Evaluation rules:
         - If a strategy returns True (charge), evaluation stops immediately
@@ -1027,38 +814,6 @@ class StrategyManager:
         )
         self._last_trace = trace
         return False, default_reason
-
-    def get_dynamic_threshold(self, context: dict[str, Any]) -> float | None:
-        """Get the current dynamic threshold if dynamic pricing is enabled.
-
-        Returns None if dynamic threshold is not active or cannot be calculated.
-        """
-        if self.dynamic_price_strategy is None:
-            return None
-
-        if self.dynamic_price_strategy.dynamic_analyzer is None:
-            return None
-
-        # Get price data from context
-        price = context.get("price_analysis", {})
-        current_price = price.get("current_price")
-        highest_price = price.get("highest_price")
-        lowest_price = price.get("lowest_price")
-        next_price = price.get("next_price")
-
-        # Need at least current and highest/lowest to calculate
-        if current_price is None or highest_price is None or lowest_price is None:
-            return None
-
-        # Get the analysis which includes dynamic_threshold
-        analysis = self.dynamic_price_strategy.dynamic_analyzer.analyze_price_window(
-            current_price=current_price,
-            highest_today=highest_price,
-            lowest_today=lowest_price,
-            next_price=next_price,
-        )
-
-        return analysis.get("dynamic_threshold")
 
     def get_last_trace(self) -> list[dict[str, Any]]:
         """Return a copy of the most recent strategy evaluation trace."""

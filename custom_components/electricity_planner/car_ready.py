@@ -659,7 +659,9 @@ class CarReadyPlanner:
         if known and self._limit > _TAPER_SOC:
             top = min(needed, (self._limit - _TAPER_SOC) * self.kwh_per_percent)
             time_needed += top * _TAPER_EXTRA
-        if overdue:
+        # No price at all, not even yesterday's: nothing to choose by, so at once.
+        blind = not self._prices
+        if overdue or blind:
             plan = self._everything(slots, time_needed)
         else:
             value = self._battery_value(data, now)
@@ -698,6 +700,7 @@ class CarReadyPlanner:
             "needed": needed,
             "time_factor": time_needed / needed,
             "late": overdue or plan.short_kwh > 0,
+            "blind": blind,
         }
         if charge != self._charging:
             self._charging, self._changed_at, self._dirty = charge, now, True
@@ -845,6 +848,8 @@ class CarReadyPlanner:
         elif charge:
             state = "charging"
             reason = f"Charging now, {expected:.0f}% at {ready}"
+            if decision["blind"]:
+                reason = f"No prices known: charging now, {expected:.0f}% at {ready}"
             if help_w:
                 reason = f"Charging with the house battery, {expected:.0f}% at {ready}"
         else:
@@ -853,7 +858,7 @@ class CarReadyPlanner:
             reason = f"Cheaper from {start}, {expected:.0f}% at {ready}"
 
         self._dirty = self._dirty or (charge and not self._drew_power and power > 100)
-        return self._plain(
+        result = self._plain(
             state,
             reason,
             control=True,
@@ -878,6 +883,10 @@ class CarReadyPlanner:
             estimated_cost_now_eur=round(cost_at_once(slots, needed), 2),
             battery_kwh_planned=round(sum(plan.battery) / factor, 1),
         )
+        if decision["blind"]:
+            # Without a price there is no cost to tell.
+            result.update(estimated_cost_eur=None, estimated_cost_now_eur=None)
+        return result
 
     @staticmethod
     def _hours(start: datetime, end: datetime, now: datetime) -> float:

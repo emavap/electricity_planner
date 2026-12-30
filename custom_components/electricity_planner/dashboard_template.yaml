@@ -275,37 +275,6 @@ views:
                     [endTime, maxThreshold]
                   ];
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Limit of the simple rules (no plan)
-                type: line
-                stroke_width: 3
-                color: "#e67e22"
-                curve: straight
-                show:
-                  legend_value: false
-                data_generator: |
-                  const currentPriceEntity = hass.states['sensor.electricity_planner_current_electricity_price'];
-                  const dynamicThreshold = currentPriceEntity?.attributes?.dynamic_threshold;
-
-                  if (dynamicThreshold == null || dynamicThreshold === undefined) {
-                    return [];
-                  }
-
-                  const threshold = parseFloat(dynamicThreshold);
-
-                  if (!entity.attributes.data || entity.attributes.data.length === 0) {
-                    return [];
-                  }
-
-                  const intervals = entity.attributes.data;
-                  const startTime = new Date(intervals[0].start).getTime();
-                  const lastInterval = intervals[intervals.length - 1];
-                  const endTime = new Date(lastInterval.end ?? lastInterval.start).getTime();
-
-                  return [
-                    [startTime, threshold],
-                    [endTime, threshold]
-                  ];
-              - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
                 name: Negative Arbitrage Buy Threshold
                 type: line
                 stroke_width: 2
@@ -488,8 +457,6 @@ views:
                 title: Thresholds (car, and battery without a plan)
                 content: |
                   **Max price threshold:** {{ states('sensor.electricity_planner_diagnostics_monitoring_price_threshold') | float(0) | round(4) }} €/kWh
-
-                  **Dynamic threshold:** {% set dyn_threshold = state_attr('sensor.electricity_planner_current_electricity_price', 'dynamic_threshold') %}{{ (dyn_threshold | float(0) | round(4) ~ ' €/kWh') if dyn_threshold != None else 'Not active' }}
 
                   {% set decision_sensor = 'sensor.electricity_planner_decision_diagnostics' %}
                   {% if states(decision_sensor) in ['unknown', 'unavailable', None] %}
@@ -693,21 +660,21 @@ views:
             title: What the planner allows and sends
             show_header_toggle: false
             entities:
-              - {entity: binary_sensor.electricity_planner_battery_charge_from_grid, name: Battery may charge from the grid}
+              - {entity: binary_sensor.electricity_planner_battery_charge_from_grid, name: Battery may charge}
               - {entity: binary_sensor.electricity_planner_car_charge_from_grid, name: Car may charge}
               - {entity: sensor.electricity_planner_grid_setpoint, name: Grid setpoint}
               - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: max_grid_setpoint, name: Import limit (W)}
-              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: monthly_grid_peak, name: Month peak used for the import limit (W)}
+              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: monthly_grid_peak, name: Month peak that counts (W)}
               - {entity: sensor.electricity_planner_car_charger_limit, name: Car limit}
               - {entity: sensor.electricity_planner_inverter_derating_target, name: Inverter limit}
-              - {entity: binary_sensor.electricity_planner_solar_derating_alarm, name: Inverter does not follow its limit}
+              - {entity: binary_sensor.electricity_planner_solar_derating_alarm, name: Inverter above its limit}
               - {entity: sensor.electricity_planner_data_unavailable_duration, name: Without prices for}
               - {entity: binary_sensor.electricity_planner_data_nord_pool_available, name: Prices are known}
               - {entity: sensor.electricity_planner_battery_soc_average, name: Average of all batteries}
               - {entity: sensor.electricity_planner_solar_surplus_power, name: Sun left over}
               - {entity: binary_sensor.electricity_planner_solar_producing_power, name: The sun gives power}
               - {entity: binary_sensor.electricity_planner_solar_feed_in_grid, name: Sun may be sold}
-              - {entity: binary_sensor.electricity_planner_price_below_threshold, name: Price is below the simple limit}
+              - {entity: binary_sensor.electricity_planner_price_below_threshold, name: Below the simple limit}
               - {entity: sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price, name: Price for selling}
               - {entity: sensor.electricity_planner_decision_diagnostics, name: Permissions (not measured)}
           - type: markdown
@@ -783,7 +750,7 @@ views:
             entities:
               - {entity: switch.electricity_planner_arbitrage_mode, name: Sell from the battery}
               - {entity: number.electricity_planner_arbitrage_mode_reserve_soc, name: Do not sell below}
-              - {entity: number.electricity_planner_arbitrage_mode_reserve_soc_sunny, name: The same before a sunny day}
+              - {entity: number.electricity_planner_arbitrage_mode_reserve_soc_sunny, name: Before a sunny day}
               - {entity: number.electricity_planner_arbitrage_mode_deadline_hour, name: Sell until this hour}
               - {entity: number.electricity_planner_arbitrage_round_trip_efficiency, name: Energy that comes back out}
               - {entity: number.electricity_planner_arbitrage_degradation_cost, name: Wear per kWh}
@@ -793,12 +760,10 @@ views:
             title: Main breaker
             entities:
               - entity: number.electricity_planner_main_breaker_limit
-                name: Most from the grid for what you choose by hand
+                name: Breaker limit (W)
           - type: markdown
             title: Fixed limits
             content: |
-              **Very low price threshold:** {{ states('sensor.electricity_planner_diagnostics_monitoring_very_low_price_threshold') }}%
-
               **Emergency SOC:** {{ states('sensor.electricity_planner_diagnostics_monitoring_emergency_soc_threshold') }}%
 
               **Significant solar:** {{ states('sensor.electricity_planner_diagnostics_monitoring_significant_solar_threshold') }}W

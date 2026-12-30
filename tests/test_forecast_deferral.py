@@ -42,7 +42,6 @@ def _context(**overrides):
             "highest_price": 0.258,
             "lowest_price": 0.136,
             "next_price": 0.258,
-            "very_low_price": False,
         },
         "battery_analysis": {
             "average_soc": 38.0,
@@ -81,7 +80,7 @@ def _baseline(context):
     """Same context without forecast data (pre-change behaviour)."""
     without = dict(context)
     without["battery_forecast_prices"] = []
-    return StrategyManager(use_dynamic_threshold=True).evaluate(without)
+    return StrategyManager().evaluate(without)
 
 
 SNAPSHOT_PACKS = {
@@ -105,7 +104,7 @@ def test_healthy_fleet_defers_instead_of_soc_based_charge():
     # Without forecast the SOC-based safety net charges near the peak.
     assert _baseline(context)[0] is True
 
-    manager = StrategyManager(use_dynamic_threshold=True)
+    manager = StrategyManager()
     should_charge, reason = manager.evaluate(context)
 
     assert should_charge is False
@@ -120,16 +119,14 @@ def test_snapshot_case_is_not_deferred_weak_pack_cannot_bridge():
 
 def test_snapshot_with_wrong_fallback_threshold_still_charges():
     # Pinned 0.25 fallback (pre-fix): price guard passes, SOC-based charges.
-    assert StrategyManager(use_dynamic_threshold=True).evaluate(_snapshot())[0]
+    assert StrategyManager().evaluate(_snapshot())[0]
 
 
 def test_snapshot_with_correct_average_threshold_blocks_charge():
     # Snapshot-source fix: decisions now see the 0.1584 average.
     context = _snapshot(battery_stable_threshold=0.1584)
     context["price_analysis"]["price_threshold"] = 0.1584
-    should_charge, reason = StrategyManager(use_dynamic_threshold=True).evaluate(
-        context
-    )
+    should_charge, reason = StrategyManager().evaluate(context)
     assert should_charge is False
     assert "exceeds" in reason
 
@@ -137,7 +134,7 @@ def test_snapshot_with_correct_average_threshold_blocks_charge():
 @pytest.mark.parametrize("forecast", [None, [], ()])
 def test_missing_or_stale_forecast_never_defers(forecast):
     context = _context(battery_forecast_prices=forecast)
-    should_charge, _ = StrategyManager(use_dynamic_threshold=True).evaluate(context)
+    should_charge, _ = StrategyManager().evaluate(context)
     assert should_charge is True
 
 
@@ -146,9 +143,7 @@ def test_emergency_soc_is_never_deferred():
         battery_analysis={"average_soc": 4.0, "min_soc": 4.0},
         price_analysis={"current_price": 0.40},
     )
-    should_charge, reason = StrategyManager(use_dynamic_threshold=True).evaluate(
-        context
-    )
+    should_charge, reason = StrategyManager().evaluate(context)
     assert should_charge is True
     assert "Emergency" in reason
 
@@ -203,20 +198,20 @@ def test_settings_reserve_takes_precedence_over_config():
 def test_cheaper_window_too_far_away_does_not_defer():
     late_start = NOW + timedelta(hours=7)
     context = _context(battery_forecast_prices=_segments([0.12] * 16, start=late_start))
-    should_charge, _ = StrategyManager(use_dynamic_threshold=True).evaluate(context)
+    should_charge, _ = StrategyManager().evaluate(context)
     assert should_charge is True
 
 
 def test_short_cheap_dip_does_not_defer():
     context = _context(battery_forecast_prices=_segments([0.258, 0.12, 0.12, 0.258]))
-    should_charge, _ = StrategyManager(use_dynamic_threshold=True).evaluate(context)
+    should_charge, _ = StrategyManager().evaluate(context)
     assert should_charge is True
 
 
 def test_small_price_improvement_does_not_defer():
     # 0.22 is only ~11% cheaper than 0.247.
     context = _context(battery_forecast_prices=_segments([0.22] * 32))
-    should_charge, _ = StrategyManager(use_dynamic_threshold=True).evaluate(context)
+    should_charge, _ = StrategyManager().evaluate(context)
     assert should_charge is True
 
 
@@ -272,19 +267,6 @@ def test_non_positive_price_never_defers(current_price):
         evaluate_forecast_deferral(
             context,
             current_price=current_price,
-            effective_threshold=0.25,
-            emergency_threshold=5,
-        )
-        is None
-    )
-
-
-def test_very_low_price_never_defers():
-    context = _context(price_analysis={"very_low_price": True})
-    assert (
-        evaluate_forecast_deferral(
-            context,
-            current_price=0.247,
             effective_threshold=0.25,
             emergency_threshold=5,
         )
@@ -380,7 +362,7 @@ def test_unknown_bridge_inputs_keep_existing_charge(override):
     context = _context()
     context.update(override)  # replace, not merge
     assert evaluate_forecast_deferral(context, **_KW) is None
-    assert StrategyManager(use_dynamic_threshold=True).evaluate(context)[0]
+    assert StrategyManager().evaluate(context)[0]
 
 
 def test_insufficient_stored_energy_does_not_defer():

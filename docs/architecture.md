@@ -28,7 +28,7 @@ HA sensors (prices, PV, SOC, load, forecast)
 | Coordinator       | `coordinator.py`                     | Polling, input gathering, state cache     |
 | Decision engine   | `decision_engine.py`                 | Orchestrates strategies, emits decisions  |
 | Strategies        | `arbitrage_mode.py`, `negative_buy.py`, `battery_charging.py`, … | Individual decision policies |
-| Pricing           | `nordpool_service.py`, `dynamic_threshold.py` | Price ingestion + threshold logic |
+| Pricing           | `nordpool_service.py`, `threshold_calculator.py` | Price ingestion + threshold logic |
 | Forecasting       | `forecast_summary.py`                | Solar forecast caching + bounds checks    |
 | Limits            | `charger_limit.py`, `inverter_derating.py`, `grid_setpoint.py` | Power allocation math |
 | Overrides         | `manual_overrides.py`, `entity_status.py` | User-driven overrides + status surfacing |

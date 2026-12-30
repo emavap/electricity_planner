@@ -16,10 +16,12 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .arbitrage_mode import ArbitrageModePlanner
+from .battery_level_check import BatteryLevelCheck
 from .car_ready import CarReadyPlanner
 from .charging_window import ChargingWindowValidator
 from .const import (
@@ -27,6 +29,7 @@ from .const import (
     BATTERY_SOC_DECIMAL_THRESHOLD,
     CONF_BASE_GRID_SETPOINT,
     CONF_BATTERY_CAPACITIES,
+    CONF_BATTERY_LEVEL_CHECK_ENTITY,
     CONF_BATTERY_PHASE_ASSIGNMENTS,
     CONF_BATTERY_SOC_ENTITIES,
     CONF_BUY_VAT_MULTIPLIER,
@@ -94,6 +97,7 @@ from .decision_engine import ChargingDecisionEngine
 from .energy_ledger import BatteryEnergyLedger, EnergyOrigin
 from .entity_status import EntityStatusReporter
 from .explanation import PlanExplainer
+from .force_charge import ForceCharge
 from .forecast_summary import ForecastSummaryCalculator
 from .grid_signs import sensor_grid_import_w
 from .helpers import (
@@ -103,7 +107,6 @@ from .helpers import (
     parse_datetime_cached,
     written_before,
 )
-from .force_charge import ForceCharge
 from .manual_overrides import ManualOverrideManager
 from .negative_buy import NegativeBuyPlanner
 from .nordpool_service import NordpoolService
@@ -118,6 +121,8 @@ _LOGGER = logging.getLogger(__name__)
 _MANUAL_OVERRIDE_STORE_VERSION = 1
 # A new month peak may raise the import limit after this time.
 _MONTH_PEAK_SETTLE = timedelta(hours=12)
+# So long the last power of a charging car stands in for a missing reading.
+_CAR_POWER_BRIDGE = timedelta(minutes=30)
 # A charge that ran this recently goes on after a restart.
 _CAR_CHARGE_MAX_AGE = timedelta(minutes=30)
 # While the car draws power, the stored time is renewed this often.
@@ -248,6 +253,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         # still pass the minimum-window check before it may import.
         self._previous_car_grid_session: bool = False
         self._previous_car_charging: bool = False
+        self._battery_level_check = BatteryLevelCheck()
+        self._car_power_seen: tuple[float, datetime] | None = None
         # The month peak that may set the import limit, see _settled_month_peak.
         self._month_peak_applied: float | None = None
         self._month_peak_seen: float | None = None
@@ -2196,7 +2203,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                     charging_decision["grid_tracking_waiting_for_application"] = False
 
             data.update(charging_decision)
-            data["force_charge"] = self._manual_override_manager.force.status(data)
+            data["force_charge"] = self._manual_override_manager.force.safe_status(data)
             # Snapshot what this cycle actually commanded.  It is consumed by
             # the next observed SOC delta and never persisted.
             self._record_ledger_charge_intent(
@@ -2396,6 +2403,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
         data["battery_soc"] = battery_soc_values
         data["main_battery_missing"] = self._main_battery_missing(battery_soc_values)
+        data["main_battery_wrong"] = await self._check_main_battery_level(
+            battery_soc_values
+        )
         _LOGGER.debug("Final battery SOC data: %s", battery_soc_values)
 
         # Map batteries to phases (always available for diagnostics)
@@ -2558,6 +2568,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             house_consumption = await self._get_state_value(
                 self.config.get(CONF_HOUSE_CONSUMPTION_ENTITY)
             )
+            if solar_production and self._is_night():
+                # A reading that stands still after sunset is no sun.
+                solar_production = 0.0
 
             data["solar_production"] = solar_production
             data["house_consumption"] = house_consumption
@@ -2580,8 +2593,10 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 data["solar_surplus"],
             )
 
-            data["car_charging_power"] = await self._get_state_value(
-                self.config.get(CONF_CAR_CHARGING_POWER_ENTITY)
+            data["car_charging_power"] = self._bridge_car_power(
+                await self._get_state_value(
+                    self.config.get(CONF_CAR_CHARGING_POWER_ENTITY)
+                )
             )
 
         data["monthly_grid_peak"] = self._settled_month_peak(
@@ -2790,6 +2805,89 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
         return data
 
+    def _is_night(self) -> bool:
+        """Return whether the sun is down for certain: an hour of margin."""
+        now = dt_util.utcnow()
+        try:
+            day = dt_util.as_local(now).date()
+            rise = get_astral_event_date(self.hass, "sunrise", day)
+            down = get_astral_event_date(self.hass, "sunset", day)
+        except Exception as err:
+            _LOGGER.debug("Sunrise and sunset unavailable: %s", err)
+            return False
+        if rise is None or down is None or rise >= down:
+            return False
+        margin = timedelta(hours=1)
+        return now < rise - margin or now > down + margin
+
+    def _bridge_car_power(self, power: float | None) -> float | None:
+        """Keep the last power of a charging car while its reading is missing.
+
+        Counted as 0 W the grid would stop feeding the car, and the house battery
+        would do it. The bridge ends with the permission, the cable or the time.
+        """
+        now = dt_util.utcnow()
+        if power is not None:
+            self._car_power_seen = (power, now)
+            return power
+        if self._car_power_seen is None:
+            return None
+        last, seen_at = self._car_power_seen
+        entity_id = self.config.get(CONF_CAR_READY_CONNECTED_ENTITY)
+        plug = self.hass.states.get(entity_id) if entity_id else None
+        if (
+            last
+            < self.config.get(
+                CONF_MIN_CAR_CHARGING_THRESHOLD, DEFAULT_MIN_CAR_CHARGING_THRESHOLD
+            )
+            or now - seen_at > _CAR_POWER_BRIDGE
+            or not self._previous_car_grid_session
+            or (plug is not None and plug.state == "off")
+        ):
+            return None
+        return last
+
+    async def _check_main_battery_level(
+        self, known: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Return both levels while the main battery's one is clearly wrong."""
+        entity_id = self.config.get(CONF_BATTERY_LEVEL_CHECK_ENTITY)
+        if not entity_id:
+            return None
+        main = self._main_battery_entity()
+        level = next(
+            (
+                item.get("soc")
+                for item in known
+                # A bridged level is an old one: that proves nothing.
+                if item["entity_id"] == main and not item.get("soc_held")
+            ),
+            None,
+        )
+        state = self.hass.states.get(entity_id)
+        second_at = getattr(state, "last_reported", None) or getattr(
+            state, "last_updated", None
+        )
+        before = self._battery_level_check.wrong
+        wrong = self._battery_level_check.update(
+            level, await self._get_state_value(entity_id), second_at, dt_util.utcnow()
+        )
+        if wrong and not before:
+            await self._send_notification(
+                "Electricity Planner: battery level clearly wrong",
+                f"The main battery says {wrong['level']:.0f}%, the second reading says "
+                f"{wrong['second']:.0f}%. Nothing is bought for the battery until they "
+                "agree again. Look at the battery system.",
+                "electricity_planner_battery_level_wrong",
+            )
+        return wrong
+
+    def _main_battery_entity(self) -> str | None:
+        """Return the largest battery, which feeds the house."""
+        capacities = self.config.get(CONF_BATTERY_CAPACITIES) or {}
+        batteries = self.config.get(CONF_BATTERY_SOC_ENTITIES) or []
+        return max(batteries, key=lambda item: capacities.get(item) or 0, default=None)
+
     def _main_battery_missing(self, known: list[dict[str, Any]]) -> bool:
         """Return whether the largest battery, which feeds the house, is lost."""
         capacities = self.config.get(CONF_BATTERY_CAPACITIES) or {}
@@ -2990,7 +3088,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                     await self._send_notification(
                         "Electricity Planner Data Unavailable",
                         f"Critical data (Nord Pool prices) has been unavailable for {unavailable_duration.total_seconds():.0f} seconds. "
-                        f"All charging from grid is disabled for safety. Please check your Nord Pool integration.",
+                        f"Nothing is bought without a price, except for a car that must be ready in time. Please check your Nord Pool integration.",
                         "electricity_planner_data_unavailable",
                     )
                     self._notification_sent = True

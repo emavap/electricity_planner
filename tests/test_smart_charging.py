@@ -281,7 +281,7 @@ async def test_car_leaves_room_for_the_house_while_the_reserve_is_held(smart):
     assert data["grid_setpoint"] == 3600
 
 
-async def test_hold_bridges_a_short_load_dropout_only(smart):
+async def test_hold_uses_the_last_and_then_the_usual_load(smart):
     smart.prices = lambda start: (
         USUAL * 3 if start < NOW + timedelta(hours=6) else USUAL
     )
@@ -293,6 +293,12 @@ async def test_hold_bridges_a_short_load_dropout_only(smart):
     assert (await _refresh(coordinator))["grid_setpoint"] == 1200
     planner = coordinator._smart_charging_planner
     planner._load_reading = (1200.0, NOW - timedelta(minutes=5))
+    # An old reading does not count, the usual load of this hour does.
+    usual = planner._load_profile(NOW)(NOW) * 1000
+    data = await _refresh(coordinator)
+    assert data["battery_reserve_hold"] is True
+    assert data["smart_charge_plan"]["hold_load_w"] == usual
+    planner._load_history = []
     data = await _refresh(coordinator)
     assert data["battery_reserve_hold"] is False
     assert data["grid_setpoint"] == 0

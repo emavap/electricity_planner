@@ -485,7 +485,6 @@ def test_car_decision_allows_arbitrage_charging_without_grid_import():
             "current_price": 0.30,
             "price_threshold": 0.10,
             "is_low_price": False,
-            "very_low_price": False,
         },
         battery_analysis=_arbitrage_battery_analysis(),
         power_allocation={},
@@ -511,7 +510,6 @@ def test_car_decision_prioritizes_car_above_arbitrage_reserve_even_below_max_soc
             "current_price": 0.30,
             "price_threshold": 0.10,
             "is_low_price": False,
-            "very_low_price": False,
         },
         battery_analysis=_arbitrage_battery_analysis(
             average_soc=60, max_soc_threshold=90
@@ -540,7 +538,6 @@ def test_car_decision_skips_arbitrage_when_local_use_disabled():
             "current_price": 0.30,
             "price_threshold": 0.10,
             "is_low_price": False,
-            "very_low_price": False,
         },
         battery_analysis=_arbitrage_battery_analysis(),
         power_allocation={},
@@ -565,7 +562,6 @@ def test_car_decision_skips_arbitrage_when_no_export_power_is_scheduled():
             "current_price": 0.30,
             "price_threshold": 0.10,
             "is_low_price": False,
-            "very_low_price": False,
         },
         battery_analysis=_arbitrage_battery_analysis(),
         power_allocation={},
@@ -593,7 +589,6 @@ def test_car_decision_arbitrage_blocks_grid_import_regardless_of_price():
             "current_price": 0.10,
             "price_threshold": 0.15,
             "is_low_price": True,
-            "very_low_price": False,
         },
         battery_analysis=_arbitrage_battery_analysis(),
         power_allocation={},
@@ -608,120 +603,6 @@ def test_car_decision_arbitrage_blocks_grid_import_regardless_of_price():
     assert result["car_grid_charging"] is True
     assert result["car_grid_import_allowed"] is False
     assert "grid blocked" in result["car_grid_charging_reason"]
-
-
-@pytest.mark.asyncio
-async def test_single_phase_passes_current_battery_decision_to_car_logic(monkeypatch):
-    engine = _engine()
-    seen: dict[str, object] = {}
-
-    monkeypatch.setattr(
-        "custom_components.electricity_planner.decision_engine.TimeContext.get_current_context",
-        lambda: {},
-    )
-    monkeypatch.setattr(
-        engine,
-        "_analyze_comprehensive_pricing",
-        lambda data: {"data_available": True},
-    )
-    monkeypatch.setattr(
-        engine,
-        "_analyze_battery_status",
-        lambda battery_soc: {
-            "average_soc": 95,
-            "max_soc_threshold": 90,
-            "batteries_count": 1,
-            "batteries_available": True,
-            "batteries_full": False,
-        },
-    )
-    monkeypatch.setattr(
-        engine, "_analyze_power_flow", lambda data: {"solar_surplus": 0}
-    )
-    monkeypatch.setattr(engine, "_analyze_solar_production", lambda data: {})
-    monkeypatch.setattr(
-        engine, "_allocate_solar_power", lambda power_analysis, battery_analysis: {}
-    )
-    monkeypatch.setattr(
-        engine.power_validator, "validate_allocation", lambda *args: (True, None)
-    )
-    monkeypatch.setattr(
-        engine,
-        "_apply_sunny_day_grid_limit",
-        lambda battery_analysis, data: battery_analysis,
-    )
-    monkeypatch.setattr(
-        engine,
-        "_decide_battery_grid_charging",
-        lambda *args, **kwargs: {
-            "battery_grid_charging": True,
-            "battery_grid_charging_reason": "Battery charging now",
-            "strategy_trace": [],
-        },
-    )
-    monkeypatch.setattr(
-        engine.strategy_manager, "get_dynamic_threshold", lambda context: None
-    )
-
-    def capture_car_decision(
-        price_analysis, battery_analysis, power_allocation, data, **kwargs
-    ):
-        seen["battery_grid_charging"] = data.get("battery_grid_charging")
-        return {
-            "car_grid_charging": False,
-            "car_grid_import_allowed": False,
-            "car_grid_charging_reason": "Car off",
-        }
-
-    monkeypatch.setattr(engine, "_decide_car_grid_charging", capture_car_decision)
-    monkeypatch.setattr(
-        engine,
-        "_calculate_charger_limit",
-        lambda *args, **kwargs: {
-            "charger_limit": 0,
-            "charger_limit_reason": "No charging",
-        },
-    )
-    monkeypatch.setattr(
-        engine,
-        "_calculate_grid_setpoint",
-        lambda *args, **kwargs: {
-            "grid_setpoint": 0,
-            "grid_setpoint_reason": "No grid power",
-            "grid_components": {"battery": 0, "car": 0},
-        },
-    )
-    monkeypatch.setattr(
-        engine,
-        "_decide_feedin_solar",
-        lambda *args, **kwargs: {
-            "feedin_solar": False,
-            "feedin_solar_reason": "No feed-in",
-            "feedin_effective_price": None,
-        },
-    )
-    monkeypatch.setattr(
-        engine,
-        "_calculate_inverter_derating_target",
-        lambda *args: {
-            "inverter_derating_target": None,
-            "inverter_derating_reason": "No derating",
-            "inverter_derating_alarm": False,
-            "inverter_derating_alarm_reason": "No alarm",
-        },
-    )
-
-    result = await engine._evaluate_single_phase(
-        {
-            "current_price": 0.30,
-            "battery_grid_charging": False,
-            "arbitrage_mode_active": True,
-            "arbitrage_mode_export_power": 3000,
-        }
-    )
-
-    assert seen["battery_grid_charging"] is True
-    assert result["battery_grid_charging"] is True
 
 
 def test_charger_limit_adds_arbitrage_power_to_allowed_grid():
@@ -2819,7 +2700,6 @@ def test_car_high_price_uses_live_solar_fallback():
         "data_available": True,
         "current_price": 0.30,
         "price_threshold": 0.15,
-        "very_low_price": False,
         "is_low_price": False,
     }
     power_allocation = {
@@ -3264,7 +3144,7 @@ def _battery_analysis(average_soc=50.0, max_soc=90.0):
     }
 
 
-def test_sunny_day_no_forecast_returns_unchanged():
+def test_sunny_day_no_forecast_keeps_the_ordinary_limit():
     """No solar forecast in data → battery_analysis returned unchanged."""
     engine = _engine(
         {
@@ -3275,7 +3155,10 @@ def test_sunny_day_no_forecast_returns_unchanged():
     )
     ba = _battery_analysis()
     result = engine._apply_sunny_day_grid_limit(ba, {})
-    assert result is ba  # exact same object
+    # An ordinary day: the same limit, and the same margin as with a forecast.
+    assert result["max_soc_threshold"] == ba["max_soc_threshold"]
+    assert result["batteries_full"] == ba["batteries_full"]
+    assert "sunny_day_grid_limit_active" not in result
 
 
 def test_sunny_day_feature_disabled_when_thresholds_equal():
@@ -4369,3 +4252,114 @@ def test_engine_settings_buy_vat_default():
 
     # Should default to 1.06 even if not in config
     assert settings.buy_vat_multiplier == 1.06
+
+
+@pytest.mark.asyncio
+async def test_single_phase_passes_current_battery_decision_to_car_logic(monkeypatch):
+    engine = _engine()
+    seen: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        "custom_components.electricity_planner.decision_engine.TimeContext.get_current_context",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        engine,
+        "_analyze_comprehensive_pricing",
+        lambda data: {"data_available": True},
+    )
+    monkeypatch.setattr(
+        engine,
+        "_analyze_battery_status",
+        lambda battery_soc: {
+            "average_soc": 95,
+            "max_soc_threshold": 90,
+            "batteries_count": 1,
+            "batteries_available": True,
+            "batteries_full": False,
+        },
+    )
+    monkeypatch.setattr(
+        engine, "_analyze_power_flow", lambda data: {"solar_surplus": 0}
+    )
+    monkeypatch.setattr(engine, "_analyze_solar_production", lambda data: {})
+    monkeypatch.setattr(
+        engine, "_allocate_solar_power", lambda power_analysis, battery_analysis: {}
+    )
+    monkeypatch.setattr(
+        engine.power_validator, "validate_allocation", lambda *args: (True, None)
+    )
+    monkeypatch.setattr(
+        engine,
+        "_apply_sunny_day_grid_limit",
+        lambda battery_analysis, data: battery_analysis,
+    )
+    monkeypatch.setattr(
+        engine,
+        "_decide_battery_grid_charging",
+        lambda *args, **kwargs: {
+            "battery_grid_charging": True,
+            "battery_grid_charging_reason": "Battery charging now",
+            "strategy_trace": [],
+        },
+    )
+
+    def capture_car_decision(
+        price_analysis, battery_analysis, power_allocation, data, **kwargs
+    ):
+        seen["battery_grid_charging"] = data.get("battery_grid_charging")
+        return {
+            "car_grid_charging": False,
+            "car_grid_import_allowed": False,
+            "car_grid_charging_reason": "Car off",
+        }
+
+    monkeypatch.setattr(engine, "_decide_car_grid_charging", capture_car_decision)
+    monkeypatch.setattr(
+        engine,
+        "_calculate_charger_limit",
+        lambda *args, **kwargs: {
+            "charger_limit": 0,
+            "charger_limit_reason": "No charging",
+        },
+    )
+    monkeypatch.setattr(
+        engine,
+        "_calculate_grid_setpoint",
+        lambda *args, **kwargs: {
+            "grid_setpoint": 0,
+            "grid_setpoint_reason": "No grid power",
+            "grid_components": {"battery": 0, "car": 0},
+        },
+    )
+    monkeypatch.setattr(
+        engine,
+        "_decide_feedin_solar",
+        lambda *args, **kwargs: {
+            "feedin_solar": False,
+            "feedin_solar_reason": "No feed-in",
+            "feedin_effective_price": None,
+        },
+    )
+    monkeypatch.setattr(
+        engine,
+        "_calculate_inverter_derating_target",
+        lambda *args: {
+            "inverter_derating_target": None,
+            "inverter_derating_reason": "No derating",
+            "inverter_derating_alarm": False,
+            "inverter_derating_alarm_reason": "No alarm",
+        },
+    )
+
+    result = await engine._evaluate_single_phase(
+        {
+            "current_price": 0.30,
+            "battery_grid_charging": False,
+            "arbitrage_mode_active": True,
+            "arbitrage_mode_export_power": 3000,
+        }
+    )
+
+    assert seen["battery_grid_charging"] is True
+    assert result["battery_grid_charging"] is True

@@ -112,6 +112,7 @@ class SmartChargingPlanner:
         self._charging_since: datetime | None = None
         self._logged_problem: str | None = None
         self._holding = False
+        self._reserve_failed = False
         self._load_reading: tuple[float, datetime] | None = None
         self._load_history: list[tuple[datetime, float]] = []
         self._statistics_problem: str | None = None
@@ -170,8 +171,11 @@ class SmartChargingPlanner:
             if battery is not None:
                 self._holding = holding
                 plan.update(self._hold(battery["soc"], load))
+            self._reserve_failed = False
         except Exception:
-            _LOGGER.exception("The reserve for load peaks could not be calculated")
+            if not self._reserve_failed:
+                _LOGGER.exception("The reserve for load peaks could not be calculated")
+            self._reserve_failed = True
         return plan
 
     def _stop(self) -> None:
@@ -264,6 +268,12 @@ class SmartChargingPlanner:
 
     def _hold(self, soc: float, load: float | None) -> dict[str, Any]:
         """Return whether the battery should rest to keep its peak reserve."""
+        if load is None:
+            # The reserve must not go because a sensor is silent: use the load that
+            # is usual at this hour.
+            now = dt_util.utcnow()
+            usual = self._load_profile(now)
+            load = usual(now) * 1000 if usual else None
         reserve = self._reserve_soc()
         limit = reserve + (_HOLD_RELEASE_SOC if self._holding else 0.0)
         self._holding = (

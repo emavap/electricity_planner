@@ -127,7 +127,7 @@ CAR_KEYS = (
     "estimated_cost_eur",
     "battery_kwh_planned",
 )
-PRICE_KEYS = ("current_price", "price_threshold", "is_low_price", "very_low_price")
+PRICE_KEYS = ("current_price", "price_threshold", "is_low_price")
 ALLOCATION_KEYS = (
     "solar_for_batteries",
     "solar_for_car",
@@ -595,7 +595,11 @@ def differences(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
             before, after = old[layer].get(key), new[layer].get(key)
             if json.dumps(before) == json.dumps(after):
                 continue
-            if before is None and layer == "entities" and key.startswith(_ADDED_ENTITIES):
+            if (
+                before is None
+                and layer == "entities"
+                and key.startswith(_ADDED_ENTITIES)
+            ):
                 continue
             if before is None or after is None:
                 lines.append(f"{layer}.{key}: {'new' if before is None else 'gone'}")

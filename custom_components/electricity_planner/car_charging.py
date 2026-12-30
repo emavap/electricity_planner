@@ -58,9 +58,7 @@ class CarChargingDecisionCalculator:
         plan = data.get("car_ready_plan") or {}
         if plan.get("control"):
             return self.decision_for_plan(plan, context, ctx, data)
-        if context.very_low_price and context.effective_low_price:
-            base_decision = engine._car_decision_for_very_low_price(context, ctx, data)
-        elif (
+        if (
             context.is_low_price_flag
             or (context.permissive_mode_active and context.effective_low_price)
             or (context.previous_charging and context.effective_low_price)
@@ -152,8 +150,6 @@ class CarChargingDecisionCalculator:
             has_min_window=ctx.has_min_charging_window,
             min_duration=self._settings.min_car_charging_duration,
             allocated_solar=ctx.allocated_car_solar,
-            very_low_price=bool(price_analysis.get("very_low_price")),
-            very_low_percent=float(self._settings.very_low_price_threshold_pct),
             is_low_price_flag=bool(price_analysis.get("is_low_price")),
             effective_low_price=(
                 current_price is not None and current_price <= effective_threshold
@@ -241,57 +237,6 @@ class CarChargingDecisionCalculator:
         return self.append_permissive_mode_to_reason(reason, context)
 
     # --- per-band decisions ---------------------------------------------
-
-    def decision_for_very_low_price(
-        self,
-        context: "CarDecisionContext",
-        ctx: "CycleContext",
-        data: dict[str, Any],
-    ) -> "CarChargingDecision":
-        price = context.display_price
-
-        if context.previous_charging:
-            base_reason = (
-                f"Very low price ({price:.3f}€/kWh) - bottom "
-                f"{context.very_low_percent}% of daily range (continuing)"
-            )
-            reason = self.build_reason_with_solar(
-                base_reason, context, include_solar_inline=True
-            )
-            return {"car_grid_charging": True, "car_grid_charging_reason": reason}
-        elif context.has_min_window:
-            self.lock_threshold(ctx, data)
-            base_reason = (
-                f"Very low price ({price:.3f}€/kWh) - bottom "
-                f"{context.very_low_percent}% of daily range ({context.min_duration}h+ window available)"
-            )
-            reason = self.build_reason_with_solar(
-                base_reason, context, include_solar_inline=True
-            )
-            return {"car_grid_charging": True, "car_grid_charging_reason": reason}
-        else:
-            if context.has_allocated_solar:
-                base_reason = (
-                    f"Very low price ({price:.3f}€/kWh) but less than {context.min_duration}h "
-                    f"of low prices ahead - using solar power only ({context.format_solar_watts()})"
-                )
-                return {
-                    "car_grid_charging": True,
-                    "car_solar_only": True,
-                    "car_grid_charging_reason": self.append_permissive_mode_to_reason(
-                        base_reason, context
-                    ),
-                }
-            base_reason = (
-                f"Very low price ({price:.3f}€/kWh) but less than {context.min_duration}h "
-                "of low prices ahead - waiting for longer window"
-            )
-            return {
-                "car_grid_charging": False,
-                "car_grid_charging_reason": self.append_permissive_mode_to_reason(
-                    base_reason, context
-                ),
-            }
 
     def decision_for_low_price(
         self,
