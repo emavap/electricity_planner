@@ -551,17 +551,11 @@ def _arbitrage_cost_entity(
     coordinator.decision_engine.refresh_settings = Mock()
     coordinator.async_request_refresh = AsyncMock()
 
-    entity = ArbitrageCostNumber(
-        coordinator,
-        entry,
-        key,
-        default,
-        "Minimum Export Profit",
-        minimum,
-        1.0,
-        "€/kWh",
-        "mdi:cash-plus",
+    number = next(
+        cls for cls in ArbitrageCostNumber.__subclasses__() if cls._key == key
     )
+    entity = number(coordinator, entry)
+    assert (entity._default, entity.native_min_value) == (default, minimum)
     entity.hass = fake_hass
     return coordinator, entry, entity
 

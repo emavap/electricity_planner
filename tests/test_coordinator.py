@@ -17,6 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.electricity_planner import coordinator as coordinator_module
 from custom_components.electricity_planner import energy_ledger as energy_ledger_module
+from custom_components.electricity_planner import grid_feedback, ledger_keeper
 from custom_components.electricity_planner.const import (
     ATTR_ACTION,
     ATTR_ENTRY_ID,
@@ -216,46 +217,41 @@ def test_battery_state_tracking_uses_automatic_decisions(fake_hass, monkeypatch)
     _freeze_time(monkeypatch, base_time)
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
 
-    coordinator._update_battery_charging_state_tracking(
-        True, set(), effective_threshold=0.18
-    )
+    coordinator.battery_session.after_decision(True, False, 0.18)
 
-    assert coordinator._previous_battery_grid_charging is True
-    assert coordinator._battery_grid_charging_changed_at == base_time
-    assert coordinator._battery_grid_charging_locked_threshold == 0.18
+    assert coordinator.battery_session.charging is True
+    assert coordinator.battery_session.changed_at == base_time
+    assert coordinator.battery_session.locked_threshold == 0.18
 
 
 def test_battery_state_tracking_ignores_manual_battery_override(fake_hass, monkeypatch):
     base_time = datetime(2025, 6, 1, 6, 0, tzinfo=timezone.utc)
     _freeze_time(monkeypatch, base_time)
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._previous_battery_grid_charging = True
-    coordinator._battery_grid_charging_changed_at = base_time - timedelta(minutes=1)
-    coordinator._battery_grid_charging_locked_threshold = 0.18
+    coordinator.battery_session.charging = True
+    coordinator.battery_session.changed_at = base_time - timedelta(minutes=1)
+    coordinator.battery_session.locked_threshold = 0.18
 
-    coordinator._update_battery_charging_state_tracking(
-        True,
-        {"battery_grid_charging"},
-    )
+    coordinator.battery_session.after_decision(True, True, None)
 
-    assert coordinator._previous_battery_grid_charging is False
-    assert coordinator._battery_grid_charging_changed_at is None
-    assert coordinator._battery_grid_charging_locked_threshold is None
+    assert coordinator.battery_session.charging is False
+    assert coordinator.battery_session.changed_at is None
+    assert coordinator.battery_session.locked_threshold is None
 
 
 def test_battery_state_tracking_clears_lock_on_off_transition(fake_hass, monkeypatch):
     base_time = datetime(2025, 6, 1, 6, 0, tzinfo=timezone.utc)
     _freeze_time(monkeypatch, base_time)
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._previous_battery_grid_charging = True
-    coordinator._battery_grid_charging_changed_at = base_time - timedelta(minutes=10)
-    coordinator._battery_grid_charging_locked_threshold = 0.18
+    coordinator.battery_session.charging = True
+    coordinator.battery_session.changed_at = base_time - timedelta(minutes=10)
+    coordinator.battery_session.locked_threshold = 0.18
 
-    coordinator._update_battery_charging_state_tracking(False, set())
+    coordinator.battery_session.after_decision(False, False, None)
 
-    assert coordinator._previous_battery_grid_charging is False
-    assert coordinator._battery_grid_charging_changed_at == base_time
-    assert coordinator._battery_grid_charging_locked_threshold is None
+    assert coordinator.battery_session.charging is False
+    assert coordinator.battery_session.changed_at == base_time
+    assert coordinator.battery_session.locked_threshold is None
 
 
 def test_battery_state_tracking_keeps_lock_while_state_unchanged(
@@ -264,20 +260,16 @@ def test_battery_state_tracking_keeps_lock_while_state_unchanged(
     base_time = datetime(2025, 6, 1, 6, 0, tzinfo=timezone.utc)
     _freeze_time(monkeypatch, base_time)
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._previous_battery_grid_charging = True
-    coordinator._battery_grid_charging_changed_at = base_time - timedelta(minutes=2)
-    coordinator._battery_grid_charging_locked_threshold = 0.18
+    coordinator.battery_session.charging = True
+    coordinator.battery_session.changed_at = base_time - timedelta(minutes=2)
+    coordinator.battery_session.locked_threshold = 0.18
 
-    coordinator._update_battery_charging_state_tracking(
-        True, set(), effective_threshold=0.12
-    )
+    coordinator.battery_session.after_decision(True, False, 0.12)
 
     # No state flip → lock and timestamp must be preserved (not re-captured at the
     # current, lower effective threshold).
-    assert coordinator._battery_grid_charging_locked_threshold == 0.18
-    assert coordinator._battery_grid_charging_changed_at == base_time - timedelta(
-        minutes=2
-    )
+    assert coordinator.battery_session.locked_threshold == 0.18
+    assert coordinator.battery_session.changed_at == base_time - timedelta(minutes=2)
 
 
 def test_grid_setpoint_sensor_uses_configured_base_setpoint_in_attributes(
@@ -534,10 +526,10 @@ async def test_car_off_clears_grid_tracking_and_next_on_starts_fresh_window(
     )
     coordinator._check_data_availability = AsyncMock()
     coordinator._previous_car_charging = True
-    coordinator._grid_tracking_charger_limit = 1800
-    coordinator._grid_tracking_last_adjustment = base_time
-    coordinator._grid_tracking_window_started_at = base_time - timedelta(minutes=3)
-    coordinator._grid_tracking_power_history.append((base_time, -2500.0))
+    coordinator.grid_feedback.charger_limit = 1800
+    coordinator.grid_feedback.last_adjustment = base_time
+    coordinator.grid_feedback.window_started_at = base_time - timedelta(minutes=3)
+    coordinator.grid_feedback.history.append((base_time, -2500.0))
     coordinator.decision_engine.evaluate_charging_decision = AsyncMock(
         side_effect=[
             {"battery_grid_charging": False, "car_grid_charging": False},
@@ -547,24 +539,22 @@ async def test_car_off_clears_grid_tracking_and_next_on_starts_fresh_window(
 
     await coordinator._async_update_data()
 
-    assert coordinator._grid_tracking_charger_limit is None
-    assert coordinator._grid_tracking_last_adjustment is None
-    assert not coordinator._grid_tracking_power_history
-    assert coordinator._grid_tracking_window_started_at is None
+    assert coordinator.grid_feedback.charger_limit is None
+    assert coordinator.grid_feedback.last_adjustment is None
+    assert not coordinator.grid_feedback.history
+    assert coordinator.grid_feedback.window_started_at is None
 
     now_ref["value"] += timedelta(seconds=1)
     await coordinator._async_update_data()
 
-    assert coordinator._grid_tracking_window_started_at == now_ref["value"]
-    assert list(coordinator._grid_tracking_power_history) == [
-        (now_ref["value"], -2000.0)
-    ]
+    assert coordinator.grid_feedback.window_started_at == now_ref["value"]
+    assert list(coordinator.grid_feedback.history) == [(now_ref["value"], -2000.0)]
 
 
 def test_grid_tracking_average_is_time_weighted():
     """Uneven P1 update timing must not bias the three-minute feedback window."""
     start = datetime(2026, 8, 2, 19, 0, tzinfo=timezone.utc)
-    average = ElectricityPlannerCoordinator._time_weighted_power_average(
+    average = grid_feedback._time_weighted_average(
         [
             (start, -1000.0),
             (start + timedelta(seconds=10), -4000.0),
@@ -1100,17 +1090,19 @@ def _seed_energy_ledger(
     )
     ledger = BatteryEnergyLedger()
     ledger.add(origin, total, buy_cost)
-    coordinator._energy_ledger = ledger
-    coordinator._ledger_initialized = True
-    coordinator._ledger_last_energy_kwh = total
-    coordinator._ledger_last_observed_at = coordinator_module.dt_util.utcnow()
-    coordinator._ledger_inventory = tuple(
+    coordinator.ledger_keeper._energy_ledger = ledger
+    coordinator.ledger_keeper._ledger_initialized = True
+    coordinator.ledger_keeper._ledger_last_energy_kwh = total
+    coordinator.ledger_keeper._ledger_last_observed_at = (
+        coordinator_module.dt_util.utcnow()
+    )
+    coordinator.ledger_keeper._ledger_inventory = tuple(
         sorted(
             (battery["entity_id"], round(float(battery["capacity"]), 6))
             for battery in battery_details
         )
     )
-    coordinator._ledger_status = "seeded"
+    coordinator.ledger_keeper._ledger_status = "seeded"
     return coordinator
 
 
@@ -1538,7 +1530,7 @@ async def test_manual_override_application_and_expiry(fake_hass, monkeypatch):
     assert follow_up["battery_grid_charging"] is False
     assert cleared == set()
     # After expiration, the key should be set to None (cleared)
-    assert coordinator._manual_overrides["battery_grid_charging"] is None
+    assert coordinator._manual_override_manager.slots["battery_grid_charging"] is None
 
 
 @pytest.mark.asyncio
@@ -1680,23 +1672,23 @@ class _MemoryOverrideStore:
 async def test_grid_tracking_cap_persists_across_restart(fake_hass, monkeypatch):
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
     store = _MemoryOverrideStore()
-    coordinator._battery_charging_state_store = store
+    coordinator._session_store = store
     adjusted_at = datetime(2026, 8, 2, 19, 0, tzinfo=timezone.utc)
-    coordinator._grid_tracking_charger_limit = 1680
-    coordinator._grid_tracking_last_adjustment = adjusted_at
+    coordinator.grid_feedback.charger_limit = 1680
+    coordinator.grid_feedback.last_adjustment = adjusted_at
 
-    await coordinator._async_persist_battery_charging_state()
+    await coordinator._async_save_sessions()
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._battery_charging_state_store = _MemoryOverrideStore(store.data)
-    await restored._async_load_battery_charging_state()
+    restored._session_store = _MemoryOverrideStore(store.data)
+    await restored._async_load_sessions()
 
-    assert restored._grid_tracking_charger_limit == 1680
-    assert restored._grid_tracking_last_adjustment == adjusted_at
+    assert restored.grid_feedback.charger_limit == 1680
+    assert restored.grid_feedback.last_adjustment == adjusted_at
     # A restored cap has not been commanded by this process, so it must not
     # be treated as awaiting physical acknowledgement.
-    assert restored._grid_tracking_waiting_for_application is False
-    assert restored._grid_tracking_cap_restored_unvalidated is True
+    assert restored.grid_feedback.waiting_for_application is False
+    assert restored.grid_feedback.restored_unvalidated is True
 
 
 @pytest.mark.asyncio
@@ -1720,10 +1712,10 @@ async def test_restored_grid_tracking_cap_does_not_throttle_before_fresh_average
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
     # Simulate the post-restart restore path.
-    coordinator._grid_tracking_charger_limit = 1680
-    coordinator._grid_tracking_last_adjustment = base_time - timedelta(minutes=30)
-    coordinator._grid_tracking_waiting_for_application = False
-    coordinator._grid_tracking_cap_restored_unvalidated = True
+    coordinator.grid_feedback.charger_limit = 1680
+    coordinator.grid_feedback.last_adjustment = base_time - timedelta(minutes=30)
+    coordinator.grid_feedback.waiting_for_application = False
+    coordinator.grid_feedback.restored_unvalidated = True
 
     seen: dict[str, Any] = {}
 
@@ -1769,9 +1761,9 @@ async def test_restored_grid_tracking_cap_applies_once_average_available(
     config[CONF_GRID_IMPORT_NEGATIVE_FEEDBACK] = True
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._grid_tracking_charger_limit = 1680
-    coordinator._grid_tracking_last_adjustment = base_time - timedelta(minutes=30)
-    coordinator._grid_tracking_cap_restored_unvalidated = True
+    coordinator.grid_feedback.charger_limit = 1680
+    coordinator.grid_feedback.last_adjustment = base_time - timedelta(minutes=30)
+    coordinator.grid_feedback.restored_unvalidated = True
     coordinator._previous_car_charging = True
 
     seen: dict[str, Any] = {}
@@ -1797,7 +1789,7 @@ async def test_restored_grid_tracking_cap_applies_once_average_available(
     await coordinator._async_update_data()
 
     assert seen["grid_tracking_charger_limit"] == 1680
-    assert coordinator._grid_tracking_cap_restored_unvalidated is False
+    assert coordinator.grid_feedback.restored_unvalidated is False
 
 
 @pytest.mark.asyncio
@@ -1805,7 +1797,7 @@ async def test_manual_override_persists_across_restart(fake_hass, monkeypatch):
     """Indefinite overrides should survive coordinator recreation."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
     store = _MemoryOverrideStore()
-    coordinator._manual_override_store = store
+    coordinator._manual_override_manager.store = store
 
     await coordinator.async_set_manual_override(
         target="battery",
@@ -1815,11 +1807,11 @@ async def test_manual_override_persists_across_restart(fake_hass, monkeypatch):
     )
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._manual_override_store = _MemoryOverrideStore(store.data)
+    restored._manual_override_manager.store = _MemoryOverrideStore(store.data)
 
-    await restored._async_load_manual_overrides()
+    await restored._manual_override_manager.load()
 
-    override = restored.get_manual_override("battery_grid_charging")
+    override = restored._manual_override_manager.get("battery_grid_charging")
     assert override is not None
     assert override["value"] is False
     assert override["reason"] == "persisted disable"
@@ -1830,14 +1822,14 @@ async def test_arbitrage_mode_persists_across_restart(fake_hass, monkeypatch):
     """Arbitrage mode should survive coordinator recreation."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
     store = _MemoryOverrideStore()
-    coordinator._runtime_mode_store = store
+    coordinator._runtime_mode_manager.store = store
 
     await coordinator.async_set_arbitrage_mode(reason="persisted dump")
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._runtime_mode_store = _MemoryOverrideStore(store.data)
+    restored._runtime_mode_manager.store = _MemoryOverrideStore(store.data)
 
-    await restored._async_load_runtime_modes()
+    await restored._runtime_mode_manager.load_runtime_modes()
 
     state = restored.get_arbitrage_mode_state()
     assert state is not None
@@ -1877,18 +1869,18 @@ async def test_runtime_modes_migrate_from_legacy_manual_override_store(
         }
     )
     runtime_store = _MemoryOverrideStore()
-    coordinator._manual_override_store = legacy_store
-    coordinator._runtime_mode_store = runtime_store
+    coordinator._manual_override_manager.store = legacy_store
+    coordinator._runtime_mode_manager.store = runtime_store
 
-    await coordinator._async_load_runtime_modes()
-    await coordinator._async_load_manual_overrides()
+    await coordinator._runtime_mode_manager.load_runtime_modes()
+    await coordinator._manual_override_manager.load()
 
     assert coordinator.get_arbitrage_mode_state()["reason"] == "legacy arbitrage"
     assert coordinator.get_negative_buy_mode_state()["reason"] == "legacy negative buy"
-    assert coordinator.get_manual_override("arbitrage_mode") is None
-    assert coordinator.get_manual_override("negative_buy_mode") is None
+    assert coordinator._manual_override_manager.get("arbitrage_mode") is None
+    assert coordinator._manual_override_manager.get("negative_buy_mode") is None
     assert (
-        coordinator.get_manual_override("car_grid_charging")["reason"]
+        coordinator._manual_override_manager.get("car_grid_charging")["reason"]
         == "legacy car override"
     )
     assert "arbitrage_mode" in runtime_store.data["modes"]
@@ -1902,19 +1894,21 @@ async def test_car_permissive_mode_persists_across_restart(fake_hass, monkeypatc
     """Car permissive mode should be restored from coordinator persistence."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
     store = _MemoryOverrideStore()
-    coordinator._car_permissive_mode_store = store
+    coordinator._runtime_mode_manager.car_permissive_store = store
 
     await coordinator.async_set_car_permissive_mode(reason="persisted permissive")
 
-    assert coordinator._car_permissive_mode_active is True
+    assert coordinator._runtime_mode_manager.car_permissive_active is True
     assert store.data["enabled"] is True
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._car_permissive_mode_store = _MemoryOverrideStore(store.data)
+    restored._runtime_mode_manager.car_permissive_store = _MemoryOverrideStore(
+        store.data
+    )
 
-    await restored._async_load_car_permissive_mode()
+    await restored._runtime_mode_manager.load_car_permissive_mode()
 
-    assert restored._car_permissive_mode_active is True
+    assert restored._runtime_mode_manager.car_permissive_active is True
 
 
 def test_arbitrage_mode_plan_prefers_highest_export_slots(fake_hass, monkeypatch):
@@ -1934,7 +1928,7 @@ def test_arbitrage_mode_plan_prefers_highest_export_slots(fake_hass, monkeypatch
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -1992,7 +1986,7 @@ def test_arbitrage_mode_plan_honors_configured_export_cap(fake_hass, monkeypatch
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2042,7 +2036,7 @@ def test_arbitrage_mode_plan_derives_threshold_from_selected_slots(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2102,7 +2096,7 @@ def test_arbitrage_mode_plan_stops_when_fleet_net_energy_is_at_reserve(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2160,7 +2154,7 @@ def test_arbitrage_mode_plan_uses_net_fleet_headroom_when_some_batteries_are_bel
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2219,7 +2213,7 @@ def test_arbitrage_mode_plan_activates_during_current_selected_window(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2282,7 +2276,7 @@ def test_arbitrage_mode_plan_falls_back_when_total_eligible_duration_is_insuffic
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2341,7 +2335,7 @@ def test_arbitrage_mode_plan_uses_whole_slots_without_partial_truncation(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2396,7 +2390,7 @@ def test_arbitrage_mode_plan_targets_same_day_deadline_before_cutoff(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2454,7 +2448,7 @@ def test_arbitrage_mode_plan_rolls_to_next_day_after_cutoff(fake_hass, monkeypat
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Dump mode",
         "expires_at": None,
@@ -2514,7 +2508,7 @@ def test_arbitrage_mode_deadline_skips_nonexistent_local_hour_on_dst_start(
     dt_util.set_default_time_zone(pytz.timezone("Europe/Brussels"))
 
     try:
-        deadline = coordinator._arbitrage_mode_deadline(base_time)
+        deadline = coordinator._arbitrage_mode_planner.deadline(base_time)
         deadline_local = dt_util.as_local(deadline)
     finally:
         dt_util.set_default_time_zone(original_tz)
@@ -2541,7 +2535,7 @@ def test_arbitrage_mode_deadline_uses_first_ambiguous_local_hour_on_dst_end(
     dt_util.set_default_time_zone(pytz.timezone("Europe/Brussels"))
 
     try:
-        deadline = coordinator._arbitrage_mode_deadline(base_time)
+        deadline = coordinator._arbitrage_mode_planner.deadline(base_time)
         deadline_local = dt_util.as_local(deadline)
     finally:
         dt_util.set_default_time_zone(original_tz)
@@ -2550,68 +2544,6 @@ def test_arbitrage_mode_deadline_uses_first_ambiguous_local_hour_on_dst_end(
     assert deadline_local.hour == 2
     assert deadline_local.minute == 0
     assert deadline_local.utcoffset() == timedelta(hours=2)
-
-
-def test_select_buy_slots_picks_cheapest_within_deadline(fake_hass, monkeypatch):
-    """select_buy_slots should pick the cheapest slots and exclude any after the deadline."""
-    base_time = datetime(2025, 10, 14, 6, 0, tzinfo=timezone.utc)
-    _freeze_time(monkeypatch, base_time)
-
-    coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-
-    # 8 slots: first 4 at -0.10€/kWh (within deadline), last 4 at -0.20€/kWh (excluded by deadline).
-    timeline = []
-    for slot in range(8):
-        start = base_time + timedelta(minutes=15 * slot)
-        end = start + timedelta(minutes=15)
-        price = -0.10 if slot < 4 else -0.20
-        timeline.append((start, end, price))
-    deadline = base_time + timedelta(hours=1)
-
-    selection = coordinator._select_buy_slots(
-        timeline,
-        base_time,
-        timedelta(minutes=30),
-        -0.05,
-        latest_end=deadline,
-    )
-
-    assert selection is not None
-    assert selection["selected_slots_count"] == 2
-    assert selection["covers_full_charge"] is True
-    assert selection["buy_price_threshold"] == pytest.approx(-0.10, rel=1e-6)
-    for slot in selection["selected_slots"]:
-        assert slot["end"] <= deadline
-        assert slot["price"] == pytest.approx(-0.10, rel=1e-6)
-
-
-def test_select_buy_slots_returns_none_when_no_slot_below_threshold(
-    fake_hass, monkeypatch
-):
-    """select_buy_slots should return None when every slot is above the maximum price."""
-    base_time = datetime(2025, 10, 14, 6, 0, tzinfo=timezone.utc)
-    _freeze_time(monkeypatch, base_time)
-
-    coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-
-    timeline = [
-        (
-            base_time + timedelta(minutes=15 * slot),
-            base_time + timedelta(minutes=15 * (slot + 1)),
-            0.10,
-        )
-        for slot in range(4)
-    ]
-
-    assert (
-        coordinator._select_buy_slots(
-            timeline,
-            base_time,
-            timedelta(minutes=30),
-            -0.05,
-        )
-        is None
-    )
 
 
 def test_negative_buy_plan_disabled_when_mode_off(fake_hass, monkeypatch):
@@ -2652,7 +2584,7 @@ def test_negative_buy_plan_allows_import_without_battery_details(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Negative buy",
         "expires_at": None,
@@ -2700,7 +2632,7 @@ def test_negative_buy_plan_calculates_required_energy_and_duration(
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Negative buy",
         "expires_at": None,
@@ -2759,7 +2691,7 @@ def test_negative_buy_plan_buys_when_battery_above_soc_ceiling(fake_hass, monkey
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Negative buy",
         "expires_at": None,
@@ -2811,7 +2743,7 @@ def test_negative_buy_plan_rolls_to_next_day_after_cutoff(fake_hass, monkeypatch
         }
     )
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Negative buy",
         "expires_at": None,
@@ -3222,7 +3154,7 @@ def test_resolve_builtin_transport_cost_uses_schedule_for_future_boundary(
     dt_util.set_default_time_zone(pytz.timezone("Europe/Brussels"))
 
     try:
-        result = coordinator._resolve_builtin_transport_cost(
+        result = coordinator._transport_cost_resolver.resolve_builtin(
             datetime(
                 2026, 4, 6, 20, 0, tzinfo=timezone.utc
             ),  # 22:00 local -> night tariff
@@ -3328,7 +3260,7 @@ def test_build_price_analysis_overrides_uses_interval_specific_transport(
     original_tz = dt_util.DEFAULT_TIME_ZONE
     dt_util.set_default_time_zone(pytz.timezone("Europe/Brussels"))
     try:
-        overrides = coordinator._build_price_analysis_overrides(
+        overrides = coordinator.price_lists.summary(
             prices_today,
             None,
             [],
@@ -3377,10 +3309,10 @@ async def test_solar_forecast_after_start_hour_caches_value(fake_hass, monkeypat
         "sensor.energy_production_tomorrow"
     )
     assert result == pytest.approx(15.5)
-    assert coordinator._cached_solar_forecast == pytest.approx(15.5)
-    assert coordinator._solar_forecast_cache_date == fake_now.date()
-    assert coordinator._solar_forecast_cache_hour == 21
-    assert coordinator._solar_forecast_source == "tomorrow_live"
+    assert coordinator.kept_solar_forecast == pytest.approx(15.5)
+    assert coordinator._solar_forecast_service._cache_date == fake_now.date()
+    assert coordinator._solar_forecast_service._cache_hour == 21
+    assert coordinator._solar_forecast_service.source == "tomorrow_live"
 
 
 @pytest.mark.asyncio
@@ -3417,7 +3349,7 @@ async def test_solar_forecast_cache_refreshes_hourly(fake_hass, monkeypatch):
         "sensor.energy_production_tomorrow"
     )
     assert result3 == pytest.approx(12.0)
-    assert coordinator._solar_forecast_cache_hour == 21
+    assert coordinator._solar_forecast_service._cache_hour == 21
 
 
 @pytest.mark.asyncio
@@ -3441,7 +3373,7 @@ async def test_solar_forecast_before_start_hour_uses_today_entity(
         "sensor.energy_production_tomorrow"
     )
     assert result == pytest.approx(15.0)
-    assert coordinator._solar_forecast_source == "today_live"
+    assert coordinator._solar_forecast_service.source == "today_live"
 
 
 @pytest.mark.asyncio
@@ -3477,7 +3409,7 @@ async def test_solar_forecast_before_start_hour_uses_cache_when_no_today(
     fake_hass.states.set("sensor.energy_production_tomorrow", "14.0")
     monkeypatch.setattr(dt_util, "now", lambda: datetime(2025, 6, 15, 21, 0, tzinfo=tz))
     await coordinator._resolve_solar_forecast("sensor.energy_production_tomorrow")
-    assert coordinator._cached_solar_forecast == pytest.approx(14.0)
+    assert coordinator.kept_solar_forecast == pytest.approx(14.0)
 
     # Now it's 3 AM on June 16 — before start hour, no today entity
     fake_hass.states.set("sensor.energy_production_tomorrow", "9.0")  # wrong day value
@@ -3486,7 +3418,7 @@ async def test_solar_forecast_before_start_hour_uses_cache_when_no_today(
         "sensor.energy_production_tomorrow"
     )
     assert result == pytest.approx(14.0)  # uses cached, not live
-    assert coordinator._solar_forecast_source == "overnight_cache"
+    assert coordinator._solar_forecast_service.source == "overnight_cache"
 
 
 @pytest.mark.asyncio
@@ -3576,7 +3508,7 @@ async def test_solar_forecast_after_start_hour_ignores_previous_day_cache_if_una
     )
     assert cached == pytest.approx(16.0)
     assert (
-        coordinator._solar_forecast_cache_date
+        coordinator._solar_forecast_service._cache_date
         == datetime(2025, 6, 15, tzinfo=tz).date()
     )
 
@@ -3587,12 +3519,12 @@ async def test_solar_forecast_after_start_hour_ignores_previous_day_cache_if_una
         "sensor.energy_production_tomorrow"
     )
     assert stale_result is None
-    assert coordinator._cached_solar_forecast is None
+    assert coordinator.kept_solar_forecast is None
     assert (
-        coordinator._solar_forecast_cache_date
+        coordinator._solar_forecast_service._cache_date
         == datetime(2025, 6, 16, tzinfo=tz).date()
     )
-    assert coordinator._solar_forecast_cache_hour == 20
+    assert coordinator._solar_forecast_service._cache_hour == 20
 
     # Once live data returns, cache should refresh normally
     fake_hass.states.set("sensor.energy_production_tomorrow", "18.0")
@@ -3680,16 +3612,14 @@ def test_buy_vat_multiplier_default_is_1_06(fake_hass, monkeypatch):
 
 def test_buy_vat_multiplier_does_not_affect_feedin(monkeypatch):
     """Feed-in prices should NOT be multiplied by buy_vat_multiplier."""
-    # Ensure the price_timeline builder's build_feedin does NOT reference
-    # buy_vat_multiplier at all.
-    # Check the build_feedin source doesn't contain buy_vat_multiplier
+    # The code for selling must not mention VAT at all.
     import inspect
 
     from custom_components.electricity_planner.price_timeline import (
         PriceTimelineBuilder,
     )
 
-    source = inspect.getsource(PriceTimelineBuilder.build_feedin)
+    source = inspect.getsource(PriceTimelineBuilder.feed_in)
     assert "buy_vat" not in source.lower()
 
 
@@ -3776,14 +3706,14 @@ def _full_fleet(soc_1, soc_2=_SAME_SOC, capacity=10.0):
 
 def _ledger_coordinator(fake_hass, monkeypatch, config=None):
     coordinator = _create_coordinator(fake_hass, config or _base_config(), monkeypatch)
-    coordinator._energy_ledger_store = _MemoryLedgerStore()
+    coordinator.ledger_keeper._energy_ledger_store = _MemoryLedgerStore()
     return coordinator
 
 
 def _lot_tuples(coordinator):
     return [
         (lot.origin, pytest.approx(lot.energy_kwh), lot.buy_cost_eur_per_kwh)
-        for lot in coordinator.energy_ledger.lots
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
     ]
 
 
@@ -3813,7 +3743,7 @@ def _all_in(raw_price, transport_cost=0.0, vat=DEFAULT_BUY_VAT_MULTIPLIER):
 
 def _grid_intent(coordinator, raw_price, transport_cost=0.0, **analysis_overrides):
     """Record the intent a commanded grid charge at ``raw_price`` would leave."""
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {
             "price_analysis": _price_analysis(
                 raw_price, transport_cost, **analysis_overrides
@@ -3827,7 +3757,7 @@ def _grid_intent(coordinator, raw_price, transport_cost=0.0, **analysis_override
 
 def _solar_intent(coordinator, allocated_w, grid_power=0.0):
     """Record a solar intent; ``grid_power`` is the raw P1 sign convention."""
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {"price_analysis": _price_analysis(0.10), "grid_power": grid_power},
         {
             "battery_grid_charging": False,
@@ -3843,14 +3773,16 @@ def test_energy_ledger_first_observation_is_entirely_unknown(fake_hass, monkeypa
     _movable_time(monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc))
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
 
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
 
-    assert coordinator.energy_ledger_initialized is True
-    assert coordinator.energy_ledger_status == "initialized"
+    assert coordinator.ledger_keeper.energy_ledger_initialized is True
+    assert coordinator.ledger_keeper.energy_ledger_status == "initialized"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(10.0), None)
     ]
-    assert coordinator._energy_ledger_store.delayed_saves == 1
+    assert coordinator.ledger_keeper._energy_ledger_store.delayed_saves == 1
 
 
 @pytest.mark.parametrize(
@@ -3887,23 +3819,27 @@ def test_energy_ledger_never_mutates_on_incomplete_battery_data(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _solar_intent(coordinator, 3000)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
     before = _lot_tuples(coordinator)
-    baseline = coordinator._ledger_last_energy_kwh
-    observed_at = coordinator._ledger_last_observed_at
-    saves = coordinator._energy_ledger_store.delayed_saves
+    baseline = coordinator.ledger_keeper._ledger_last_energy_kwh
+    observed_at = coordinator.ledger_keeper._ledger_last_observed_at
+    saves = coordinator.ledger_keeper._energy_ledger_store.delayed_saves
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": details})
+    coordinator.ledger_keeper._reconcile_energy_ledger({"battery_details": details})
 
-    assert coordinator.energy_ledger_status == "battery_data_unavailable"
+    assert coordinator.ledger_keeper.energy_ledger_status == "battery_data_unavailable"
     assert _lot_tuples(coordinator) == before
-    assert coordinator._ledger_last_energy_kwh == baseline
-    assert coordinator._ledger_last_observed_at == observed_at
-    assert coordinator._energy_ledger_store.delayed_saves == saves
+    assert coordinator.ledger_keeper._ledger_last_energy_kwh == baseline
+    assert coordinator.ledger_keeper._ledger_last_observed_at == observed_at
+    assert coordinator.ledger_keeper._energy_ledger_store.delayed_saves == saves
 
 
 def test_energy_ledger_resets_when_battery_capacity_topology_changes(
@@ -3914,24 +3850,29 @@ def test_energy_ledger_resets_when_battery_capacity_topology_changes(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.10)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
     assert any(
-        lot.origin is EnergyOrigin.GRID for lot in coordinator.energy_ledger.lots
+        lot.origin is EnergyOrigin.GRID
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
     )
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger(
+    coordinator.ledger_keeper._reconcile_energy_ledger(
         {"battery_details": _full_fleet(55, capacity=15.0)}
     )
 
-    assert coordinator.energy_ledger_status == "inventory_changed"
+    assert coordinator.ledger_keeper.energy_ledger_status == "inventory_changed"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(16.5), None)
     ]
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
 
 def test_energy_ledger_attributes_a_commanded_grid_charge_at_the_all_in_price(
@@ -3941,13 +3882,17 @@ def test_energy_ledger_attributes_a_commanded_grid_charge_at_the_all_in_price(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.1234)
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    assert coordinator.energy_ledger_status == "charged_grid"
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_grid"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(10.0), None),
         (EnergyOrigin.GRID, pytest.approx(0.4), pytest.approx(_all_in(0.1234))),
@@ -3960,13 +3905,17 @@ def test_energy_ledger_keeps_a_negative_all_in_purchase_price(fake_hass, monkeyp
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, -0.043)
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    newest = coordinator.energy_ledger.lots[-1]
+    newest = coordinator.ledger_keeper.energy_ledger.lots[-1]
     assert newest.origin is EnergyOrigin.GRID
     assert newest.buy_cost_eur_per_kwh == pytest.approx(_all_in(-0.043))
 
@@ -3979,15 +3928,21 @@ def test_energy_ledger_does_not_price_a_grid_charge_without_a_trusted_price(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, price)
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    assert coordinator.energy_ledger_status == "charged_unattributed"
-    assert coordinator.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_unattributed"
+    assert (
+        coordinator.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    )
 
 
 def test_energy_ledger_credits_solar_only_up_to_the_planner_allocation(
@@ -3998,14 +3953,18 @@ def test_energy_ledger_credits_solar_only_up_to_the_planner_allocation(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _solar_intent(coordinator, 1000)
 
     # Ten minutes later the fleet gained 1 kWh, far more than 1 kW could deliver.
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
 
-    assert coordinator.energy_ledger_status == "charged_solar_partial"
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_solar_partial"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(10.0), None),
         (EnergyOrigin.SOLAR, pytest.approx(1.25 / 6), None),
@@ -4020,14 +3979,20 @@ def test_energy_ledger_does_not_credit_solar_without_an_allocation(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _solar_intent(coordinator, 0)
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    assert coordinator.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert (
+        coordinator.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    )
 
 
 def test_energy_ledger_does_not_attribute_a_manually_overridden_charge(
@@ -4038,20 +4003,26 @@ def test_energy_ledger_does_not_attribute_a_manually_overridden_charge(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {"price_analysis": {"current_price": 0.10}},
         {"power_allocation": {"solar_for_batteries": 3000}},
         False,
         {"battery_grid_charging"},
     )
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    assert coordinator.energy_ledger_status == "charged_unattributed"
-    assert coordinator.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_unattributed"
+    assert (
+        coordinator.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    )
 
 
 def test_energy_ledger_resets_every_lot_after_a_long_observation_gap(
@@ -4062,26 +4033,33 @@ def test_energy_ledger_resets_every_lot_after_a_long_observation_gap(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.05)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
     assert any(
-        lot.origin is EnergyOrigin.GRID for lot in coordinator.energy_ledger.lots
+        lot.origin is EnergyOrigin.GRID
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
     )
     _grid_intent(coordinator, 0.05)
 
     now_ref["value"] += timedelta(minutes=31)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(70)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(70)}
+    )
 
     # Not merely the delta: the earlier grid lot may have been discharged and
     # replaced several times over while nothing was observed.
-    assert coordinator.energy_ledger_status == "observation_gap"
+    assert coordinator.ledger_keeper.energy_ledger_status == "observation_gap"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(14.0), None)
     ]
-    assert coordinator._ledger_charge_intent is None
-    assert coordinator._ledger_last_energy_kwh == pytest.approx(14.0)
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_last_energy_kwh == pytest.approx(14.0)
 
 
 @pytest.mark.parametrize("soc,expected_total", [(50, 10.0), (40, 8.0), (70, 14.0)])
@@ -4093,21 +4071,28 @@ def test_energy_ledger_gap_reset_precedes_steady_and_discharge_handling(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _solar_intent(coordinator, 3000)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
     assert any(
-        lot.origin is EnergyOrigin.SOLAR for lot in coordinator.energy_ledger.lots
+        lot.origin is EnergyOrigin.SOLAR
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
     )
 
     # An unchanged, lower and higher SOC all arrive after the same long gap.
     now_ref["value"] += timedelta(
-        seconds=coordinator_module._ENERGY_LEDGER_MAX_ATTRIBUTION_GAP_SECONDS + 1
+        seconds=ledger_keeper._ENERGY_LEDGER_MAX_ATTRIBUTION_GAP_SECONDS + 1
     )
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(soc)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(soc)}
+    )
 
-    assert coordinator.energy_ledger_status == "observation_gap"
+    assert coordinator.ledger_keeper.energy_ledger_status == "observation_gap"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(expected_total), None)
     ]
@@ -4121,18 +4106,24 @@ def test_energy_ledger_keeps_attribution_across_a_watched_idle_period(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.05)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
     lots_before = _lot_tuples(coordinator)
 
     # Two hours of an untouched battery, observed every five minutes.
     for _ in range(24):
         now_ref["value"] += timedelta(minutes=5)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(55)}
+        )
 
-    assert coordinator.energy_ledger_status == "steady"
+    assert coordinator.ledger_keeper.energy_ledger_status == "steady"
     assert _lot_tuples(coordinator) == lots_before
 
 
@@ -4143,15 +4134,21 @@ def _drift_then_charge(coordinator, now_ref, record_intent, drift_minutes=10):
     below the quantisation tolerance, so the interval since the baseline is far
     longer than the command that is supposed to explain the next real movement.
     """
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     for _ in range(drift_minutes):
         now_ref["value"] += timedelta(minutes=1)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50.001)})
-    assert coordinator.energy_ledger_status == "steady"
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(50.001)}
+        )
+    assert coordinator.ledger_keeper.energy_ledger_status == "steady"
 
     record_intent()
     now_ref["value"] += timedelta(minutes=1)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
 
 
 def test_energy_ledger_caps_solar_credit_by_the_age_of_the_command(
@@ -4166,13 +4163,13 @@ def test_energy_ledger_caps_solar_credit_by_the_age_of_the_command(
     _drift_then_charge(coordinator, now_ref, lambda: _solar_intent(coordinator, 3000))
 
     # 3 kW for the one minute the command existed, plus the jitter headroom.
-    expected = 3.0 * (60 / 3600) * coordinator_module._ENERGY_LEDGER_POWER_TOLERANCE
+    expected = 3.0 * (60 / 3600) * ledger_keeper._ENERGY_LEDGER_POWER_TOLERANCE
     solar_kwh = sum(
         lot.energy_kwh
-        for lot in coordinator.energy_ledger.lots
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
         if lot.origin is EnergyOrigin.SOLAR
     )
-    assert coordinator.energy_ledger_status == "charged_solar_partial"
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_solar_partial"
     assert solar_kwh == pytest.approx(expected)
     # Without the cap the eleven-minute baseline interval would have credited
     # more than ten times as much.
@@ -4192,15 +4189,19 @@ def test_energy_ledger_caps_grid_credit_by_the_age_of_the_command(
 
     _drift_then_charge(coordinator, now_ref, lambda: _grid_intent(coordinator, 0.05))
 
-    expected = 3.0 * (60 / 3600) * coordinator_module._ENERGY_LEDGER_POWER_TOLERANCE
+    expected = 3.0 * (60 / 3600) * ledger_keeper._ENERGY_LEDGER_POWER_TOLERANCE
     grid_lots = [
-        lot for lot in coordinator.energy_ledger.lots if lot.origin is EnergyOrigin.GRID
+        lot
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
+        if lot.origin is EnergyOrigin.GRID
     ]
-    assert coordinator.energy_ledger_status == "charged_grid_partial"
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_grid_partial"
     assert sum(lot.energy_kwh for lot in grid_lots) == pytest.approx(expected)
     # The unattributable remainder is stacked on top, where it blocks the
     # priced energy underneath it.
-    assert coordinator.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert (
+        coordinator.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    )
 
 
 def test_energy_ledger_ignores_a_command_older_than_the_attribution_window(
@@ -4211,16 +4212,22 @@ def test_energy_ledger_ignores_a_command_older_than_the_attribution_window(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _solar_intent(coordinator, 3000)
 
     # Observed all along (no staleness reset), but the command is long stale.
     for _ in range(20):
         now_ref["value"] += timedelta(minutes=1)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(50)}
+        )
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
 
-    assert coordinator.energy_ledger_status == "charged_unattributed"
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_unattributed"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(11.0), None)
     ]
@@ -4234,20 +4241,26 @@ def test_energy_ledger_ignores_a_baseline_older_than_the_attribution_window(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
 
     # Watched throughout, so no staleness reset, but nothing moved enough to
     # re-anchor the energy baseline.
     for _ in range(20):
         now_ref["value"] += timedelta(minutes=1)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(50)}
+        )
 
     _solar_intent(coordinator, 3000)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
 
     # The delta is the net of 20 minutes that may hide a charge and a
     # discharge, so it stays unknown rather than being partly credited.
-    assert coordinator.energy_ledger_status == "charged_unattributed"
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_unattributed"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(11.0), None)
     ]
@@ -4266,14 +4279,14 @@ def test_energy_ledger_records_the_vat_inclusive_all_in_buy_price(
     coordinator = _ledger_coordinator(fake_hass, monkeypatch, config)
 
     analysis = _price_analysis(0.10, transport_cost=0.05)
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {"price_analysis": analysis},
         {"battery_grid_charging": True},
         True,
         set(),
     )
 
-    intent = coordinator._ledger_charge_intent
+    intent = coordinator.ledger_keeper._ledger_charge_intent
     assert intent["buy_cost"] == pytest.approx((0.10 + 0.05) * 1.21)
     # The analysis' own current_price carries no VAT on this path; recording it
     # would price the lot below what the energy actually cost.
@@ -4286,7 +4299,7 @@ def test_energy_ledger_applies_the_price_adjustment_and_vat_together(
     _movable_time(monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc))
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
 
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {
             "price_analysis": _price_analysis(
                 0.10,
@@ -4301,7 +4314,9 @@ def test_energy_ledger_applies_the_price_adjustment_and_vat_together(
     )
 
     expected = (0.10 * 1.1 + 0.01 + 0.04) * DEFAULT_BUY_VAT_MULTIPLIER
-    assert coordinator._ledger_charge_intent["buy_cost"] == pytest.approx(expected)
+    assert coordinator.ledger_keeper._ledger_charge_intent["buy_cost"] == pytest.approx(
+        expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -4323,14 +4338,14 @@ def test_energy_ledger_refuses_a_grid_lot_it_cannot_price_all_in(
     _movable_time(monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc))
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
 
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {"price_analysis": analysis},
         {"battery_grid_charging": True},
         True,
         set(),
     )
 
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
 
 def test_energy_ledger_does_not_credit_solar_while_the_site_imports(
@@ -4341,17 +4356,23 @@ def test_energy_ledger_does_not_credit_solar_while_the_site_imports(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
 
     # Raw P1 convention: negative is import.
     _solar_intent(coordinator, 3000, grid_power=-3000)
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    assert coordinator.energy_ledger_status == "charged_unattributed"
-    assert coordinator.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert coordinator.ledger_keeper.energy_ledger_status == "charged_unattributed"
+    assert (
+        coordinator.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    )
 
 
 def test_energy_ledger_credits_only_the_solar_the_site_is_not_importing(
@@ -4361,19 +4382,25 @@ def test_energy_ledger_credits_only_the_solar_the_site_is_not_importing(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
 
     # 3 kW allocated while the site imports 1 kW proves only 2 kW of solar.
     _solar_intent(coordinator, 3000, grid_power=-1000)
-    assert coordinator._ledger_charge_intent["power_w"] == pytest.approx(2000)
+    assert coordinator.ledger_keeper._ledger_charge_intent["power_w"] == pytest.approx(
+        2000
+    )
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
 
-    expected = 2.0 * (10 / 60) * coordinator_module._ENERGY_LEDGER_POWER_TOLERANCE
+    expected = 2.0 * (10 / 60) * ledger_keeper._ENERGY_LEDGER_POWER_TOLERANCE
     solar_kwh = sum(
         lot.energy_kwh
-        for lot in coordinator.energy_ledger.lots
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
         if lot.origin is EnergyOrigin.SOLAR
     )
     assert solar_kwh == pytest.approx(expected)
@@ -4389,8 +4416,12 @@ def test_energy_ledger_exports_nothing_while_the_site_exports_and_charges(
     # Raw P1 convention: positive is export.
     _solar_intent(coordinator, 3000, grid_power=2000)
 
-    assert coordinator._ledger_charge_intent["origin"] is EnergyOrigin.SOLAR
-    assert coordinator._ledger_charge_intent["power_w"] == pytest.approx(3000)
+    assert (
+        coordinator.ledger_keeper._ledger_charge_intent["origin"] is EnergyOrigin.SOLAR
+    )
+    assert coordinator.ledger_keeper._ledger_charge_intent["power_w"] == pytest.approx(
+        3000
+    )
 
 
 @pytest.mark.parametrize("grid_power", [None, "unavailable", float("nan"), True])
@@ -4402,7 +4433,7 @@ def test_energy_ledger_does_not_credit_solar_without_a_grid_reading(
 
     _solar_intent(coordinator, 3000, grid_power=grid_power)
 
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
 
 def test_energy_ledger_does_not_credit_solar_during_paid_to_consume_import(
@@ -4413,7 +4444,7 @@ def test_energy_ledger_does_not_credit_solar_during_paid_to_consume_import(
     _movable_time(monkeypatch, now)
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
 
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {
             "price_analysis": _price_analysis(0.10),
             "grid_power": 0.0,
@@ -4427,7 +4458,7 @@ def test_energy_ledger_does_not_credit_solar_during_paid_to_consume_import(
         set(),
     )
 
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
 
 @pytest.mark.parametrize(
@@ -4441,7 +4472,7 @@ def test_energy_ledger_refuses_a_contradicted_charge_command(
     _movable_time(monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc))
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
 
-    coordinator._record_ledger_charge_intent(
+    coordinator.ledger_keeper._record_ledger_charge_intent(
         {"price_analysis": _price_analysis(0.10), "grid_power": 0.0},
         {
             "battery_grid_charging": commanded,
@@ -4451,7 +4482,7 @@ def test_energy_ledger_refuses_a_contradicted_charge_command(
         set(),
     )
 
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
 
 # --- bounded growth over a long run ---------------------------------------
@@ -4465,7 +4496,9 @@ def test_energy_ledger_lot_count_stays_bounded_over_a_long_run(fake_hass, monkey
     config = _base_config()
     config["max_battery_power"] = 5000
     coordinator = _ledger_coordinator(fake_hass, monkeypatch, config)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
 
     soc = 50.0
     for step in range(2000):
@@ -4474,15 +4507,20 @@ def test_energy_ledger_lot_count_stays_bounded_over_a_long_run(fake_hass, monkey
         if step % 3 == 0:
             _grid_intent(coordinator, 0.05 + (step % 96) / 1000)
         elif step % 3 == 1:
-            coordinator._ledger_charge_intent = None
+            coordinator.ledger_keeper._ledger_charge_intent = None
         soc = min(95.0, soc + 0.2) if step % 3 != 2 else max(20.0, soc - 0.1)
         now_ref["value"] += timedelta(minutes=1)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(soc)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(soc)}
+        )
 
-    assert len(coordinator.energy_ledger.lots) <= energy_ledger_module.MAX_LOTS
+    assert (
+        len(coordinator.ledger_keeper.energy_ledger.lots)
+        <= energy_ledger_module.MAX_LOTS
+    )
     # The ledger still accounts for exactly what the batteries hold.
-    assert coordinator.energy_ledger.total_kwh == pytest.approx(
-        20.0 * soc / 100, abs=coordinator_module._ENERGY_LEDGER_TOLERANCE_KWH
+    assert coordinator.ledger_keeper.energy_ledger.total_kwh == pytest.approx(
+        20.0 * soc / 100, abs=ledger_keeper._ENERGY_LEDGER_TOLERANCE_KWH
     )
 
 
@@ -4493,7 +4531,9 @@ async def test_energy_ledger_reloads_after_a_long_run(fake_hass, monkeypatch):
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
 
     soc = 50.0
     for step in range(600):
@@ -4501,19 +4541,21 @@ async def test_energy_ledger_reloads_after_a_long_run(fake_hass, monkeypatch):
         _grid_intent(coordinator, 0.05 + step / 100000)
         soc = min(95.0, soc + 0.05) if step % 4 else max(20.0, soc - 0.02)
         now_ref["value"] += timedelta(minutes=1)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(soc)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(soc)}
+        )
 
-    payload = coordinator._energy_ledger_store.data
+    payload = coordinator.ledger_keeper._energy_ledger_store.data
     assert len(payload["ledger"]["lots"]) > 1
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._energy_ledger_store = _MemoryLedgerStore(payload)
-    await restored._async_load_energy_ledger()
+    restored.ledger_keeper._energy_ledger_store = _MemoryLedgerStore(payload)
+    await restored.ledger_keeper._async_load_energy_ledger()
 
-    assert restored.energy_ledger_status == "restored"
-    assert restored.energy_ledger_initialized is True
-    assert restored.energy_ledger.total_kwh == pytest.approx(
-        coordinator.energy_ledger.total_kwh, abs=1e-3
+    assert restored.ledger_keeper.energy_ledger_status == "restored"
+    assert restored.ledger_keeper.energy_ledger_initialized is True
+    assert restored.ledger_keeper.energy_ledger.total_kwh == pytest.approx(
+        coordinator.ledger_keeper.energy_ledger.total_kwh, abs=1e-3
     )
 
 
@@ -4524,7 +4566,7 @@ async def test_energy_ledger_load_allows_only_the_rounding_it_can_explain(
     """The rounding allowance is bounded by the lot count, not open-ended."""
     lots = [{"origin": "solar", "energy_kwh": 0.5} for _ in range(200)]
     allowance = (
-        coordinator_module._ENERGY_LEDGER_TOLERANCE_KWH
+        ledger_keeper._ENERGY_LEDGER_TOLERANCE_KWH
         + 200 * energy_ledger_module.ENERGY_STORAGE_ROUNDING_KWH
     )
 
@@ -4537,16 +4579,20 @@ async def test_energy_ledger_load_allows_only_the_rounding_it_can_explain(
         }
 
     accepted = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    accepted._energy_ledger_store = _MemoryLedgerStore(_payload(allowance * 0.9))
-    await accepted._async_load_energy_ledger()
+    accepted.ledger_keeper._energy_ledger_store = _MemoryLedgerStore(
+        _payload(allowance * 0.9)
+    )
+    await accepted.ledger_keeper._async_load_energy_ledger()
 
     rejected = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    rejected._energy_ledger_store = _MemoryLedgerStore(_payload(allowance * 2))
-    await rejected._async_load_energy_ledger()
+    rejected.ledger_keeper._energy_ledger_store = _MemoryLedgerStore(
+        _payload(allowance * 2)
+    )
+    await rejected.ledger_keeper._async_load_energy_ledger()
 
-    assert accepted.energy_ledger_status == "restored"
-    assert rejected.energy_ledger_status == "invalid_storage"
-    assert rejected.energy_ledger_initialized is False
+    assert accepted.ledger_keeper.energy_ledger_status == "restored"
+    assert rejected.ledger_keeper.energy_ledger_status == "invalid_storage"
+    assert rejected.ledger_keeper.energy_ledger_initialized is False
 
 
 def test_energy_ledger_discharge_consumes_the_newest_lots_first(fake_hass, monkeypatch):
@@ -4554,15 +4600,21 @@ def test_energy_ledger_discharge_consumes_the_newest_lots_first(fake_hass, monke
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.05)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(55)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(55)}
+    )
 
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    assert coordinator.energy_ledger_status == "discharged"
+    assert coordinator.ledger_keeper.energy_ledger_status == "discharged"
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(10.0), None),
         (EnergyOrigin.GRID, pytest.approx(0.4), pytest.approx(_all_in(0.05))),
@@ -4575,19 +4627,23 @@ def test_energy_ledger_stays_pinned_to_the_observed_inventory(fake_hass, monkeyp
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     # Simulate lost accounting: the ledger now under-reports the real battery.
-    coordinator.energy_ledger.discharge(4.0)
+    coordinator.ledger_keeper.energy_ledger.discharge(4.0)
     _solar_intent(coordinator, 3000)
 
     # The next real movement re-pins the ledger to the observed inventory.
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(51)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(51)}
+    )
 
-    assert coordinator.energy_ledger.total_kwh == pytest.approx(10.2)
+    assert coordinator.ledger_keeper.energy_ledger.total_kwh == pytest.approx(10.2)
     assert sum(
         lot.energy_kwh
-        for lot in coordinator.energy_ledger.lots
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
         if lot.origin is EnergyOrigin.UNKNOWN
     ) == pytest.approx(10.0)
 
@@ -4598,15 +4654,19 @@ def test_energy_ledger_writes_are_coalesced_and_never_immediate(fake_hass, monke
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    store = coordinator._energy_ledger_store
+    store = coordinator.ledger_keeper._energy_ledger_store
 
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(51)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(51)}
+    )
 
     assert store.immediate_saves == 0
     assert store.delayed_saves == 2
-    assert store.last_delay == coordinator_module._ENERGY_LEDGER_SAVE_DELAY_SECONDS
+    assert store.last_delay == ledger_keeper._ENERGY_LEDGER_SAVE_DELAY_SECONDS
 
 
 @pytest.mark.asyncio
@@ -4651,34 +4711,40 @@ async def test_energy_ledger_survives_a_restart_without_replaying_the_intent(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.05)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
-    payload = coordinator._energy_ledger_store.data
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
+    payload = coordinator.ledger_keeper._energy_ledger_store.data
 
     assert "charge_intent" not in payload
     assert "grid_charge_cost" not in payload
     assert "solar_charge_expected" not in payload
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._energy_ledger_store = _MemoryLedgerStore(payload)
-    await restored._async_load_energy_ledger()
+    restored.ledger_keeper._energy_ledger_store = _MemoryLedgerStore(payload)
+    await restored.ledger_keeper._async_load_energy_ledger()
 
-    assert restored.energy_ledger_initialized is True
-    assert restored.energy_ledger_status == "restored"
+    assert restored.ledger_keeper.energy_ledger_initialized is True
+    assert restored.ledger_keeper.energy_ledger_status == "restored"
     assert _lot_tuples(restored) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(10.0), None),
         (EnergyOrigin.GRID, pytest.approx(0.4), pytest.approx(_all_in(0.05))),
     ]
-    assert restored._ledger_charge_intent is None
+    assert restored.ledger_keeper._ledger_charge_intent is None
 
     # Energy that appeared while the process was down has no proven origin.
     now_ref["value"] += timedelta(minutes=5)
-    restored._reconcile_energy_ledger({"battery_details": _full_fleet(60)})
+    restored.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(60)}
+    )
 
-    assert restored.energy_ledger_status == "charged_unattributed"
-    assert restored.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert restored.ledger_keeper.energy_ledger_status == "charged_unattributed"
+    assert restored.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
 
 
 @pytest.mark.asyncio
@@ -4738,13 +4804,13 @@ async def test_energy_ledger_untrusted_storage_starts_uninitialized(
     fake_hass, monkeypatch, payload
 ):
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._energy_ledger_store = _MemoryLedgerStore(payload)
+    coordinator.ledger_keeper._energy_ledger_store = _MemoryLedgerStore(payload)
 
-    await coordinator._async_load_energy_ledger()
+    await coordinator.ledger_keeper._async_load_energy_ledger()
 
-    assert coordinator.energy_ledger_initialized is False
-    assert coordinator.energy_ledger.lots == ()
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper.energy_ledger_initialized is False
+    assert coordinator.ledger_keeper.energy_ledger.lots == ()
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
 
 @pytest.mark.asyncio
@@ -4754,12 +4820,12 @@ async def test_energy_ledger_load_failure_fails_closed(fake_hass, monkeypatch):
             raise OSError("storage unavailable")
 
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._energy_ledger = BatteryEnergyLedger([])
-    coordinator._energy_ledger_store = _FailingStore()
+    coordinator.ledger_keeper._energy_ledger = BatteryEnergyLedger([])
+    coordinator.ledger_keeper._energy_ledger_store = _FailingStore()
 
-    await coordinator._async_load_energy_ledger()
+    await coordinator.ledger_keeper._async_load_energy_ledger()
 
-    assert coordinator.energy_ledger_initialized is False
+    assert coordinator.ledger_keeper.energy_ledger_initialized is False
 
 
 def test_energy_ledger_diagnostics_expose_origins_and_intent(fake_hass, monkeypatch):
@@ -4767,12 +4833,16 @@ def test_energy_ledger_diagnostics_expose_origins_and_intent(fake_hass, monkeypa
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     _grid_intent(coordinator, 0.07)
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(52)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(52)}
+    )
 
-    diagnostics = coordinator.energy_ledger_diagnostics()
+    diagnostics = coordinator.ledger_keeper.energy_ledger_diagnostics()
 
     assert diagnostics["initialized"] is True
     assert diagnostics["status"] == "charged_grid"
@@ -4834,7 +4904,7 @@ def _arbitrage_data(base_time, soc, capacity=10.0, price=120.0, batteries=None):
 
 
 def _enable_arbitrage(coordinator, base_time):
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Arbitrage",
         "expires_at": None,
@@ -4846,15 +4916,19 @@ def _install_ledger(coordinator, lots, total, inventory=None):
     ledger = BatteryEnergyLedger()
     for origin, energy, cost in lots:
         ledger.add(origin, energy, cost)
-    coordinator._energy_ledger = ledger
-    coordinator._ledger_initialized = True
-    coordinator._ledger_last_energy_kwh = total
-    coordinator._ledger_last_observed_at = coordinator_module.dt_util.utcnow()
-    coordinator._ledger_baseline_at = coordinator._ledger_last_observed_at
-    coordinator._ledger_inventory = (
+    coordinator.ledger_keeper._energy_ledger = ledger
+    coordinator.ledger_keeper._ledger_initialized = True
+    coordinator.ledger_keeper._ledger_last_energy_kwh = total
+    coordinator.ledger_keeper._ledger_last_observed_at = (
+        coordinator_module.dt_util.utcnow()
+    )
+    coordinator.ledger_keeper._ledger_baseline_at = (
+        coordinator.ledger_keeper._ledger_last_observed_at
+    )
+    coordinator.ledger_keeper._ledger_inventory = (
         (("sensor.battery_soc_1", 10.0),) if inventory is None else inventory
     )
-    coordinator._ledger_status = "installed"
+    coordinator.ledger_keeper._ledger_status = "installed"
 
 
 def test_arbitrage_export_is_blocked_before_the_ledger_is_initialized(
@@ -5224,8 +5298,10 @@ async def test_full_update_cycle_records_intent_then_attributes_the_next_delta(
     assert _lot_tuples(coordinator) == [
         (EnergyOrigin.UNKNOWN, pytest.approx(10.0), None)
     ]
-    assert coordinator._ledger_charge_intent["origin"] is EnergyOrigin.GRID
-    assert coordinator._ledger_charge_intent["buy_cost"] == pytest.approx(
+    assert (
+        coordinator.ledger_keeper._ledger_charge_intent["origin"] is EnergyOrigin.GRID
+    )
+    assert coordinator.ledger_keeper._ledger_charge_intent["buy_cost"] == pytest.approx(
         _all_in(0.0875)
     )
 
@@ -5319,14 +5395,16 @@ async def test_full_update_cycle_does_not_attribute_a_manual_override_charge(
     )
 
     await coordinator._async_update_data()
-    assert coordinator._ledger_charge_intent is None
+    assert coordinator.ledger_keeper._ledger_charge_intent is None
 
     now_ref["value"] += timedelta(minutes=10)
     fleet["value"] = _full_fleet(52)
     result = await coordinator._async_update_data()
 
     assert result["energy_ledger"]["status"] == "charged_unattributed"
-    assert coordinator.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    assert (
+        coordinator.ledger_keeper.energy_ledger.lots[-1].origin is EnergyOrigin.UNKNOWN
+    )
 
 
 def test_energy_ledger_steady_observation_does_not_schedule_a_write(
@@ -5337,23 +5415,27 @@ def test_energy_ledger_steady_observation_does_not_schedule_a_write(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
-    store = coordinator._energy_ledger_store
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
+    store = coordinator.ledger_keeper._energy_ledger_store
     saves = store.delayed_saves
-    baseline = coordinator._ledger_last_energy_kwh
-    baseline_at = coordinator._ledger_baseline_at
+    baseline = coordinator.ledger_keeper._ledger_last_energy_kwh
+    baseline_at = coordinator.ledger_keeper._ledger_baseline_at
 
     # 0.001% of 20 kWh is 0.0002 kWh, below the quantisation tolerance.
     now_ref["value"] += timedelta(minutes=10)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50.001)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50.001)}
+    )
 
-    assert coordinator.energy_ledger_status == "steady"
+    assert coordinator.ledger_keeper.energy_ledger_status == "steady"
     assert store.delayed_saves == saves
-    assert coordinator._ledger_last_energy_kwh == baseline
-    assert coordinator._ledger_baseline_at == baseline_at
+    assert coordinator.ledger_keeper._ledger_last_energy_kwh == baseline
+    assert coordinator.ledger_keeper._ledger_baseline_at == baseline_at
     # The observation itself is accepted, so an idle battery never ages into
     # the staleness reset while the planner is watching it.
-    assert coordinator._ledger_last_observed_at == now_ref["value"]
+    assert coordinator.ledger_keeper._ledger_last_observed_at == now_ref["value"]
 
 
 def test_energy_ledger_persisted_lots_always_match_the_observation(
@@ -5364,17 +5446,19 @@ def test_energy_ledger_persisted_lots_always_match_the_observation(
         monkeypatch, datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
     )
     coordinator = _ledger_coordinator(fake_hass, monkeypatch)
-    store = coordinator._energy_ledger_store
+    store = coordinator.ledger_keeper._energy_ledger_store
 
     for step, soc in enumerate([50, 55, 52, 52.0005, 61, 40]):
         _grid_intent(coordinator, 0.05 + step / 100)
         now_ref["value"] += timedelta(minutes=5)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(soc)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(soc)}
+        )
         payload = store.data
         total = sum(lot["energy_kwh"] for lot in payload["ledger"]["lots"])
         assert total == pytest.approx(
             payload["observed_energy_kwh"],
-            abs=coordinator_module._ENERGY_LEDGER_TOLERANCE_KWH,
+            abs=ledger_keeper._ENERGY_LEDGER_TOLERANCE_KWH,
         )
 
 

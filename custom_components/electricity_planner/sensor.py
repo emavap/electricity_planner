@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
@@ -24,9 +25,7 @@ except ImportError:
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
-from homeassistant.util import slugify
 
 from .const import (
     CONF_BASE_GRID_SETPOINT,
@@ -35,17 +34,10 @@ from .const import (
     CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
     CONF_FEEDIN_ADJUSTMENT_OFFSET,
     CONF_FEEDIN_PRICE_THRESHOLD,
-    CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-    CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-    CONF_INVERTER_EXPORT_DEADBAND,
     CONF_INVERTER_EXPORT_LIMIT,
-    CONF_MAX_INVERTER_POWER,
     CONF_PHASE_MODE,
-    CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-    CONF_PRICE_ADJUSTMENT_OFFSET,
     CONF_PRICE_THRESHOLD,
     CONF_SIGNIFICANT_SOLAR_THRESHOLD,
-    CONF_SUNNY_FORECAST_THRESHOLD_KWH,
     DEFAULT_BASE_GRID_SETPOINT,
     DEFAULT_BUY_VAT_MULTIPLIER,
     DEFAULT_EMERGENCY_SOC,
@@ -62,18 +54,17 @@ from .const import (
     DEFAULT_MAX_SOC_SUNNY,
     DEFAULT_MONTHLY_PEAK_SAFETY_MARGIN,
     DEFAULT_PHASE_NAMES,
-    DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
-    DEFAULT_PRICE_ADJUSTMENT_OFFSET,
     DEFAULT_PRICE_THRESHOLD,
     DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
     DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
     DOMAIN,
-    INTEGRATION_VERSION,
     PHASE_IDS,
     PHASE_MODE_SINGLE,
     PHASE_MODE_THREE,
 )
+from .convert import optional_float
 from .coordinator import ElectricityPlannerCoordinator
+from .entity_base import ReportEntity, pick
 from .explanation import ATTRIBUTES as EXPLANATION_ATTRIBUTES
 from .explanation import STATES as EXPLANATION_STATES
 from .force_entities import ForceChargeSensor
@@ -83,6 +74,7 @@ from .helpers import (
     is_in_month_peak_transition_window,
     parse_datetime_cached,
 )
+from .prices import BuyPrice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -142,35 +134,21 @@ async def async_setup_entry(
     async_add_entities(entities, False)
 
 
-class ElectricityPlannerSensorBase(CoordinatorEntity, SensorEntity):
+class ElectricityPlannerSensorBase(ReportEntity, SensorEntity):
     """Base class for Electricity Planner sensors."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator)
-        self.entry = entry
-        self._attr_has_entity_name = True
+    _domain = "sensor"
 
-        # Create device identifier with suffix for grouping
-        device_id = f"{entry.entry_id}{device_suffix}"
-        if device_suffix == "_automation":
-            device_name = "Electricity Planner - Automation Controls"
-        elif device_suffix == "_diagnostic":
-            device_name = "Electricity Planner - Diagnostics & Monitoring"
-        else:
-            device_name = "Electricity Planner"
-
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device_id)},
-            "name": device_name,
-            "manufacturer": "Electricity Planner",
-            "model": "Electricity Planner",
-            "sw_version": INTEGRATION_VERSION,
+    def _override(self, key: str) -> dict[str, Any]:
+        """Say whether this value was typed by hand."""
+        override = self._part("manual_overrides").get(key)
+        if override is None:
+            return {"is_overridden": False}
+        return {
+            "is_overridden": True,
+            "override_value": override.get("value"),
+            "override_reason": override.get("reason"),
+            "override_expires_at": override.get("expires_at"),
         }
 
 
@@ -183,17 +161,9 @@ class ChargingDecisionSensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the charging decision sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Charging Recommendation & Reason"
-        self._attr_unique_id = f"{entry.entry_id}_grid_charging_decision"
-        self._attr_icon = "mdi:transmission-tower"
+    _suffix = "grid_charging_decision"
+    _attr_name = "Charging Recommendation & Reason"
+    _attr_icon = "mdi:transmission-tower"
 
     @property
     def native_value(self) -> str:
@@ -201,24 +171,20 @@ class ChargingDecisionSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return "no_data_available"
 
-        battery_grid = self.coordinator.data.get("battery_grid_charging", False)
-        car_grid = self.coordinator.data.get("car_grid_charging", False)
+        battery_grid = self._data.get("battery_grid_charging", False)
+        car_grid = self._data.get("car_grid_charging", False)
 
         if battery_grid and car_grid:
             return "charge_both_from_grid"
         elif battery_grid:
-            battery_reason = self.coordinator.data.get(
-                "battery_grid_charging_reason", ""
-            )
+            battery_reason = self._data.get("battery_grid_charging_reason", "")
             return f"charge_battery: {battery_reason}"
         elif car_grid:
-            car_reason = self.coordinator.data.get("car_grid_charging_reason", "")
+            car_reason = self._data.get("car_grid_charging_reason", "")
             return f"charge_car: {car_reason}"
         else:
             # Show the most relevant reason for not charging
-            battery_reason = self.coordinator.data.get(
-                "battery_grid_charging_reason", ""
-            )
+            battery_reason = self._data.get("battery_grid_charging_reason", "")
             return f"no_charging: {battery_reason}"
 
     @property
@@ -227,26 +193,22 @@ class ChargingDecisionSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {"data_available": False}
 
-        price_data_available = self.coordinator.data.get("price_analysis", {}).get(
-            "data_available", False
-        )
+        price_data_available = self._part("price_analysis").get("data_available", False)
 
         attributes = {
-            "battery_grid_charging": self.coordinator.data.get("battery_grid_charging"),
-            "car_grid_charging": self.coordinator.data.get("car_grid_charging"),
-            "battery_grid_charging_reason": self.coordinator.data.get(
+            "battery_grid_charging": self._data.get("battery_grid_charging"),
+            "car_grid_charging": self._data.get("car_grid_charging"),
+            "battery_grid_charging_reason": self._data.get(
                 "battery_grid_charging_reason"
             ),
-            "car_grid_charging_reason": self.coordinator.data.get(
-                "car_grid_charging_reason"
-            ),
-            "next_evaluation": self.coordinator.data.get("next_evaluation"),
+            "car_grid_charging_reason": self._data.get("car_grid_charging_reason"),
+            "next_evaluation": self._data.get("next_evaluation"),
             "data_available": True,
             "price_data_available": price_data_available,
-            "phase_mode": self.coordinator.data.get("phase_mode", PHASE_MODE_SINGLE),
+            "phase_mode": self._data.get("phase_mode", PHASE_MODE_SINGLE),
         }
 
-        phase_results = self.coordinator.data.get("phase_results") or {}
+        phase_results = self._data.get("phase_results") or {}
         if phase_results:
             attributes["phase_results"] = phase_results
 
@@ -256,102 +218,74 @@ class ChargingDecisionSensor(ElectricityPlannerSensorBase):
 class BatteryAnalysisSensor(ElectricityPlannerSensorBase):
     """Sensor for battery analysis."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the battery analysis sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Battery SOC Average"
-        self._attr_unique_id = f"{entry.entry_id}_battery_analysis"
-        self._attr_icon = "mdi:battery"
-        self._attr_device_class = SensorDeviceClass.BATTERY
-        self._attr_native_unit_of_measurement = "%"
+    _suffix = "battery_analysis"
+    _attr_name = "Battery SOC Average"
+    _attr_icon = "mdi:battery"
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_native_unit_of_measurement = "%"
 
     @property
     def native_value(self) -> float | None:
         """Return the average battery SOC."""
-        if not self.coordinator.data or "battery_analysis" not in self.coordinator.data:
-            return None
-
-        avg_soc = self.coordinator.data["battery_analysis"].get("average_soc")
-        return avg_soc
+        return self._part("battery_analysis").get("average_soc")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes."""
-        if not self.coordinator.data or "battery_analysis" not in self.coordinator.data:
+        if "battery_analysis" not in self._data:
             return {}
 
-        battery_analysis = self.coordinator.data["battery_analysis"]
-        return {
-            "min_soc": battery_analysis.get("min_soc"),
-            "max_soc": battery_analysis.get("max_soc"),
-            "batteries_count": battery_analysis.get("batteries_count"),
-            "batteries_full": battery_analysis.get("batteries_full"),
-            "min_soc_threshold": battery_analysis.get("min_soc_threshold"),
-            "max_soc_threshold": battery_analysis.get("max_soc_threshold"),
-            "remaining_capacity_percent": battery_analysis.get(
-                "remaining_capacity_percent"
-            ),
-        }
+        return pick(
+            self._data["battery_analysis"],
+            "min_soc",
+            "max_soc",
+            "batteries_count",
+            "batteries_full",
+            "min_soc_threshold",
+            "max_soc_threshold",
+            "remaining_capacity_percent",
+        )
 
 
 class PriceAnalysisSensor(ElectricityPlannerSensorBase):
     """Sensor for price analysis."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the price analysis sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Current Electricity Price"
-        self._attr_unique_id = f"{entry.entry_id}_price_analysis"
-        self._attr_icon = "mdi:currency-eur"
-        self._attr_native_unit_of_measurement = "€/kWh"
-        self._attr_device_class = SensorDeviceClass.MONETARY
+    _suffix = "price_analysis"
+    _attr_name = "Current Electricity Price"
+    _attr_icon = "mdi:currency-eur"
+    _attr_native_unit_of_measurement = "€/kWh"
+    _attr_device_class = SensorDeviceClass.MONETARY
 
     @property
     def native_value(self) -> float | None:
         """Return the current electricity price."""
-        if not self.coordinator.data or "price_analysis" not in self.coordinator.data:
-            return None
-
-        current_price = self.coordinator.data["price_analysis"].get("current_price")
-        return current_price
+        return self._part("price_analysis").get("current_price")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes."""
-        if not self.coordinator.data or "price_analysis" not in self.coordinator.data:
+        if "price_analysis" not in self._data:
             return {}
 
-        price_analysis = self.coordinator.data["price_analysis"]
-        return {
-            "highest_price": price_analysis.get("highest_price"),
-            "lowest_price": price_analysis.get("lowest_price"),
-            "next_price": price_analysis.get("next_price"),
-            "raw_current_price": price_analysis.get("raw_current_price"),
-            "raw_highest_price": price_analysis.get("raw_highest_price"),
-            "raw_lowest_price": price_analysis.get("raw_lowest_price"),
-            "raw_next_price": price_analysis.get("raw_next_price"),
-            "price_adjustment_multiplier": price_analysis.get(
-                "price_adjustment_multiplier"
-            ),
-            "price_adjustment_offset": price_analysis.get("price_adjustment_offset"),
-            "transport_cost": price_analysis.get("transport_cost"),
-            "price_threshold": price_analysis.get("price_threshold"),
-            "is_low_price": price_analysis.get("is_low_price"),
-            "is_lowest_price": price_analysis.get("is_lowest_price"),
-            "price_position": price_analysis.get("price_position"),
-            "next_price_higher": price_analysis.get("next_price_higher"),
-            "price_trend_improving": price_analysis.get("price_trend_improving"),
-        }
+        return pick(
+            self._data["price_analysis"],
+            "highest_price",
+            "lowest_price",
+            "next_price",
+            "raw_current_price",
+            "raw_highest_price",
+            "raw_lowest_price",
+            "raw_next_price",
+            "price_adjustment_multiplier",
+            "price_adjustment_offset",
+            "transport_cost",
+            "price_threshold",
+            "is_low_price",
+            "is_lowest_price",
+            "price_position",
+            "next_price_higher",
+            "price_trend_improving",
+        )
 
 
 class PowerAnalysisSensor(ElectricityPlannerSensorBase):
@@ -372,74 +306,49 @@ class PowerAnalysisSensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the power analysis sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Solar Surplus Power"
-        self._attr_unique_id = f"{entry.entry_id}_power_analysis"
-        self._attr_icon = "mdi:transmission-tower"
-        self._attr_native_unit_of_measurement = "W"
-        self._attr_device_class = SensorDeviceClass.POWER
+    _suffix = "power_analysis"
+    _attr_name = "Solar Surplus Power"
+    _attr_icon = "mdi:transmission-tower"
+    _attr_native_unit_of_measurement = "W"
+    _attr_device_class = SensorDeviceClass.POWER
 
     @property
     def native_value(self) -> float | None:
         """Return the solar surplus."""
-        if not self.coordinator.data or "power_analysis" not in self.coordinator.data:
-            return None
-
-        return self.coordinator.data["power_analysis"].get("solar_surplus")
+        return self._part("power_analysis").get("solar_surplus")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes."""
-        if not self.coordinator.data or "power_analysis" not in self.coordinator.data:
+        if "power_analysis" not in self._data:
             return {}
 
-        power_analysis = self.coordinator.data["power_analysis"]
-        attributes = {
-            "solar_production": power_analysis.get("solar_production"),
-            "house_consumption": power_analysis.get("house_consumption"),
-            "house_consumption_without_car": power_analysis.get(
-                "house_consumption_without_car"
-            ),
-            "solar_surplus": power_analysis.get(
-                "solar_surplus"
-            ),  # Available excess for batteries/car/export
-            "car_charging_power": power_analysis.get("car_charging_power"),
-            "has_solar_production": power_analysis.get("has_solar_production"),
-            "has_solar_surplus": power_analysis.get(
-                "has_solar_surplus"
-            ),  # Has available excess solar
-            "significant_solar_surplus": power_analysis.get(
-                "significant_solar_surplus"
-            ),
-            "car_currently_charging": power_analysis.get("car_currently_charging"),
-            "available_surplus_for_batteries": power_analysis.get(
-                "available_surplus_for_batteries"
-            ),
-            "solar_coverage_ratio": power_analysis.get("solar_coverage_ratio"),
-            "has_excess_solar_available": power_analysis.get(
-                "has_excess_solar_available"
-            ),  # Available for any use
-        }
+        attributes = pick(
+            self._data["power_analysis"],
+            "solar_production",
+            "house_consumption",
+            "house_consumption_without_car",
+            "solar_surplus",
+            "car_charging_power",
+            "has_solar_production",
+            "has_solar_surplus",
+            "significant_solar_surplus",
+            "car_currently_charging",
+            "available_surplus_for_batteries",
+            "solar_coverage_ratio",
+            "has_excess_solar_available",
+        )
 
         # Add grid power snapshot (if configured)
-        grid_power = self.coordinator.data.get("grid_power")
+        grid_power = self._data.get("grid_power")
         if grid_power is not None:
             attributes["grid_power"] = grid_power
             attributes["grid_import"] = sensor_grid_import_w(float(grid_power))
             attributes["grid_export"] = sensor_grid_export_w(float(grid_power))
 
         # Expose peak import limiting status
-        attributes["car_peak_limited"] = bool(
-            self.coordinator.data.get("car_peak_limited", False)
-        )
-        peak_threshold = self.coordinator.data.get("car_peak_limit_threshold")
+        attributes["car_peak_limited"] = bool(self._data.get("car_peak_limited", False))
+        peak_threshold = self._data.get("car_peak_limit_threshold")
         if peak_threshold is not None:
             attributes["car_peak_limit_threshold_w"] = peak_threshold
 
@@ -455,19 +364,11 @@ class DataAvailabilitySensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the data availability sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Data Unavailable Duration"
-        self._attr_unique_id = f"{entry.entry_id}_data_unavailable_duration"
-        self._attr_icon = "mdi:database-clock"
-        self._attr_native_unit_of_measurement = "s"
-        self._attr_device_class = SensorDeviceClass.DURATION
+    _suffix = "data_unavailable_duration"
+    _attr_name = "Data Unavailable Duration"
+    _attr_icon = "mdi:database-clock"
+    _attr_native_unit_of_measurement = "s"
+    _attr_device_class = SensorDeviceClass.DURATION
 
     @property
     def native_value(self) -> int | None:
@@ -522,18 +423,10 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the entity status sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Entity Status"
-        self._attr_unique_id = f"{entry.entry_id}_entity_status"
-        self._attr_icon = "mdi:check-network"
-        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+    _suffix = "entity_status"
+    _attr_name = "Entity Status"
+    _attr_icon = "mdi:check-network"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
     def native_value(self) -> str | None:
@@ -541,7 +434,7 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return "unknown"
 
-        entity_status = self.coordinator.data.get("entity_status", {})
+        entity_status = self._part("entity_status")
         summary = entity_status.get("summary", {})
 
         available = summary.get("available", 0)
@@ -562,7 +455,7 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return "mdi:help-network-outline"
 
-        entity_status = self.coordinator.data.get("entity_status", {})
+        entity_status = self._part("entity_status")
         summary = entity_status.get("summary", {})
         unavailable = summary.get("unavailable", 0)
         required_unavailable = summary.get("required_unavailable", [])
@@ -579,7 +472,7 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        entity_status = self.coordinator.data.get("entity_status", {})
+        entity_status = self._part("entity_status")
 
         # Flatten the entity status for easy reading
         attributes = {
@@ -630,19 +523,11 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
 class ChargerLimitSensor(ElectricityPlannerSensorBase):
     """AUTOMATION SENSOR (4/5): Car charger power limit in Watts."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the charger limit sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Car Charger Limit"
-        self._attr_unique_id = f"{entry.entry_id}_charger_limit"
-        self._attr_icon = "mdi:ev-station"
-        self._attr_native_unit_of_measurement = "W"
-        self._attr_device_class = SensorDeviceClass.POWER
+    _suffix = "charger_limit"
+    _attr_name = "Car Charger Limit"
+    _attr_icon = "mdi:ev-station"
+    _attr_native_unit_of_measurement = "W"
+    _attr_device_class = SensorDeviceClass.POWER
 
     @property
     def native_value(self) -> int:
@@ -650,7 +535,7 @@ class ChargerLimitSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return 0
 
-        return self.coordinator.data.get("charger_limit", 0)
+        return self._data.get("charger_limit", 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -659,32 +544,17 @@ class ChargerLimitSensor(ElectricityPlannerSensorBase):
             return {}
 
         attributes = {
-            "charger_limit_reason": self.coordinator.data.get(
-                "charger_limit_reason", ""
-            ),
-            "current_car_power": self.coordinator.data.get("power_analysis", {}).get(
+            "charger_limit_reason": self._data.get("charger_limit_reason", ""),
+            "current_car_power": self._part("power_analysis").get(
                 "car_charging_power", 0
             ),
-            "solar_surplus": self.coordinator.data.get("power_analysis", {}).get(
-                "solar_surplus", 0
+            "solar_surplus": self._part("power_analysis").get("solar_surplus", 0),
+            "car_currently_charging": self._part("power_analysis").get(
+                "car_currently_charging", False
             ),
-            "car_currently_charging": self.coordinator.data.get(
-                "power_analysis", {}
-            ).get("car_currently_charging", False),
         }
 
-        # Add override status
-        manual_overrides = self.coordinator.data.get("manual_overrides", {})
-        if "charger_limit" in manual_overrides:
-            override_info = manual_overrides["charger_limit"]
-            attributes["is_overridden"] = True
-            attributes["override_value"] = override_info.get("value")
-            attributes["override_reason"] = override_info.get("reason")
-            attributes["override_expires_at"] = override_info.get("expires_at")
-        else:
-            attributes["is_overridden"] = False
-
-        return attributes
+        return attributes | self._override("charger_limit")
 
 
 class CarReadyPlanSensor(ElectricityPlannerSensorBase):
@@ -717,21 +587,12 @@ class CarReadyPlanSensor(ElectricityPlannerSensorBase):
     # These change with every reading; the state and its reason are kept.
     _unrecorded_attributes = frozenset(_ATTRIBUTES) - {"reason", "ready_at"}
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the plan sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Car Ready Plan"
-        self._attr_unique_id = f"{entry.entry_id}_car_ready_plan"
-        slug = slugify(entry.title or "electricity_planner")
-        self.entity_id = f"sensor.{slug}_car_ready_plan"
-        self._attr_icon = "mdi:car-clock"
-        self._attr_device_class = SensorDeviceClass.ENUM
-        self._attr_options = list(self._STATES)
+    _suffix = "car_ready_plan"
+    _attr_name = "Car Ready Plan"
+    _slug = "car_ready_plan"
+    _attr_icon = "mdi:car-clock"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(_STATES)
 
     @property
     def _plan(self) -> dict[str, Any]:
@@ -757,21 +618,12 @@ class PlanSensor(ElectricityPlannerSensorBase):
     # Only the state is kept in the history.
     _unrecorded_attributes = frozenset(EXPLANATION_ATTRIBUTES)
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the explanation sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Plan"
-        self._attr_unique_id = f"{entry.entry_id}_plan"
-        slug = slugify(entry.title or "electricity_planner")
-        self.entity_id = f"sensor.{slug}_plan"
-        self._attr_icon = "mdi:text-box-check-outline"
-        self._attr_device_class = SensorDeviceClass.ENUM
-        self._attr_options = list(EXPLANATION_STATES)
+    _suffix = "plan"
+    _attr_name = "Plan"
+    _slug = "plan"
+    _attr_icon = "mdi:text-box-check-outline"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(EXPLANATION_STATES)
 
     @property
     def _explanation(self) -> dict[str, Any]:
@@ -791,19 +643,11 @@ class PlanSensor(ElectricityPlannerSensorBase):
 class GridSetpointSensor(ElectricityPlannerSensorBase):
     """AUTOMATION SENSOR (5/5): Grid power setpoint in Watts."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the grid setpoint sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Grid Setpoint"
-        self._attr_unique_id = f"{entry.entry_id}_grid_setpoint"
-        self._attr_icon = "mdi:transmission-tower"
-        self._attr_native_unit_of_measurement = "W"
-        self._attr_device_class = SensorDeviceClass.POWER
+    _suffix = "grid_setpoint"
+    _attr_name = "Grid Setpoint"
+    _attr_icon = "mdi:transmission-tower"
+    _attr_native_unit_of_measurement = "W"
+    _attr_device_class = SensorDeviceClass.POWER
 
     @property
     def native_value(self) -> int:
@@ -811,7 +655,7 @@ class GridSetpointSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return 0
 
-        return self.coordinator.data.get("grid_setpoint", 0)
+        return self._data.get("grid_setpoint", 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -819,7 +663,7 @@ class GridSetpointSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        monthly_peak = self.coordinator.data.get("monthly_grid_peak", 0)
+        monthly_peak = self._data.get("monthly_grid_peak", 0)
         base_grid_setpoint = self.coordinator.config.get(
             CONF_BASE_GRID_SETPOINT, DEFAULT_BASE_GRID_SETPOINT
         )
@@ -838,29 +682,19 @@ class GridSetpointSensor(ElectricityPlannerSensorBase):
         max_grid_setpoint = peak_based_grid_setpoint
 
         attributes = {
-            "grid_setpoint_reason": self.coordinator.data.get(
-                "grid_setpoint_reason", ""
-            ),
-            "charger_limit": self.coordinator.data.get("charger_limit", 0),
-            "current_car_power": self.coordinator.data.get("power_analysis", {}).get(
+            "grid_setpoint_reason": self._data.get("grid_setpoint_reason", ""),
+            "charger_limit": self._data.get("charger_limit", 0),
+            "current_car_power": self._part("power_analysis").get(
                 "car_charging_power", 0
             ),
-            "solar_surplus": self.coordinator.data.get("power_analysis", {}).get(
-                "solar_surplus", 0
-            ),
-            "battery_average_soc": self.coordinator.data.get(
-                "battery_analysis", {}
-            ).get("average_soc", 0),
-            "arbitrage_mode_active": self.coordinator.data.get(
-                "arbitrage_mode_active", False
-            ),
-            "arbitrage_mode_export_power": self.coordinator.data.get(
+            "solar_surplus": self._part("power_analysis").get("solar_surplus", 0),
+            "battery_average_soc": self._part("battery_analysis").get("average_soc", 0),
+            "arbitrage_mode_active": self._data.get("arbitrage_mode_active", False),
+            "arbitrage_mode_export_power": self._data.get(
                 "arbitrage_mode_export_power", 0
             ),
             "arbitrage_mode_configured_export_cap_w": (
-                self.coordinator.data.get("arbitrage_mode_plan", {}).get(
-                    "configured_export_cap_w"
-                )
+                self._part("arbitrage_mode_plan").get("configured_export_cap_w")
             ),
             "monthly_grid_peak": monthly_peak,
             "applied_monthly_grid_peak": applied_monthly_peak,
@@ -871,11 +705,9 @@ class GridSetpointSensor(ElectricityPlannerSensorBase):
             "max_grid_setpoint": max_grid_setpoint,
         }
 
-        attributes["phase_mode"] = self.coordinator.data.get(
-            "phase_mode", PHASE_MODE_SINGLE
-        )
+        attributes["phase_mode"] = self._data.get("phase_mode", PHASE_MODE_SINGLE)
 
-        phase_results = self.coordinator.data.get("phase_results") or {}
+        phase_results = self._data.get("phase_results") or {}
         if phase_results:
             attributes["phase_results"] = phase_results
             attributes["phase_grid_setpoints"] = {
@@ -887,22 +719,15 @@ class GridSetpointSensor(ElectricityPlannerSensorBase):
                 for phase, result in phase_results.items()
             }
 
-        # Add override status
-        manual_overrides = self.coordinator.data.get("manual_overrides", {})
-        if "grid_setpoint" in manual_overrides:
-            override_info = manual_overrides["grid_setpoint"]
-            attributes["is_overridden"] = True
-            attributes["override_value"] = override_info.get("value")
-            attributes["override_reason"] = override_info.get("reason")
-            attributes["override_expires_at"] = override_info.get("expires_at")
-        else:
-            attributes["is_overridden"] = False
-
-        return attributes
+        return attributes | self._override("grid_setpoint")
 
 
 class PhaseGridSetpointSensor(ElectricityPlannerSensorBase):
     """AUTOMATION SENSOR: Per-phase grid power setpoint in Watts."""
+
+    _attr_icon = "mdi:transmission-tower"
+    _attr_native_unit_of_measurement = "W"
+    _attr_device_class = SensorDeviceClass.POWER
 
     def __init__(
         self,
@@ -912,14 +737,11 @@ class PhaseGridSetpointSensor(ElectricityPlannerSensorBase):
         device_suffix: str = "",
     ) -> None:
         """Initialize the phase grid setpoint sensor."""
-        super().__init__(coordinator, entry, device_suffix)
         self._phase_id = phase_id
         self._phase_label = DEFAULT_PHASE_NAMES.get(phase_id, phase_id)
+        self._suffix = f"grid_setpoint_{phase_id}"
         self._attr_name = f"Grid Setpoint {self._phase_label}"
-        self._attr_unique_id = f"{entry.entry_id}_grid_setpoint_{phase_id}"
-        self._attr_icon = "mdi:transmission-tower"
-        self._attr_native_unit_of_measurement = "W"
-        self._attr_device_class = SensorDeviceClass.POWER
+        super().__init__(coordinator, entry, device_suffix)
 
     @property
     def native_value(self) -> int:
@@ -927,7 +749,7 @@ class PhaseGridSetpointSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return 0
 
-        phase_results = self.coordinator.data.get("phase_results") or {}
+        phase_results = self._data.get("phase_results") or {}
         phase_result = phase_results.get(self._phase_id) or {}
         return int(phase_result.get("grid_setpoint", 0) or 0)
 
@@ -937,16 +759,16 @@ class PhaseGridSetpointSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        phase_results = self.coordinator.data.get("phase_results") or {}
+        phase_results = self._data.get("phase_results") or {}
         phase_result = phase_results.get(self._phase_id) or {}
-        phase_details = self.coordinator.data.get("phase_details") or {}
+        phase_details = self._data.get("phase_details") or {}
         details = phase_details.get(self._phase_id) or {}
         grid_components = phase_result.get("grid_components") or {}
 
         return {
             "phase_id": self._phase_id,
             "phase_name": details.get("name", self._phase_label),
-            "aggregate_grid_setpoint": self.coordinator.data.get("grid_setpoint", 0),
+            "aggregate_grid_setpoint": self._data.get("grid_setpoint", 0),
             "actual_grid_power": details.get("grid_power"),
             "battery_component": grid_components.get("battery", 0),
             "car_component": grid_components.get("car", 0),
@@ -974,19 +796,11 @@ class InverterDeratingTargetSensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the inverter derating target sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Inverter Derating Target"
-        self._attr_unique_id = f"{entry.entry_id}_inverter_derating_target"
-        self._attr_icon = "mdi:solar-power-variant-outline"
-        self._attr_native_unit_of_measurement = "W"
-        self._attr_device_class = SensorDeviceClass.POWER
+    _suffix = "inverter_derating_target"
+    _attr_name = "Inverter Derating Target"
+    _attr_icon = "mdi:solar-power-variant-outline"
+    _attr_native_unit_of_measurement = "W"
+    _attr_device_class = SensorDeviceClass.POWER
 
     @property
     def native_value(self) -> int | None:
@@ -994,7 +808,7 @@ class InverterDeratingTargetSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return None
 
-        return self.coordinator.data.get("inverter_derating_target")
+        return self._data.get("inverter_derating_target")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -1003,20 +817,16 @@ class InverterDeratingTargetSensor(ElectricityPlannerSensorBase):
             return {}
 
         return {
-            "inverter_derating_reason": self.coordinator.data.get(
-                "inverter_derating_reason", ""
-            ),
-            "inverter_derating_alarm": self.coordinator.data.get(
-                "inverter_derating_alarm", False
-            ),
-            "inverter_derating_alarm_reason": self.coordinator.data.get(
+            "inverter_derating_reason": self._data.get("inverter_derating_reason", ""),
+            "inverter_derating_alarm": self._data.get("inverter_derating_alarm", False),
+            "inverter_derating_alarm_reason": self._data.get(
                 "inverter_derating_alarm_reason", ""
             ),
-            "feedin_allowed": self.coordinator.data.get("feedin_solar", False),
-            "feedin_reason": self.coordinator.data.get("feedin_solar_reason", ""),
-            "grid_power": self.coordinator.data.get("grid_power"),
-            "solar_production": self.coordinator.data.get("solar_production"),
-            "house_consumption": self.coordinator.data.get("house_consumption"),
+            "feedin_allowed": self._data.get("feedin_solar", False),
+            "feedin_reason": self._data.get("feedin_solar_reason", ""),
+            "grid_power": self._data.get("grid_power"),
+            "solar_production": self._data.get("solar_production"),
+            "house_consumption": self._data.get("house_consumption"),
             "export_limit_w": self.coordinator.config.get(
                 CONF_INVERTER_EXPORT_LIMIT, DEFAULT_INVERTER_EXPORT_LIMIT
             ),
@@ -1046,18 +856,9 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the decision diagnostics sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Decision Diagnostics"
-        self._attr_unique_id = f"{entry.entry_id}_decision_diagnostics"
-        self._attr_icon = "mdi:bug-check"
-        self._attr_native_unit_of_measurement = None
+    _suffix = "decision_diagnostics"
+    _attr_name = "Decision Diagnostics"
+    _attr_icon = "mdi:bug-check"
 
     @property
     def native_value(self) -> str:
@@ -1065,8 +866,8 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return "no_data"
 
-        battery_charging = self.coordinator.data.get("battery_grid_charging", False)
-        car_charging = self.coordinator.data.get("car_grid_charging", False)
+        battery_charging = self._data.get("battery_grid_charging", False)
+        car_charging = self._data.get("car_grid_charging", False)
 
         if battery_charging and car_charging:
             return "charging_both"
@@ -1083,239 +884,165 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {"error": "No coordinator data available"}
 
-        # Get all analysis data
-        price_analysis = self.coordinator.data.get("price_analysis", {})
-        battery_analysis = self.coordinator.data.get("battery_analysis", {})
-        power_analysis = self.coordinator.data.get("power_analysis", {})
-        power_allocation = self.coordinator.data.get("power_allocation", {})
-        self.coordinator.data.get("solar_analysis", {})
-        time_context = self.coordinator.data.get("time_context", {})
-        phase_results = self.coordinator.data.get("phase_results", {})
+        price = self._part("price_analysis")
+        battery = self._part("battery_analysis")
+        power = self._part("power_analysis")
+        allocation = self._part("power_allocation")
+        config = self.coordinator.config
+        phase_results = self._part("phase_results")
         phase_grid_setpoints = {
             phase: result.get("grid_setpoint", 0)
             for phase, result in phase_results.items()
         }
 
-        # Configuration values (for validation)
-        config = self.coordinator.config
-
         return {
-            # Main decisions
             "decisions": {
-                "battery_grid_charging": self.coordinator.data.get(
-                    "battery_grid_charging", False
+                **pick(
+                    self._data,
+                    battery_grid_charging=False,
+                    car_grid_charging=False,
+                    feedin_solar=False,
+                    arbitrage_mode_enabled=False,
+                    arbitrage_mode_active=False,
+                    manual_overrides={},
                 ),
-                "car_grid_charging": self.coordinator.data.get(
-                    "car_grid_charging", False
-                ),
-                "feedin_solar": self.coordinator.data.get("feedin_solar", False),
-                "arbitrage_mode_enabled": self.coordinator.data.get(
-                    "arbitrage_mode_enabled", False
-                ),
-                "arbitrage_mode_active": self.coordinator.data.get(
-                    "arbitrage_mode_active", False
-                ),
-                "battery_reason": self.coordinator.data.get(
-                    "battery_grid_charging_reason", ""
-                ),
-                "car_reason": self.coordinator.data.get("car_grid_charging_reason", ""),
-                "feedin_reason": self.coordinator.data.get("feedin_solar_reason", ""),
-                "arbitrage_reason": self.coordinator.data.get(
-                    "arbitrage_mode_reason", ""
-                ),
+                "battery_reason": self._data.get("battery_grid_charging_reason", ""),
+                "car_reason": self._data.get("car_grid_charging_reason", ""),
+                "feedin_reason": self._data.get("feedin_solar_reason", ""),
+                "arbitrage_reason": self._data.get("arbitrage_mode_reason", ""),
                 "phase_grid_setpoints": phase_grid_setpoints,
-                "manual_overrides": self.coordinator.data.get("manual_overrides", {}),
             },
-            # Strategy evaluation order
-            "strategy_trace": self.coordinator.data.get("strategy_trace", []),
-            "forecast_summary": self.coordinator.data.get("forecast_summary", {}),
-            # Power outputs
             "power_outputs": {
-                "charger_limit": self.coordinator.data.get("charger_limit", 0),
-                "grid_setpoint": self.coordinator.data.get("grid_setpoint", 0),
-                "inverter_derating_target": self.coordinator.data.get(
-                    "inverter_derating_target", 0
-                ),
-                "charger_limit_reason": self.coordinator.data.get(
-                    "charger_limit_reason", ""
-                ),
-                "grid_setpoint_reason": self.coordinator.data.get(
-                    "grid_setpoint_reason", ""
-                ),
-                "inverter_derating_reason": self.coordinator.data.get(
-                    "inverter_derating_reason", ""
-                ),
-                "inverter_derating_alarm": self.coordinator.data.get(
-                    "inverter_derating_alarm", False
-                ),
-                "inverter_derating_alarm_reason": self.coordinator.data.get(
-                    "inverter_derating_alarm_reason", ""
-                ),
-                "arbitrage_mode_plan": self.coordinator.data.get(
-                    "arbitrage_mode_plan", {}
-                ),
-                "grid_components": self.coordinator.data.get("grid_components", {}),
-                "phase_mode": self.coordinator.data.get(
-                    "phase_mode", PHASE_MODE_SINGLE
+                **pick(
+                    self._data,
+                    charger_limit=0,
+                    grid_setpoint=0,
+                    inverter_derating_target=0,
+                    charger_limit_reason="",
+                    grid_setpoint_reason="",
+                    inverter_derating_reason="",
+                    inverter_derating_alarm=False,
+                    inverter_derating_alarm_reason="",
+                    arbitrage_mode_plan={},
+                    grid_components={},
+                    phase_mode=PHASE_MODE_SINGLE,
                 ),
                 "phase_results": phase_results,
                 "phase_grid_setpoints": phase_grid_setpoints,
             },
-            "phase_details": self.coordinator.data.get("phase_details", {}),
-            "phase_capacity_map": self.coordinator.data.get("phase_capacity_map", {}),
-            "phase_batteries": self.coordinator.data.get("phase_batteries", {}),
-            # Price analysis (for validation)
+            **pick(
+                self._data,
+                strategy_trace=[],
+                forecast_summary={},
+                phase_details={},
+                phase_capacity_map={},
+                phase_batteries={},
+            ),
             "price_analysis": {
-                "current_price": price_analysis.get("current_price"),
-                "highest_price": price_analysis.get("highest_price"),
-                "lowest_price": price_analysis.get("lowest_price"),
-                "next_price": price_analysis.get("next_price"),
-                "raw_current_price": price_analysis.get("raw_current_price"),
-                "raw_highest_price": price_analysis.get("raw_highest_price"),
-                "raw_lowest_price": price_analysis.get("raw_lowest_price"),
-                "raw_next_price": price_analysis.get("raw_next_price"),
-                "price_adjustment_multiplier": price_analysis.get(
-                    "price_adjustment_multiplier"
+                **pick(
+                    price,
+                    "current_price",
+                    "highest_price",
+                    "lowest_price",
+                    "next_price",
+                    "raw_current_price",
+                    "raw_highest_price",
+                    "raw_lowest_price",
+                    "raw_next_price",
+                    "price_adjustment_multiplier",
+                    "price_adjustment_offset",
+                    "price_threshold",
+                    "price_position",
+                    is_low_price=False,
+                    significant_price_drop=False,
+                    data_available=False,
                 ),
-                "price_adjustment_offset": price_analysis.get(
-                    "price_adjustment_offset"
-                ),
-                "price_threshold": price_analysis.get("price_threshold"),
-                "average_threshold": self.coordinator.data.get("average_threshold"),
-                "battery_stable_threshold": self.coordinator.data.get(
-                    "battery_stable_threshold"
-                ),
-                "battery_effective_threshold": self.coordinator.data.get(
-                    "battery_effective_threshold"
-                ),
-                "is_low_price": price_analysis.get("is_low_price", False),
-                "price_position": price_analysis.get("price_position"),
-                "significant_price_drop": price_analysis.get(
-                    "significant_price_drop", False
-                ),
-                "data_available": price_analysis.get("data_available", False),
-            },
-            # Battery analysis (for validation)
-            "battery_analysis": {
-                "average_soc": battery_analysis.get("average_soc"),
-                "min_soc": battery_analysis.get("min_soc"),
-                "max_soc": battery_analysis.get("max_soc"),
-                "batteries_count": battery_analysis.get("batteries_count", 0),
-                "batteries_full": battery_analysis.get("batteries_full", False),
-                "batteries_available": battery_analysis.get(
-                    "batteries_available", True
-                ),
-                "soc_hold_active": battery_analysis.get("soc_hold_active", False),
-                "soc_held_entity_ids": battery_analysis.get("soc_held_entity_ids", []),
-                "min_soc_threshold": battery_analysis.get("min_soc_threshold"),
-                "max_soc_threshold": battery_analysis.get("max_soc_threshold"),
-            },
-            # Power analysis (for validation)
-            "power_analysis": {
-                "solar_surplus": power_analysis.get("solar_surplus"),
-                "car_charging_power": power_analysis.get("car_charging_power"),
-                "has_solar_surplus": power_analysis.get("has_solar_surplus", False),
-                "significant_solar_surplus": power_analysis.get(
-                    "significant_solar_surplus", False
-                ),
-                "car_currently_charging": power_analysis.get(
-                    "car_currently_charging", False
+                **pick(
+                    self._data,
+                    "average_threshold",
+                    "battery_stable_threshold",
+                    "battery_effective_threshold",
                 ),
             },
-            # Power allocation (critical for validation)
-            "power_allocation": {
-                "solar_for_batteries": power_allocation.get("solar_for_batteries", 0),
-                "solar_for_car": power_allocation.get("solar_for_car", 0),
-                "car_current_solar_usage": power_allocation.get(
-                    "car_current_solar_usage", 0
-                ),
-                "remaining_solar": power_allocation.get("remaining_solar", 0),
-                "total_allocated": power_allocation.get("total_allocated", 0),
-                "allocation_reason": power_allocation.get("allocation_reason", ""),
-            },
-            # Time context (for validation)
-            "time_context": {
-                "current_hour": time_context.get("current_hour"),
-            },
-            # Configuration values (for validation)
+            "battery_analysis": pick(
+                battery,
+                "average_soc",
+                "min_soc",
+                "max_soc",
+                "min_soc_threshold",
+                "max_soc_threshold",
+                batteries_count=0,
+                batteries_full=False,
+                batteries_available=True,
+                soc_hold_active=False,
+                soc_held_entity_ids=[],
+            ),
+            "power_analysis": pick(
+                power,
+                "solar_surplus",
+                "car_charging_power",
+                has_solar_surplus=False,
+                significant_solar_surplus=False,
+                car_currently_charging=False,
+            ),
+            "power_allocation": pick(
+                allocation,
+                solar_for_batteries=0,
+                solar_for_car=0,
+                car_current_solar_usage=0,
+                remaining_solar=0,
+                total_allocated=0,
+                allocation_reason="",
+            ),
+            "time_context": pick(self._part("time_context"), "current_hour"),
             "configured_limits": {
                 "emergency_soc": config.get("emergency_soc_threshold", 15),
-                "max_battery_power": config.get("max_battery_power", 3000),
-                "max_car_power": config.get("max_car_power", 11000),
-                "max_grid_power": config.get("max_grid_power", 15000),
-                "max_inverter_power": config.get(
-                    CONF_MAX_INVERTER_POWER, DEFAULT_MAX_INVERTER_POWER
-                ),
-                "min_car_charging_threshold": config.get(
-                    "min_car_charging_threshold", 100
-                ),
-                "min_car_charging_duration": config.get("min_car_charging_duration", 2),
-                "predictive_charging_min_soc": config.get(
-                    "predictive_charging_min_soc", 30
-                ),
-                "significant_solar_threshold": config.get(
-                    "significant_solar_threshold", 1000
-                ),
-                "price_threshold": config.get("price_threshold", 0.15),
-                "feedin_price_threshold": config.get("feedin_price_threshold", 0.05),
-                "inverter_export_limit": config.get(
-                    CONF_INVERTER_EXPORT_LIMIT, DEFAULT_INVERTER_EXPORT_LIMIT
-                ),
-                "inverter_export_deadband": config.get(
-                    CONF_INVERTER_EXPORT_DEADBAND, DEFAULT_INVERTER_EXPORT_DEADBAND
-                ),
-                "inverter_derating_unused_release_minutes": config.get(
-                    CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                    DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                ),
-                "inverter_derating_soc_bypass_threshold": config.get(
-                    CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                    DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                ),
-                "max_soc_threshold": config.get("max_soc_threshold", DEFAULT_MAX_SOC),
-                "max_soc_threshold_sunny": config.get(
-                    "max_soc_threshold_sunny", DEFAULT_MAX_SOC_SUNNY
-                ),
-                "max_soc_threshold_solar": config.get(
-                    "max_soc_threshold_solar", DEFAULT_MAX_SOC_SOLAR
-                ),
-                "sunny_forecast_threshold_kwh": config.get(
-                    CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-                    DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
+                **pick(
+                    config,
+                    max_battery_power=3000,
+                    max_car_power=11000,
+                    max_grid_power=15000,
+                    max_inverter_power=DEFAULT_MAX_INVERTER_POWER,
+                    min_car_charging_threshold=100,
+                    min_car_charging_duration=2,
+                    predictive_charging_min_soc=30,
+                    significant_solar_threshold=1000,
+                    price_threshold=0.15,
+                    feedin_price_threshold=0.05,
+                    inverter_export_limit=DEFAULT_INVERTER_EXPORT_LIMIT,
+                    inverter_export_deadband=DEFAULT_INVERTER_EXPORT_DEADBAND,
+                    inverter_derating_unused_release_minutes=(
+                        DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES
+                    ),
+                    inverter_derating_soc_bypass_threshold=(
+                        DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD
+                    ),
+                    max_soc_threshold=DEFAULT_MAX_SOC,
+                    max_soc_threshold_sunny=DEFAULT_MAX_SOC_SUNNY,
+                    max_soc_threshold_solar=DEFAULT_MAX_SOC_SOLAR,
+                    sunny_forecast_threshold_kwh=DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
                 ),
             },
-            # Solar forecast / sunny day status
             "solar_forecast": {
-                "sunny_day_active": self.coordinator.data.get(
-                    "sunny_day_active", False
-                ),
-                "solar_forecast_kwh": self.coordinator.data.get(
-                    "solar_forecast_production"
-                ),
-                "solar_forecast_source": self.coordinator.data.get(
-                    "solar_forecast_source"
-                ),
-                "solar_forecast_entity": config.get("solar_forecast_entity"),
-                "solar_forecast_today_entity": config.get(
-                    "solar_forecast_today_entity"
-                ),
+                "solar_forecast_kwh": self._data.get("solar_forecast_production"),
+                **pick(self._data, "solar_forecast_source", sunny_day_active=False),
+                **pick(config, "solar_forecast_entity", "solar_forecast_today_entity"),
             },
-            # Validation flags (for quick problem identification)
+            # For quick problem identification
             "validation_flags": {
-                "price_data_valid": price_analysis.get("data_available", False),
-                "battery_data_valid": battery_analysis.get("batteries_available", True),
-                "power_allocation_valid": power_allocation.get("total_allocated", 0)
-                <= power_analysis.get("solar_surplus", 0),
+                "price_data_valid": price.get("data_available", False),
+                "battery_data_valid": battery.get("batteries_available", True),
+                "power_allocation_valid": allocation.get("total_allocated", 0)
+                <= power.get("solar_surplus", 0),
                 "emergency_override_active": self._check_emergency_override(
-                    battery_analysis, config
+                    battery, config
                 ),
                 "predictive_logic_active": self._check_predictive_logic(
-                    price_analysis, battery_analysis, config
+                    price, battery, config
                 ),
             },
-            # Last update
-            "last_evaluation": self.coordinator.data.get("evaluated_at"),
-            "next_evaluation": self.coordinator.data.get("next_evaluation"),
+            "last_evaluation": self._data.get("evaluated_at"),
+            "next_evaluation": self._data.get("next_evaluation"),
         }
 
     def _check_emergency_override(self, battery_analysis: dict, config: dict) -> bool:
@@ -1354,25 +1081,17 @@ class ForecastInsightsSensor(ElectricityPlannerSensorBase):
         }
     )
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the forecast sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Price Forecast Insights"
-        self._attr_unique_id = f"{entry.entry_id}_forecast_insights"
-        self._attr_icon = "mdi:chart-line"
-        self._attr_native_unit_of_measurement = "€/kWh"
+    _suffix = "forecast_insights"
+    _attr_name = "Price Forecast Insights"
+    _attr_icon = "mdi:chart-line"
+    _attr_native_unit_of_measurement = "€/kWh"
 
     @property
     def native_value(self) -> float | None:
         """Return the cheapest upcoming interval price."""
         if not self.coordinator.data:
             return None
-        summary = self.coordinator.data.get("forecast_summary")
+        summary = self._data.get("forecast_summary")
         if not summary or not summary.get("available"):
             return None
         return summary.get("cheapest_interval_price")
@@ -1382,7 +1101,7 @@ class ForecastInsightsSensor(ElectricityPlannerSensorBase):
         """Return detailed forecast data."""
         if not self.coordinator.data:
             return {}
-        summary = self.coordinator.data.get("forecast_summary")
+        summary = self._data.get("forecast_summary")
         if not summary:
             return {}
         return summary.copy()
@@ -1391,19 +1110,10 @@ class ForecastInsightsSensor(ElectricityPlannerSensorBase):
 class PriceThresholdSensor(ElectricityPlannerSensorBase):
     """Sensor displaying the configured price threshold for charging decisions."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the price threshold sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Price Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_price_threshold"
-        self._attr_icon = "mdi:currency-eur"
-        self._attr_device_class = None
-        self._attr_native_unit_of_measurement = "€/kWh"
+    _suffix = "price_threshold"
+    _attr_name = "Price Threshold"
+    _attr_icon = "mdi:currency-eur"
+    _attr_native_unit_of_measurement = "€/kWh"
 
     @property
     def native_value(self) -> float:
@@ -1418,9 +1128,7 @@ class PriceThresholdSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        current_price = self.coordinator.data.get("price_analysis", {}).get(
-            "current_price"
-        )
+        current_price = self._part("price_analysis").get("current_price")
         threshold = self.native_value
 
         return {
@@ -1429,13 +1137,11 @@ class PriceThresholdSensor(ElectricityPlannerSensorBase):
                 "ceilings are exposed separately and other charging guards still apply"
             ),
             "configured_threshold": threshold,
-            "resolved_price_threshold": self.coordinator.data.get(
-                "price_analysis", {}
-            ).get("price_threshold"),
-            "battery_stable_threshold": self.coordinator.data.get(
-                "battery_stable_threshold"
+            "resolved_price_threshold": self._part("price_analysis").get(
+                "price_threshold"
             ),
-            "battery_effective_threshold": self.coordinator.data.get(
+            "battery_stable_threshold": self._data.get("battery_stable_threshold"),
+            "battery_effective_threshold": self._data.get(
                 "battery_effective_threshold"
             ),
             "current_price": current_price,
@@ -1453,19 +1159,10 @@ class PriceThresholdSensor(ElectricityPlannerSensorBase):
 class FeedinPriceThresholdSensor(ElectricityPlannerSensorBase):
     """Sensor displaying the configured feed-in price threshold."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the feed-in price threshold sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Feed-in Price Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_feedin_price_threshold"
-        self._attr_icon = "mdi:solar-power"
-        self._attr_device_class = None
-        self._attr_native_unit_of_measurement = "€/kWh"
+    _suffix = "feedin_price_threshold"
+    _attr_name = "Feed-in Price Threshold"
+    _attr_icon = "mdi:solar-power"
+    _attr_native_unit_of_measurement = "€/kWh"
 
     @property
     def native_value(self) -> float:
@@ -1480,7 +1177,7 @@ class FeedinPriceThresholdSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        effective_price = self.coordinator.data.get("feedin_effective_price")
+        effective_price = self._data.get("feedin_effective_price")
         threshold = self.native_value
 
         return {
@@ -1495,32 +1192,25 @@ class FeedinPriceThresholdSensor(ElectricityPlannerSensorBase):
                 if effective_price is not None
                 else None
             ),
-            "feedin_enabled": self.coordinator.data.get("feedin_solar", False),
+            "feedin_enabled": self._data.get("feedin_solar", False),
         }
 
 
 class FeedinPriceSensor(ElectricityPlannerSensorBase):
     """Sensor showing the effective feed-in price used for decisions."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Current Feed-in Price"
-        self._attr_unique_id = f"{entry.entry_id}_feedin_price"
-        self._attr_icon = "mdi:solar-power"
-        self._attr_device_class = SensorDeviceClass.MONETARY
-        self._attr_native_unit_of_measurement = "€/kWh"
+    _suffix = "feedin_price"
+    _attr_name = "Current Feed-in Price"
+    _attr_icon = "mdi:solar-power"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = "€/kWh"
 
     @property
     def native_value(self) -> float | None:
         """Return the effective feed-in price (after adjustments)."""
         if not self.coordinator.data:
             return None
-        return self.coordinator.data.get("feedin_effective_price")
+        return self._data.get("feedin_effective_price")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -1528,8 +1218,8 @@ class FeedinPriceSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        price_analysis = self.coordinator.data.get("price_analysis", {})
-        power_allocation = self.coordinator.data.get("power_allocation", {})
+        price_analysis = self._part("price_analysis")
+        power_allocation = self._part("power_allocation")
 
         return {
             "raw_market_price": price_analysis.get("raw_current_price"),
@@ -1544,8 +1234,8 @@ class FeedinPriceSensor(ElectricityPlannerSensorBase):
             "feedin_threshold": self.coordinator.config.get(
                 CONF_FEEDIN_PRICE_THRESHOLD, DEFAULT_FEEDIN_PRICE_THRESHOLD
             ),
-            "feedin_enabled": self.coordinator.data.get("feedin_solar", False),
-            "feedin_reason": self.coordinator.data.get("feedin_solar_reason", ""),
+            "feedin_enabled": self._data.get("feedin_solar", False),
+            "feedin_reason": self._data.get("feedin_solar_reason", ""),
             "remaining_solar": power_allocation.get("remaining_solar"),
         }
 
@@ -1553,20 +1243,10 @@ class FeedinPriceSensor(ElectricityPlannerSensorBase):
 class BuyVatMultiplierSensor(ElectricityPlannerSensorBase):
     """Sensor exposing the configured buy-side VAT multiplier."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Buy VAT Multiplier"
-        self._attr_unique_id = f"{entry.entry_id}_buy_vat_multiplier"
-        self._attr_icon = "mdi:percent"
-        self._attr_native_unit_of_measurement = None
-        self._attr_device_class = None
-        self._attr_state_class = None
-        self._attr_suggested_display_precision = 2
+    _suffix = "buy_vat_multiplier"
+    _attr_name = "Buy VAT Multiplier"
+    _attr_icon = "mdi:percent"
+    _attr_suggested_display_precision = 2
 
     @property
     def native_value(self) -> float:
@@ -1591,25 +1271,15 @@ class BuyVatMultiplierSensor(ElectricityPlannerSensorBase):
 class BuyPriceMarginSensor(ElectricityPlannerSensorBase):
     """Sensor exposing the difference between current price and threshold."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Buy Price Margin"
-        self._attr_unique_id = f"{entry.entry_id}_buy_price_margin"
-        self._attr_icon = "mdi:currency-eur"
-        self._attr_native_unit_of_measurement = None
-        self._attr_device_class = None
-        self._attr_state_class = None
+    _suffix = "buy_price_margin"
+    _attr_name = "Buy Price Margin"
+    _attr_icon = "mdi:currency-eur"
 
     @property
     def native_value(self) -> str | None:
         if not self.coordinator.data:
             return None
-        price_analysis = self.coordinator.data.get("price_analysis", {})
+        price_analysis = self._part("price_analysis")
         current_price = price_analysis.get("current_price")
         threshold = price_analysis.get("price_threshold")
 
@@ -1626,7 +1296,7 @@ class BuyPriceMarginSensor(ElectricityPlannerSensorBase):
     def extra_state_attributes(self) -> dict[str, Any]:
         if not self.coordinator.data:
             return {}
-        price_analysis = self.coordinator.data.get("price_analysis", {})
+        price_analysis = self._part("price_analysis")
         threshold = price_analysis.get("price_threshold")
         current_price = price_analysis.get("current_price")
         margin = (
@@ -1644,19 +1314,9 @@ class BuyPriceMarginSensor(ElectricityPlannerSensorBase):
 class FeedinPriceMarginSensor(ElectricityPlannerSensorBase):
     """Sensor exposing the difference between feed-in price and threshold."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Feed-in Price Margin"
-        self._attr_unique_id = f"{entry.entry_id}_feedin_price_margin"
-        self._attr_icon = "mdi:solar-power"
-        self._attr_native_unit_of_measurement = None
-        self._attr_device_class = None
-        self._attr_state_class = None
+    _suffix = "feedin_price_margin"
+    _attr_name = "Feed-in Price Margin"
+    _attr_icon = "mdi:solar-power"
 
     @property
     def native_value(self) -> str | None:
@@ -1665,7 +1325,7 @@ class FeedinPriceMarginSensor(ElectricityPlannerSensorBase):
         threshold = self.coordinator.config.get(
             CONF_FEEDIN_PRICE_THRESHOLD, DEFAULT_FEEDIN_PRICE_THRESHOLD
         )
-        effective_price = self.coordinator.data.get("feedin_effective_price")
+        effective_price = self._data.get("feedin_effective_price")
 
         if effective_price is None:
             return None
@@ -1683,7 +1343,7 @@ class FeedinPriceMarginSensor(ElectricityPlannerSensorBase):
         threshold = self.coordinator.config.get(
             CONF_FEEDIN_PRICE_THRESHOLD, DEFAULT_FEEDIN_PRICE_THRESHOLD
         )
-        effective_price = self.coordinator.data.get("feedin_effective_price")
+        effective_price = self._data.get("feedin_effective_price")
         margin = (threshold - effective_price) if effective_price is not None else None
         return {
             "threshold": threshold,
@@ -1695,19 +1355,11 @@ class FeedinPriceMarginSensor(ElectricityPlannerSensorBase):
 class SignificantSolarThresholdSensor(ElectricityPlannerSensorBase):
     """Sensor displaying the significant solar threshold."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the significant solar threshold sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Significant Solar Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_significant_solar_threshold"
-        self._attr_icon = "mdi:solar-power"
-        self._attr_device_class = SensorDeviceClass.POWER
-        self._attr_native_unit_of_measurement = "W"
+    _suffix = "significant_solar_threshold"
+    _attr_name = "Significant Solar Threshold"
+    _attr_icon = "mdi:solar-power"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = "W"
 
     @property
     def native_value(self) -> int:
@@ -1722,7 +1374,7 @@ class SignificantSolarThresholdSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        power_analysis = self.coordinator.data.get("power_analysis", {})
+        power_analysis = self._part("power_analysis")
         solar_surplus = power_analysis.get("solar_surplus", 0)
         has_significant_surplus = power_analysis.get("significant_solar_surplus", False)
 
@@ -1737,19 +1389,10 @@ class SignificantSolarThresholdSensor(ElectricityPlannerSensorBase):
 class EmergencySOCThresholdSensor(ElectricityPlannerSensorBase):
     """Sensor displaying the emergency SOC threshold."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        device_suffix: str = "",
-    ) -> None:
-        """Initialize the emergency SOC threshold sensor."""
-        super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Emergency SOC Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_emergency_soc_threshold"
-        self._attr_icon = "mdi:battery-alert"
-        self._attr_device_class = None
-        self._attr_native_unit_of_measurement = "%"
+    _suffix = "emergency_soc_threshold"
+    _attr_name = "Emergency SOC Threshold"
+    _attr_icon = "mdi:battery-alert"
+    _attr_native_unit_of_measurement = "%"
 
     @property
     def native_value(self) -> int:
@@ -1764,7 +1407,7 @@ class EmergencySOCThresholdSensor(ElectricityPlannerSensorBase):
         if not self.coordinator.data:
             return {}
 
-        battery_analysis = self.coordinator.data.get("battery_analysis", {})
+        battery_analysis = self._part("battery_analysis")
         average_soc = battery_analysis.get("average_soc")
         is_emergency = (
             average_soc < self.native_value if average_soc is not None else None
@@ -1783,19 +1426,18 @@ class EmergencySOCThresholdSensor(ElectricityPlannerSensorBase):
 class NordPoolPricesSensor(ElectricityPlannerSensorBase):
     """Sensor exposing Nord Pool prices for today and tomorrow for dashboard visualization."""
 
+    _suffix = "nordpool_prices"
+    _attr_name = "Nord Pool Prices"
+    _attr_icon = "mdi:chart-line"
+
     def __init__(
         self,
         coordinator: ElectricityPlannerCoordinator,
         entry: ConfigEntry,
         device_suffix: str = "",
     ) -> None:
-        """Initialize the Nord Pool prices sensor."""
+        """Initialize the sensor."""
         super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Nord Pool Prices"
-        self._attr_unique_id = f"{entry.entry_id}_nordpool_prices"
-        self._attr_icon = "mdi:chart-line"
-        self._attr_device_class = None
-        self._attr_native_unit_of_measurement = None
         self._cached_attribute_signature: tuple[Any, ...] | None = None
         # Keeps the source containers alive: ``id()`` values are reused.
         self._cached_sources: tuple[Any, ...] = ()
@@ -1807,8 +1449,8 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         """Return the sensor state (summary of available data)."""
         if not self.coordinator.data:
             return "unavailable"
-        prices_today = self.coordinator.data.get("nordpool_prices_today")
-        prices_tomorrow = self.coordinator.data.get("nordpool_prices_tomorrow")
+        prices_today = self._data.get("nordpool_prices_today")
+        prices_tomorrow = self._data.get("nordpool_prices_tomorrow")
 
         if not prices_today and not prices_tomorrow:
             return "unavailable"
@@ -1838,14 +1480,12 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         """Return price data as attributes for use in dashboard cards."""
         if not self.coordinator.data:
             return {}
-        prices_today = self.coordinator.data.get("nordpool_prices_today")
-        prices_tomorrow = self.coordinator.data.get("nordpool_prices_tomorrow")
+        prices_today = self._data.get("nordpool_prices_today")
+        prices_tomorrow = self._data.get("nordpool_prices_tomorrow")
 
         # Transport cost lookup/status provided by coordinator
-        transport_lookup = self.coordinator.data.get("transport_cost_lookup") or []
-        transport_status = self.coordinator.data.get(
-            "transport_cost_status", "not_configured"
-        )
+        transport_lookup = self._data.get("transport_cost_lookup") or []
+        transport_status = self._data.get("transport_cost_status", "not_configured")
         now = dt_util.now()
 
         signature = self._attribute_cache_signature(
@@ -1861,33 +1501,12 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         ):
             return dict(self._cached_attributes)
 
-        # Combine today and tomorrow prices into a single list for easier dashboard usage
-        combined_prices: list[dict[str, Any]] = []
-
-        if prices_today:
-            # Get first area (or you could make this configurable)
-            area_code = next(iter(prices_today.keys()), None)
-            if area_code:
-                for interval in prices_today[area_code]:
-                    normalized = self._normalize_price_interval(
-                        interval, transport_lookup
-                    )
-                    if normalized:
-                        compact = self._compact_price_interval(normalized)
-                        if compact:
-                            combined_prices.append(compact)
-
-        if prices_tomorrow:
-            area_code = next(iter(prices_tomorrow.keys()), None)
-            if area_code:
-                for interval in prices_tomorrow[area_code]:
-                    normalized = self._normalize_price_interval(
-                        interval, transport_lookup
-                    )
-                    if normalized:
-                        compact = self._compact_price_interval(normalized)
-                        if compact:
-                            combined_prices.append(compact)
+        combined_prices = [
+            entry
+            for price_map in (prices_today, prices_tomorrow)
+            for interval in next(iter((price_map or {}).values()), None) or ()
+            if (entry := self._price_entry(interval, transport_lookup)) is not None
+        ]
 
         # Calculate some useful statistics
         price_values = [price_entry["price"] for price_entry in combined_prices]
@@ -1958,7 +1577,7 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         self._cached_sources = (
             prices_today,
             prices_tomorrow,
-            self.coordinator.data.get("transport_cost_lookup"),
+            self._data.get("transport_cost_lookup"),
         )
         self._cached_attributes = attributes
         return dict(attributes)
@@ -1995,112 +1614,41 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
             coordinator_data.get("transport_cost"),
         )
 
-    def _compact_price_interval(
-        self, interval: dict[str, Any]
+    def _price_entry(
+        self, interval: Any, transport_lookup: list[dict[str, Any]]
     ) -> dict[str, Any] | None:
-        """Return a recorder-friendly interval payload for dashboard rendering.
+        """Return a slot for the chart: the price paid (€/kWh), and its parts.
 
-        Only fields consumed by the managed dashboard chart are kept so the
-        attribute payload stays under Home Assistant's 16 KB recorder limit
-        even with 48h of 15-minute intervals. Dropped compared to the
-        internal normalized form: ``end``, ``adjusted_energy_price``,
-        ``contract_adjustment`` (none referenced by the dashboard template).
+        Only what the chart uses, so that 48 hours of quarters stay below the 16 kB
+        that the recorder accepts. VAT and transport count exactly like in the
+        decisions, so the chart compares like with like.
         """
-        start = interval.get("start")
-        price = interval.get("price")
-        if start is None or price is None:
+        if not isinstance(interval, dict) or interval.get("start") is None:
             return None
-
-        transport_cost = interval.get("transport_cost", 0.0)
-        raw_price = interval.get("raw_price", 0.0)
-        return {
-            "start": start,
-            "price": round(float(price), 6),
-            "raw_price": round(float(raw_price), 6),
-            "transport_cost": round(float(transport_cost), 6),
-        }
-
-    def _normalize_price_interval(
-        self, interval: Any, transport_cost_lookup: list[dict[str, Any]] | None = None
-    ) -> dict[str, Any] | None:
-        """Return a normalized interval dict with a guaranteed price key.
-
-        Converts price from €/MWh to €/kWh and applies contract adjustments
-        (multiplier and offset) and transport cost for the complete buy price.
-        """
-        if not isinstance(interval, dict):
+        price = extract_price_from_interval(interval)
+        if price is None:
             return None
+        raw_price = price / 1000
 
-        price_value = extract_price_from_interval(interval)
-        if price_value is None:
-            return None
-
-        # Convert from €/MWh to €/kWh
-        price_kwh = price_value / 1000
-
-        # Apply the same multiplier and offset as the decision engine
-        multiplier = self.coordinator.config.get(
-            CONF_PRICE_ADJUSTMENT_MULTIPLIER, DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER
-        )
-        offset = self.coordinator.config.get(
-            CONF_PRICE_ADJUSTMENT_OFFSET, DEFAULT_PRICE_ADJUSTMENT_OFFSET
-        )
-
-        adjusted_price = (price_kwh * multiplier) + offset
-        contract_adjustment = adjusted_price - price_kwh
-
-        transport_cost = 0.0
-        start_time_str = interval.get("start")
-        interval_start = (
-            parse_datetime_cached(start_time_str) if start_time_str else None
-        )
-        interval_start_utc = (
-            dt_util.as_utc(interval_start) if interval_start is not None else None
-        )
-
-        # Use coordinator's unified transport cost resolution (handles both built-in and legacy)
-        if interval_start_utc is not None:
-            resolved = self.coordinator._resolve_transport_cost(
-                transport_cost_lookup,
-                interval_start_utc,
+        start = parse_datetime_cached(interval["start"]) if interval["start"] else None
+        transport = None
+        if start is not None:
+            transport = self.coordinator._resolve_transport_cost(
+                transport_lookup,
+                dt_util.as_utc(start),
                 reference_now=dt_util.utcnow(),
             )
-            if resolved is not None:
-                transport_cost = resolved
-            else:
-                fallback_transport = (
-                    self.coordinator.data.get("transport_cost")
-                    if self.coordinator.data
-                    else None
-                )
-                if fallback_transport is not None:
-                    transport_cost = fallback_transport
-        else:
-            fallback_transport = (
-                self.coordinator.data.get("transport_cost")
-                if self.coordinator.data
-                else None
-            )
-            if fallback_transport is not None:
-                transport_cost = fallback_transport
+        if transport is None:
+            transport = self._data.get("transport_cost")
+        if transport is None:
+            transport = 0.0
 
-        # Apply buy VAT exactly like the decision engine's current price and
-        # the purchase timeline, so the chart compares like with like against
-        # the (VAT-inclusive) current price and battery thresholds.
-        buy_vat_multiplier = self.coordinator.config.get(
-            CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER
-        )
-        try:
-            buy_vat_multiplier = float(buy_vat_multiplier)
-        except (TypeError, ValueError):
-            buy_vat_multiplier = DEFAULT_BUY_VAT_MULTIPLIER
-
-        final_price = (adjusted_price + transport_cost) * buy_vat_multiplier
-
-        normalized = dict(interval)
-        normalized["price"] = final_price
-        normalized["transport_cost"] = transport_cost
-        normalized["raw_price"] = price_kwh
-        normalized["adjusted_energy_price"] = adjusted_price
-        normalized["contract_adjustment"] = contract_adjustment
-        return normalized
+        buy = BuyPrice.from_config(self.coordinator.config)
+        vat = optional_float(buy.vat)
+        buy = replace(buy, vat=DEFAULT_BUY_VAT_MULTIPLIER if vat is None else vat)
+        return {
+            "start": interval["start"],
+            "price": round(float(buy.all_in(raw_price, transport)), 6),
+            "raw_price": round(float(raw_price), 6),
+            "transport_cost": round(float(transport), 6),
+        }

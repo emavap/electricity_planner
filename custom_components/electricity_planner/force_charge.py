@@ -23,9 +23,8 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
+from .batteries import main_battery_capacity, main_battery_level
 from .const import (
-    CONF_BATTERY_CAPACITIES,
-    CONF_BATTERY_SOC_ENTITIES,
     CONF_CAR_READY_CHARGER_ENTITY,
     CONF_CAR_READY_CONNECTED_ENTITY,
     CONF_CAR_READY_LIMIT_ENTITY,
@@ -127,7 +126,7 @@ class ForceCharge:
     # -- inputs -----------------------------------------------------------
     @property
     def _slots(self) -> dict[str, dict[str, Any] | None]:
-        return self._coordinator._manual_overrides
+        return self._coordinator._manual_override_manager.slots
 
     def record(self, target: str) -> dict[str, Any] | None:
         """Return the running force of "battery" or "car", or None."""
@@ -147,25 +146,11 @@ class ForceCharge:
         """Return the percentage the next force will use."""
         return self.normal_maximum if self.choice is None else self.choice
 
-    def _main_battery(self) -> str | None:
-        """Return the largest battery: the one the grid setpoint charges."""
-        config = self._coordinator.config
-        batteries = config.get(CONF_BATTERY_SOC_ENTITIES) or []
-        capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
-        if not batteries:
-            return None
-        return max(
-            batteries, key=lambda entity_id: number(capacities.get(entity_id)) or 0
-        )
-
     def main_level(self, data: dict[str, Any] | None) -> float | None:
         """Return the level of the main battery (short dropouts are bridged)."""
-        main = self._main_battery()
-        for item in (data or {}).get("battery_details") or []:
-            if item.get("entity_id") == main:
-                soc = number(item.get("soc"))
-                return soc if soc is not None and 0 <= soc <= 100 else None
-        return None
+        return main_battery_level(
+            self._coordinator.config, (data or {}).get("battery_details")
+        )
 
     def _state(self, key: str) -> str | None:
         """Return the state of a configured car entity, None when unusable."""
@@ -525,8 +510,7 @@ class ForceCharge:
                 if not (data.get("car_ready_plan") or {}).get("charge")
                 else f"{now_text}."
             )
-        capacities = self._coordinator.config.get(CONF_BATTERY_CAPACITIES) or {}
-        capacity = number(capacities.get(self._main_battery()))
+        capacity = main_battery_capacity(self._coordinator.config)
         if not capacity:
             return f"{now_text}."
         ready = now + timedelta(hours=(target - level) / 100 * capacity * 1000 / power)

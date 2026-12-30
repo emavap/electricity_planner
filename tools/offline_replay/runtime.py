@@ -158,7 +158,12 @@ def isolated_runtime(clock: SimClock) -> Iterator[None]:
     def _utcnow():
         return clock.now
 
-    class _SimDatetime(_dt_module.datetime):
+    class _AnyDatetime(type):
+        # Ordinary datetimes stay instances, or the planner rejects its forecast.
+        def __instancecheck__(cls, value):
+            return isinstance(value, _dt_module.datetime)
+
+    class _SimDatetime(_dt_module.datetime, metaclass=_AnyDatetime):
         @classmethod
         def now(cls, tz=None):  # type: ignore[override]
             value = clock.now

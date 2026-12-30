@@ -1,9 +1,6 @@
-"""Transport cost resolution and history lookup.
+"""The transport cost of a price slot.
 
-Extracted from ``coordinator.py`` as a standalone collaborator. Responsible
-for resolving per-interval transport costs (either from built-in day/night
-components or from a legacy external entity with recorder history) and
-maintaining the cached lookup used by the price timeline builder.
+From the settings, or from the history of an old sensor.
 """
 
 from __future__ import annotations
@@ -48,6 +45,11 @@ class TransportCostResolver:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        # Costs per moment from the recorder (an expensive query), kept for a while
+        self._lookup: list[dict[str, Any]] = []
+        self._lookup_time: datetime | None = None
+        self._status = "not_configured"
+        self._last_log: str | None = None
 
     def has_builtin(self) -> bool:
         """Check if built-in transport cost components are configured."""
@@ -116,13 +118,12 @@ class TransportCostResolver:
 
     def maybe_log_status(self, status: str, message: str | None, *args: Any) -> None:
         """Log transport cost status changes without spamming."""
-        coordinator = self._coordinator
-        if status == coordinator._transport_cost_last_log or message is None:
-            coordinator._transport_cost_last_log = status
+        if status == self._last_log or message is None:
+            self._last_log = status
             return
 
         _LOGGER.warning(message, *args)
-        coordinator._transport_cost_last_log = status
+        self._last_log = status
 
     def build_fallback_lookup(
         self, current_transport_cost: float | None
@@ -144,29 +145,21 @@ class TransportCostResolver:
         coordinator = self._coordinator
         transport_entity = coordinator.config.get(CONF_TRANSPORT_COST_ENTITY)
         if not transport_entity:
-            coordinator._transport_cost_lookup = []
-            coordinator._transport_cost_status = "not_configured"
+            self._lookup = []
+            self._status = "not_configured"
             return [], "not_configured"
 
         now = dt_util.utcnow()
         # Refresh every 30 minutes at most
-        if (
-            coordinator._transport_cost_lookup_time
-            and now - coordinator._transport_cost_lookup_time < timedelta(minutes=30)
-        ):
-            cached_cost = (
-                coordinator._transport_cost_lookup[0].get("cost")
-                if coordinator._transport_cost_lookup
-                else None
-            )
+        if self._lookup_time and now - self._lookup_time < timedelta(minutes=30):
+            cached_cost = self._lookup[0].get("cost") if self._lookup else None
             if not (
-                coordinator._transport_cost_status
-                in {"fallback_current", "pending_history"}
+                self._status in {"fallback_current", "pending_history"}
                 and cached_cost != current_transport_cost
             ):
                 return (
-                    coordinator._transport_cost_lookup,
-                    coordinator._transport_cost_status,
+                    self._lookup,
+                    self._status,
                 )
 
         try:
@@ -205,26 +198,26 @@ class TransportCostResolver:
 
             if not states or transport_entity not in states:
                 fallback_lookup = self.build_fallback_lookup(current_transport_cost)
-                coordinator._transport_cost_lookup = fallback_lookup
+                self._lookup = fallback_lookup
                 if fallback_lookup:
-                    coordinator._transport_cost_status = "fallback_current"
+                    self._status = "fallback_current"
                     self.maybe_log_status(
                         "fallback_current",
                         "Using current transport cost value for all hours due to missing history on %s.",
                         transport_entity,
                     )
                 else:
-                    coordinator._transport_cost_status = "pending_history"
+                    self._status = "pending_history"
                     self.maybe_log_status(
                         "pending_history",
                         "No transport cost history available for %s. "
                         "Nord Pool prices will exclude transport cost until 7 days of history accumulate.",
                         transport_entity,
                     )
-                coordinator._transport_cost_lookup_time = now
+                self._lookup_time = now
                 return (
-                    coordinator._transport_cost_lookup,
-                    coordinator._transport_cost_status,
+                    self._lookup,
+                    self._status,
                 )
 
             # First collect all valid cost changes with timestamps. Pre-parse
@@ -262,13 +255,11 @@ class TransportCostResolver:
                     changes.append(change)
                     last_cost = cost
 
-            coordinator._transport_cost_lookup = changes
-            coordinator._transport_cost_status = (
-                "applied" if changes else "pending_history"
-            )
-            coordinator._transport_cost_lookup_time = now
+            self._lookup = changes
+            self._status = "applied" if changes else "pending_history"
+            self._lookup_time = now
 
-            if coordinator._transport_cost_status == "pending_history":
+            if self._status == "pending_history":
                 self.maybe_log_status(
                     "pending_history",
                     "Transport cost history for %s is incomplete. "
@@ -279,24 +270,22 @@ class TransportCostResolver:
                 self.maybe_log_status("applied", None)
 
             return (
-                coordinator._transport_cost_lookup,
-                coordinator._transport_cost_status,
+                self._lookup,
+                self._status,
             )
 
         except Exception as err:
-            if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                raise
             fallback_lookup = self.build_fallback_lookup(current_transport_cost)
-            coordinator._transport_cost_lookup = fallback_lookup
+            self._lookup = fallback_lookup
             if fallback_lookup:
-                coordinator._transport_cost_status = "fallback_current"
+                self._status = "fallback_current"
                 self.maybe_log_status(
                     "fallback_current",
                     "Using current transport cost value for all hours after history lookup failure on %s.",
                     transport_entity,
                 )
             else:
-                coordinator._transport_cost_status = "error"
+                self._status = "error"
                 self.maybe_log_status(
                     "error",
                     "Failed to build transport cost lookup from history for %s: %s. "
@@ -304,8 +293,8 @@ class TransportCostResolver:
                     transport_entity,
                     err,
                 )
-            coordinator._transport_cost_lookup_time = now
+            self._lookup_time = now
             return (
-                coordinator._transport_cost_lookup,
-                coordinator._transport_cost_status,
+                self._lookup,
+                self._status,
             )

@@ -22,7 +22,7 @@ def overrides(monkeypatch):
 
     async def with_store(house):
         await start(house)
-        house.coordinator._manual_override_store = store
+        house.coordinator._manual_override_manager.store = store
         await house.coordinator._manual_override_manager.load()
 
     monkeypatch.setattr(_House, "start", with_store)
@@ -59,7 +59,9 @@ async def test_never_charge_counts_again_after_a_wait(overrides, restart):
         assert overrides.data["overrides"][BATTERY]["expires_at"] is None
         if restart:
             await house.start()
-            assert house.coordinator._manual_overrides[BATTERY]["expires_at"]
+            assert house.coordinator._manual_override_manager.slots[BATTERY][
+                "expires_at"
+            ]
         assert not await _charges(house, 121)
         assert never() is not None
         if restart:
@@ -101,7 +103,7 @@ async def test_a_force_before_a_wait_before_never_charge(overrides, minutes, wai
         await house.start()
         assert await _charges(house, **LOW)
         assert not await _charges(house, minutes + 1)
-        now = house.coordinator._manual_overrides[BATTERY]
+        now = house.coordinator._manual_override_manager.slots[BATTERY]
         assert now["value"] is False and bool(now["expires_at"]) is waits
         assert not await _charges(house, 200)
         assert house.coordinator.get_never_charge() is not None
@@ -471,7 +473,7 @@ async def test_a_frozen_sun_reading_does_not_count_at_night(monkeypatch, hour, c
     house = _House(plugged=False)
     rise, down = (NOON.replace(hour=h, minute=m) for h, m in ((8, 40), (17, 5)))
     monkeypatch.setattr(
-        "custom_components.electricity_planner.coordinator.get_astral_event_date",
+        "custom_components.electricity_planner.readings.get_astral_event_date",
         lambda _hass, event, _day: rise if event == "sunrise" else down,
     )
     house.clock.set(NOON.replace(hour=hour, minute=30).astimezone(timezone.utc))
@@ -488,7 +490,7 @@ async def test_an_unknown_place_leaves_the_sun_reading_alone(monkeypatch):
     with isolated_runtime(house.clock):
         await house.start()
         monkeypatch.setattr(
-            "custom_components.electricity_planner.coordinator.get_astral_event_date",
+            "custom_components.electricity_planner.readings.get_astral_event_date",
             lambda *_args: None,
         )
         row = (await house.cycles(1, **{ENT.solar: 3000}))[-1]

@@ -9,7 +9,6 @@ from datetime import timezone as dt_timezone
 from functools import lru_cache
 from typing import Any, NamedTuple
 
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.util import dt as dt_util
 
 try:
@@ -458,11 +457,6 @@ class DataValidator:
         except (TypeError, ValueError):
             _LOGGER.error("%s value %s invalid, using default %s", name, value, default)
             return default
-
-    @staticmethod
-    def is_valid_state(state: Any) -> bool:
-        """Check if a state value is valid."""
-        return state not in (None, STATE_UNAVAILABLE, STATE_UNKNOWN, "")
 
 
 def apply_price_adjustment(

@@ -6,6 +6,7 @@ import pytest
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.electricity_planner import config_flow
 from custom_components.electricity_planner.config_flow import (
     OptionsFlowHandler,
     validate_config_consistency,
@@ -53,7 +54,6 @@ from custom_components.electricity_planner.const import (
     CONF_SUNNY_FORECAST_THRESHOLD_KWH,
     CONF_USE_AVERAGE_THRESHOLD,
     CONF_USE_DYNAMIC_THRESHOLD,
-    CONF_VERY_LOW_PRICE_THRESHOLD,
     DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
     DEFAULT_ARBITRAGE_MODE_MAX_EXPORT_POWER,
     DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
@@ -175,7 +175,7 @@ async def test_options_flow_is_multistep_and_returns_updated_options():
         CONF_PRICE_ADJUSTMENT_MULTIPLIER: DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
         CONF_PRICE_ADJUSTMENT_OFFSET: DEFAULT_PRICE_ADJUSTMENT_OFFSET,
         CONF_EMERGENCY_SOC_THRESHOLD: DEFAULT_EMERGENCY_SOC,
-        CONF_VERY_LOW_PRICE_THRESHOLD: 30,
+        "very_low_price_threshold": 30,
         CONF_SIGNIFICANT_SOLAR_THRESHOLD: 1200,
         CONF_SUNNY_FORECAST_THRESHOLD_KWH: 7.5,
         CONF_USE_DYNAMIC_THRESHOLD: not DEFAULT_USE_DYNAMIC_THRESHOLD,
@@ -355,6 +355,7 @@ async def test_options_flow_settings_defaults_arbitrage_mode_reserve_soc():
     )
     handler = _make_handler(entry)
 
+    await handler.async_step_init()
     result = await handler.async_step_settings()
 
     assert result["type"] == FlowResultType.FORM
@@ -425,7 +426,7 @@ async def test_options_flow_safety_limits_defaults_arbitrage_mode_export_cap():
             CONF_PRICE_ADJUSTMENT_MULTIPLIER: DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
             CONF_PRICE_ADJUSTMENT_OFFSET: DEFAULT_PRICE_ADJUSTMENT_OFFSET,
             CONF_EMERGENCY_SOC_THRESHOLD: DEFAULT_EMERGENCY_SOC,
-            CONF_VERY_LOW_PRICE_THRESHOLD: 30,
+            "very_low_price_threshold": 30,
             CONF_SIGNIFICANT_SOLAR_THRESHOLD: 1000,
             CONF_USE_DYNAMIC_THRESHOLD: DEFAULT_USE_DYNAMIC_THRESHOLD,
             CONF_DYNAMIC_THRESHOLD_CONFIDENCE: DEFAULT_DYNAMIC_THRESHOLD_CONFIDENCE,
@@ -933,18 +934,14 @@ async def test_options_flow_car_sensors_can_be_set_kept_and_cleared():
     assert data["price_threshold"] == 0.2
 
 
-def test_grid_maximum_accepts_steps_of_100_watts():
+@pytest.mark.asyncio
+async def test_grid_maximum_accepts_steps_of_100_watts():
     """5,200 W is a normal limit; both forms must take it."""
-    import re
-    from pathlib import Path
-
-    from custom_components.electricity_planner import config_flow
-
-    source = Path(config_flow.__file__).read_text()
-    steps = re.findall(
-        r"CONF_MAX_GRID_POWER,\n(?:(?!vol\.Optional).)*?step=(\d+)", source, re.S
-    )
-    assert steps == ["100", "100"]
+    options = _make_handler(MockConfigEntry(domain=DOMAIN, data={}))
+    for flow in (config_flow.ConfigFlow(), options):
+        form = await flow.async_step_safety_limits()
+        fields = {str(key): field for key, field in form["data_schema"].schema.items()}
+        assert fields["max_grid_power"].config["step"] == 100
 
 
 @pytest.mark.asyncio
@@ -959,7 +956,7 @@ async def test_options_flow_keeps_and_clears_the_second_battery_level():
         },
     )
     handler = _make_handler(entry)
-    handler._ensure_loaded()
+    await handler.async_step_init()
     form = await handler.async_step_battery_capacities()
     assert "battery_level_check_entity" in {
         str(key) for key in form["data_schema"].schema

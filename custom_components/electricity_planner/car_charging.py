@@ -1,10 +1,6 @@
-"""Car charging decision calculation.
+"""Decide whether the car may charge from the grid, or only from the sun.
 
-Extracted from ``decision_engine.py``. Holds the hysteresis/permissive logic
-that decides whether the EV should charge from the grid (or run solar-only)
-across the three price bands: very-low, low and high. The engine retains
-thin delegators for each method so existing tests keep calling into the
-same symbols.
+A charge keeps the price limit at which it started.
 """
 
 from __future__ import annotations
@@ -12,7 +8,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from .const import PERMISSIVE_MULTIPLIER_MAX, PERMISSIVE_MULTIPLIER_MIN
+from .const import (
+    CAR_CHARGING_LOCKED_THRESHOLD_KEY,
+    PERMISSIVE_MULTIPLIER_MAX,
+    PERMISSIVE_MULTIPLIER_MIN,
+)
 
 if TYPE_CHECKING:
     from .decision_engine import (
@@ -23,10 +23,6 @@ if TYPE_CHECKING:
     )
 
 _LOGGER = logging.getLogger(__name__)
-
-# Mirrors the constant in decision_engine.py — kept here to avoid a
-# circular import. Both files must stay in sync.
-_CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"
 
 
 class CarChargingDecisionCalculator:
@@ -39,7 +35,6 @@ class CarChargingDecisionCalculator:
 
     def decide(
         self,
-        engine: Any,
         price_analysis: dict[str, Any],
         battery_analysis: dict[str, Any],
         power_allocation: dict[str, Any],
@@ -54,7 +49,7 @@ class CarChargingDecisionCalculator:
                 "car_grid_charging_reason": "No price data available",
             }
 
-        context = engine._build_car_decision_context(price_analysis, ctx)
+        context = self.build_context(price_analysis, ctx)
         plan = data.get("car_ready_plan") or {}
         if plan.get("control"):
             return self.decision_for_plan(plan, context, ctx, data)
@@ -63,9 +58,9 @@ class CarChargingDecisionCalculator:
             or (context.permissive_mode_active and context.effective_low_price)
             or (context.previous_charging and context.effective_low_price)
         ):
-            base_decision = engine._car_decision_for_low_price(context, ctx, data)
+            base_decision = self.decision_for_low_price(context, ctx, data)
         else:
-            base_decision = engine._car_decision_for_high_price(context, ctx, data)
+            base_decision = self.decision_for_high_price(context, ctx, data)
 
         charging_allowed = bool(base_decision.get("car_grid_charging", False))
         solar_only = bool(base_decision.get("car_solar_only", False))
@@ -191,7 +186,7 @@ class CarChargingDecisionCalculator:
     @staticmethod
     def lock_threshold(ctx: "CycleContext", data: dict[str, Any]) -> None:
         """Lock the price threshold when starting car charging (OFF→ON)."""
-        data[_CAR_CHARGING_LOCKED_THRESHOLD_KEY] = ctx.resolved_price_threshold
+        data[CAR_CHARGING_LOCKED_THRESHOLD_KEY] = ctx.resolved_price_threshold
         _LOGGER.debug(
             "Car charging starting: locking threshold at %.4f€/kWh",
             ctx.resolved_price_threshold,
@@ -200,7 +195,7 @@ class CarChargingDecisionCalculator:
     @staticmethod
     def unlock_threshold(_ctx: "CycleContext", data: dict[str, Any]) -> None:
         """Clear the locked threshold when stopping car charging (ON→OFF)."""
-        data[_CAR_CHARGING_LOCKED_THRESHOLD_KEY] = None
+        data[CAR_CHARGING_LOCKED_THRESHOLD_KEY] = None
         _LOGGER.debug("Car charging stopping: clearing locked threshold")
 
     @staticmethod

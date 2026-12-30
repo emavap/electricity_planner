@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, TypedDict
 
 from homeassistant.core import HomeAssistant
@@ -15,6 +15,7 @@ from .battery_charging import BatteryChargingDecisionCalculator
 from .car_charging import CarChargingDecisionCalculator
 from .charger_limit import ChargerLimitCalculator
 from .const import (
+    CAR_CHARGING_LOCKED_THRESHOLD_KEY,
     CONF_ARBITRAGE_MODE_RESERVE_SOC,
     CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
     CONF_BASE_GRID_SETPOINT,
@@ -93,6 +94,7 @@ from .const import (
     PHASE_MODE_SINGLE,
     PHASE_MODE_THREE,
 )
+from .convert import optional_datetime, optional_float
 from .defaults import (
     DEFAULT_POWER_ESTIMATES,
     DEFAULT_SYSTEM_LIMITS,
@@ -118,7 +120,6 @@ from .strategies import StrategyManager
 _LOGGER = logging.getLogger(__name__)
 
 # Internal state keys
-_CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"
 _PREVIOUS_CAR_CHARGING_KEY = "previous_car_charging"
 _HAS_MIN_CHARGING_WINDOW_KEY = "has_min_charging_window"
 _PREVIOUS_BATTERY_GRID_CHARGING_KEY = "previous_battery_grid_charging"
@@ -134,30 +135,6 @@ class CarChargingDecision(TypedDict, total=False):
     car_grid_import_allowed: bool
     car_grid_charging_reason: str
     car_solar_only: bool
-
-
-def _safe_optional_float(value: Any) -> float | None:
-    """Best-effort conversion of arbitrary input to float."""
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _safe_optional_datetime(value: Any) -> datetime | None:
-    """Best-effort conversion of arbitrary input to an aware datetime."""
-    if isinstance(value, datetime):
-        if value.tzinfo is not None:
-            return value
-        return value.replace(tzinfo=timezone.utc)
-    if isinstance(value, str):
-        parsed = dt_util.parse_datetime(value)
-        if parsed is None:
-            return None
-        if parsed.tzinfo is not None:
-            return parsed
-        return parsed.replace(tzinfo=timezone.utc)
-    return None
 
 
 @dataclass
@@ -189,7 +166,6 @@ class ConfigExtractor:
         self,
         key: str,
         default: float,
-        name: str | None = None,
     ) -> float:
         """Extract and coerce a float value."""
         value = self.config.get(key, default)
@@ -197,7 +173,7 @@ class ConfigExtractor:
             return float(value)
         except (TypeError, ValueError):
             _LOGGER.warning(
-                "%s value %s invalid, using default %s", name or key, value, default
+                "%s value %s invalid, using default %s", key, value, default
             )
             return float(default)
 
@@ -205,16 +181,15 @@ class ConfigExtractor:
         self,
         key: str,
         default: int,
-        name: str | None = None,
         minimum: int | None = None,
         maximum: int | None = None,
     ) -> int:
         """Extract and coerce an int value with optional bounds."""
-        coerced = self.get_float(key, default, name or key)
+        coerced = self.get_float(key, default)
         if minimum is not None and coerced < minimum:
             _LOGGER.warning(
                 "%s value %s below minimum %s, using %s",
-                name or key,
+                key,
                 coerced,
                 minimum,
                 default,
@@ -223,7 +198,7 @@ class ConfigExtractor:
         if maximum is not None and coerced > maximum:
             _LOGGER.warning(
                 "%s value %s above maximum %s, using %s",
-                name or key,
+                key,
                 coerced,
                 maximum,
                 default,
@@ -234,6 +209,35 @@ class ConfigExtractor:
     def get_bool(self, key: str, default: bool) -> bool:
         """Extract a boolean value."""
         return bool(self.config.get(key, default))
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(value, high))
+
+
+def _usable_capacities(config: dict[str, Any]) -> dict[str, float]:
+    """Return the configured battery capacities (kWh) that make sense."""
+    battery_capacity_config = config.get(CONF_BATTERY_CAPACITIES, {}) or {}
+    sanitized_capacities: dict[str, float] = {}
+    for entity_id, raw_capacity in battery_capacity_config.items():
+        try:
+            capacity = float(raw_capacity)
+        except (TypeError, ValueError):
+            _LOGGER.warning(
+                "Battery capacity for %s invalid (%s) - skipping",
+                entity_id,
+                raw_capacity,
+            )
+            continue
+        if capacity <= 0:
+            _LOGGER.warning(
+                "Battery capacity for %s non-positive (%s) - skipping",
+                entity_id,
+                capacity,
+            )
+            continue
+        sanitized_capacities[entity_id] = capacity
+    return sanitized_capacities
 
 
 @dataclass(frozen=True)
@@ -281,255 +285,153 @@ class EngineSettings:
         cls, config: dict[str, Any], validator: DataValidator
     ) -> "EngineSettings":
         """Create sanitized settings from raw configuration."""
-        extractor = ConfigExtractor(config, validator)
+        read = ConfigExtractor(config, validator)
+        power, number = read.get_power_setting, read.get_float
 
-        # Extract battery capacities
-        battery_capacity_config = config.get(CONF_BATTERY_CAPACITIES, {}) or {}
-        sanitized_capacities: dict[str, float] = {}
-        for entity_id, raw_capacity in battery_capacity_config.items():
-            try:
-                capacity = float(raw_capacity)
-            except (TypeError, ValueError):
-                _LOGGER.warning(
-                    "Battery capacity for %s invalid (%s) - skipping",
-                    entity_id,
-                    raw_capacity,
-                )
-                continue
-            if capacity <= 0:
-                _LOGGER.warning(
-                    "Battery capacity for %s non-positive (%s) - skipping",
-                    entity_id,
-                    capacity,
-                )
-                continue
-            sanitized_capacities[entity_id] = capacity
-
-        # Extract power settings
-        max_grid_power = extractor.get_power_setting(
-            CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER, 1000, MAX_POWER_VALIDATION_W
-        )
-        base_grid_setpoint = extractor.get_power_setting(
-            CONF_BASE_GRID_SETPOINT, DEFAULT_BASE_GRID_SETPOINT, 1000, 15000
-        )
-        max_inverter_power = extractor.get_power_setting(
-            CONF_MAX_INVERTER_POWER,
-            DEFAULT_MAX_INVERTER_POWER,
-            0,
-            MAX_POWER_VALIDATION_W,
-        )
-        inverter_export_limit = extractor.get_power_setting(
-            CONF_INVERTER_EXPORT_LIMIT, DEFAULT_INVERTER_EXPORT_LIMIT, 0, 5000
-        )
-        inverter_export_deadband = extractor.get_power_setting(
-            CONF_INVERTER_EXPORT_DEADBAND, DEFAULT_INVERTER_EXPORT_DEADBAND, 0, 1000
-        )
-        inverter_derating_unused_release_minutes = extractor.get_int(
-            CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-            DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-            "inverter_derating_unused_release_minutes",
-            minimum=0,
-            maximum=120,
-        )
-        inverter_derating_soc_bypass_threshold = extractor.get_float(
-            CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-            DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-            "inverter_derating_soc_bypass_threshold",
-        )
-        inverter_derating_soc_bypass_threshold = max(
-            0.0, min(inverter_derating_soc_bypass_threshold, 100.0)
-        )
-        max_battery_power = extractor.get_power_setting(
-            CONF_MAX_BATTERY_POWER,
-            DEFAULT_MAX_BATTERY_POWER,
-            500,
-            MAX_POWER_VALIDATION_W,
-        )
-        max_car_power = extractor.get_power_setting(
+        max_car_power = power(
             CONF_MAX_CAR_POWER,
             DEFAULT_MAX_CAR_POWER,
             500,
             DEFAULT_SYSTEM_LIMITS.max_car_charger_power * 2,
         )
-        min_car_threshold = extractor.get_power_setting(
-            CONF_MIN_CAR_CHARGING_THRESHOLD,
-            DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
-            0,
-            max_car_power,
-        )
-        significant_solar_threshold = extractor.get_power_setting(
-            CONF_SIGNIFICANT_SOLAR_THRESHOLD,
-            DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
-            0,
-            MAX_POWER_VALIDATION_W,
-        )
-
-        # Extract durations and counts
-        min_car_duration = extractor.get_int(
-            CONF_MIN_CAR_CHARGING_DURATION,
-            DEFAULT_MIN_CAR_CHARGING_DURATION,
-            "min_car_charging_duration",
-            minimum=0,
-            maximum=24,
-        )
-
-        # Extract car permissive mode multiplier
-        car_permissive_multiplier = extractor.get_float(
-            CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-            DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-            "car_permissive_threshold_multiplier",
-        )
-        car_use_battery_arbitrage = extractor.get_bool(
-            CONF_CAR_USE_BATTERY_ARBITRAGE, DEFAULT_CAR_USE_BATTERY_ARBITRAGE
-        )
-
-        # Extract price adjustments
-        price_multiplier = extractor.get_float(
-            CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-            DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
-            "price_adjustment_multiplier",
-        )
-        price_offset = extractor.get_float(
-            CONF_PRICE_ADJUSTMENT_OFFSET,
-            DEFAULT_PRICE_ADJUSTMENT_OFFSET,
-            "price_adjustment_offset",
-        )
-        feed_multiplier = extractor.get_float(
-            CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
-            DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER,
-            "feedin_adjustment_multiplier",
-        )
-        feed_offset = extractor.get_float(
-            CONF_FEEDIN_ADJUSTMENT_OFFSET,
-            DEFAULT_FEEDIN_ADJUSTMENT_OFFSET,
-            "feedin_adjustment_offset",
-        )
-        buy_vat_multiplier = extractor.get_float(
-            CONF_BUY_VAT_MULTIPLIER,
-            DEFAULT_BUY_VAT_MULTIPLIER,
-            "buy_vat_multiplier",
-        )
-
-        # Extract price thresholds
-        price_threshold = extractor.get_float(
-            CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD, "price_threshold"
-        )
-        feedin_threshold = extractor.get_float(
-            CONF_FEEDIN_PRICE_THRESHOLD,
-            DEFAULT_FEEDIN_PRICE_THRESHOLD,
-            "feedin_price_threshold",
-        )
-
-        # Extract SOC thresholds
-        min_soc_threshold = extractor.get_float(
-            CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC, "min_soc_threshold"
-        )
-        max_soc_threshold = extractor.get_float(
-            CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC, "max_soc_threshold"
-        )
-        arbitrage_mode_reserve_soc = extractor.get_float(
-            CONF_ARBITRAGE_MODE_RESERVE_SOC,
-            DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
-            "arbitrage_mode_reserve_soc",
-        )
-        arbitrage_mode_reserve_soc_sunny = extractor.get_float(
-            CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-            DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-            "arbitrage_mode_reserve_soc_sunny",
-        )
-        arbitrage_mode_reserve_soc_sunny = max(
-            0.0, min(100.0, arbitrage_mode_reserve_soc_sunny)
-        )
-        max_soc_threshold_sunny = extractor.get_float(
-            CONF_MAX_SOC_THRESHOLD_SUNNY,
-            DEFAULT_MAX_SOC_SUNNY,
-            "max_soc_threshold_sunny",
-        )
-        max_soc_threshold_solar = extractor.get_float(
-            CONF_MAX_SOC_THRESHOLD_SOLAR,
-            DEFAULT_MAX_SOC_SOLAR,
-            "max_soc_threshold_solar",
-        )
-        max_soc_threshold_solar = max(0.0, min(max_soc_threshold_solar, 100.0))
-        sunny_forecast_threshold_kwh = extractor.get_float(
-            CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-            DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
-            "sunny_forecast_threshold_kwh",
-        )
-        sunny_forecast_threshold_kwh = max(0.0, sunny_forecast_threshold_kwh)
-        emergency_soc_threshold = extractor.get_float(
-            CONF_EMERGENCY_SOC_THRESHOLD,
-            DEFAULT_EMERGENCY_SOC,
-            "emergency_soc_threshold",
-        )
-        predictive_min_soc = extractor.get_float(
-            CONF_PREDICTIVE_CHARGING_MIN_SOC,
-            DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
-            "predictive_charging_min_soc",
-        )
-
-        # Extract boolean flags
-        use_average_threshold = extractor.get_bool(
-            CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD
-        )
-        grid_import_negative_feedback = extractor.get_bool(
-            CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
-            DEFAULT_GRID_IMPORT_NEGATIVE_FEEDBACK,
-        )
-
-        # Extract SOC-based price multiplier settings
-        soc_price_multiplier_max = extractor.get_float(
-            CONF_SOC_PRICE_MULTIPLIER_MAX,
-            DEFAULT_SOC_PRICE_MULTIPLIER_MAX,
-            "soc_price_multiplier_max",
-        )
-        # Clamp multiplier to sensible range (1.0 to 2.0)
-        soc_price_multiplier_max = max(1.0, min(soc_price_multiplier_max, 2.0))
-
-        soc_buffer_target = extractor.get_float(
-            CONF_SOC_BUFFER_TARGET, DEFAULT_SOC_BUFFER_TARGET, "soc_buffer_target"
-        )
-        # Clamp buffer target to sensible range (must be > emergency threshold)
-        soc_buffer_target = max(
-            emergency_soc_threshold + 10, min(soc_buffer_target, 80)
+        emergency_soc = number(CONF_EMERGENCY_SOC_THRESHOLD, DEFAULT_EMERGENCY_SOC)
+        # The buffer must lie above the emergency level.
+        buffer_target = max(
+            emergency_soc + 10,
+            min(number(CONF_SOC_BUFFER_TARGET, DEFAULT_SOC_BUFFER_TARGET), 80),
         )
 
         return cls(
-            max_grid_power=max_grid_power,
-            base_grid_setpoint=base_grid_setpoint,
-            max_inverter_power=max_inverter_power,
-            inverter_export_limit=inverter_export_limit,
-            inverter_export_deadband=inverter_export_deadband,
-            inverter_derating_unused_release_minutes=inverter_derating_unused_release_minutes,
-            inverter_derating_soc_bypass_threshold=inverter_derating_soc_bypass_threshold,
-            max_battery_power=max_battery_power,
+            max_grid_power=power(
+                CONF_MAX_GRID_POWER,
+                DEFAULT_MAX_GRID_POWER,
+                1000,
+                MAX_POWER_VALIDATION_W,
+            ),
+            base_grid_setpoint=power(
+                CONF_BASE_GRID_SETPOINT, DEFAULT_BASE_GRID_SETPOINT, 1000, 15000
+            ),
+            max_inverter_power=power(
+                CONF_MAX_INVERTER_POWER,
+                DEFAULT_MAX_INVERTER_POWER,
+                0,
+                MAX_POWER_VALIDATION_W,
+            ),
+            inverter_export_limit=power(
+                CONF_INVERTER_EXPORT_LIMIT, DEFAULT_INVERTER_EXPORT_LIMIT, 0, 5000
+            ),
+            inverter_export_deadband=power(
+                CONF_INVERTER_EXPORT_DEADBAND, DEFAULT_INVERTER_EXPORT_DEADBAND, 0, 1000
+            ),
+            inverter_derating_unused_release_minutes=read.get_int(
+                CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
+                DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
+                minimum=0,
+                maximum=120,
+            ),
+            inverter_derating_soc_bypass_threshold=_clamp(
+                number(
+                    CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
+                    DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
+                ),
+                0.0,
+                100.0,
+            ),
+            max_battery_power=power(
+                CONF_MAX_BATTERY_POWER,
+                DEFAULT_MAX_BATTERY_POWER,
+                500,
+                MAX_POWER_VALIDATION_W,
+            ),
             max_car_power=max_car_power,
-            min_car_charging_threshold=min_car_threshold,
-            min_car_charging_duration=min_car_duration,
-            car_permissive_threshold_multiplier=car_permissive_multiplier,
-            car_use_battery_arbitrage=car_use_battery_arbitrage,
-            grid_import_negative_feedback=grid_import_negative_feedback,
-            price_adjustment_multiplier=price_multiplier,
-            price_adjustment_offset=price_offset,
-            feedin_adjustment_multiplier=feed_multiplier,
-            feedin_adjustment_offset=feed_offset,
-            buy_vat_multiplier=buy_vat_multiplier,
-            price_threshold=price_threshold,
-            feedin_threshold=feedin_threshold,
-            significant_solar_threshold=significant_solar_threshold,
-            min_soc_threshold=min_soc_threshold,
-            max_soc_threshold=max_soc_threshold,
-            arbitrage_mode_reserve_soc=arbitrage_mode_reserve_soc,
-            arbitrage_mode_reserve_soc_sunny=arbitrage_mode_reserve_soc_sunny,
-            max_soc_threshold_sunny=max_soc_threshold_sunny,
-            max_soc_threshold_solar=max_soc_threshold_solar,
-            sunny_forecast_threshold_kwh=sunny_forecast_threshold_kwh,
-            emergency_soc_threshold=emergency_soc_threshold,
-            predictive_min_soc=predictive_min_soc,
-            use_average_threshold=use_average_threshold,
-            soc_price_multiplier_max=soc_price_multiplier_max,
-            soc_buffer_target=soc_buffer_target,
-            battery_capacities=sanitized_capacities,
+            min_car_charging_threshold=power(
+                CONF_MIN_CAR_CHARGING_THRESHOLD,
+                DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
+                0,
+                max_car_power,
+            ),
+            min_car_charging_duration=read.get_int(
+                CONF_MIN_CAR_CHARGING_DURATION,
+                DEFAULT_MIN_CAR_CHARGING_DURATION,
+                minimum=0,
+                maximum=24,
+            ),
+            car_permissive_threshold_multiplier=number(
+                CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+                DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+            ),
+            car_use_battery_arbitrage=read.get_bool(
+                CONF_CAR_USE_BATTERY_ARBITRAGE, DEFAULT_CAR_USE_BATTERY_ARBITRAGE
+            ),
+            grid_import_negative_feedback=read.get_bool(
+                CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
+                DEFAULT_GRID_IMPORT_NEGATIVE_FEEDBACK,
+            ),
+            price_adjustment_multiplier=number(
+                CONF_PRICE_ADJUSTMENT_MULTIPLIER, DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER
+            ),
+            price_adjustment_offset=number(
+                CONF_PRICE_ADJUSTMENT_OFFSET, DEFAULT_PRICE_ADJUSTMENT_OFFSET
+            ),
+            feedin_adjustment_multiplier=number(
+                CONF_FEEDIN_ADJUSTMENT_MULTIPLIER, DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER
+            ),
+            feedin_adjustment_offset=number(
+                CONF_FEEDIN_ADJUSTMENT_OFFSET, DEFAULT_FEEDIN_ADJUSTMENT_OFFSET
+            ),
+            buy_vat_multiplier=number(
+                CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER
+            ),
+            price_threshold=number(CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD),
+            feedin_threshold=number(
+                CONF_FEEDIN_PRICE_THRESHOLD, DEFAULT_FEEDIN_PRICE_THRESHOLD
+            ),
+            significant_solar_threshold=power(
+                CONF_SIGNIFICANT_SOLAR_THRESHOLD,
+                DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
+                0,
+                MAX_POWER_VALIDATION_W,
+            ),
+            min_soc_threshold=number(CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC),
+            max_soc_threshold=number(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC),
+            arbitrage_mode_reserve_soc=number(
+                CONF_ARBITRAGE_MODE_RESERVE_SOC, DEFAULT_ARBITRAGE_MODE_RESERVE_SOC
+            ),
+            arbitrage_mode_reserve_soc_sunny=_clamp(
+                number(
+                    CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
+                    DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
+                ),
+                0.0,
+                100.0,
+            ),
+            max_soc_threshold_sunny=number(
+                CONF_MAX_SOC_THRESHOLD_SUNNY, DEFAULT_MAX_SOC_SUNNY
+            ),
+            max_soc_threshold_solar=_clamp(
+                number(CONF_MAX_SOC_THRESHOLD_SOLAR, DEFAULT_MAX_SOC_SOLAR), 0.0, 100.0
+            ),
+            sunny_forecast_threshold_kwh=max(
+                0.0,
+                number(
+                    CONF_SUNNY_FORECAST_THRESHOLD_KWH,
+                    DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
+                ),
+            ),
+            emergency_soc_threshold=emergency_soc,
+            predictive_min_soc=number(
+                CONF_PREDICTIVE_CHARGING_MIN_SOC, DEFAULT_PREDICTIVE_CHARGING_MIN_SOC
+            ),
+            use_average_threshold=read.get_bool(
+                CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD
+            ),
+            soc_price_multiplier_max=_clamp(
+                number(CONF_SOC_PRICE_MULTIPLIER_MAX, DEFAULT_SOC_PRICE_MULTIPLIER_MAX),
+                1.0,
+                2.0,
+            ),
+            soc_buffer_target=buffer_target,
+            battery_capacities=_usable_capacities(config),
         )
 
 
@@ -554,7 +456,6 @@ class CycleContext:
     next_price: float | None
     average_threshold: float | None
     transport_cost: float
-    configured_price_threshold: float
     resolved_price_threshold: float
     effective_battery_price_threshold: float
     soc_price_multiplier: float
@@ -572,11 +473,8 @@ class CycleContext:
     battery_forecast_prices: tuple[tuple[datetime, datetime, float], ...]
     solar_production: float
     solar_surplus: float
-    solar_forecast_production: float | None
     house_consumption: float
-    current_grid_power: float | None
     grid_tracking_average_power: float | None
-    previous_grid_power: float | None
     monthly_grid_peak: float | None
     car_charging_power: float
     car_solar_only: bool
@@ -594,27 +492,18 @@ class CycleContext:
     grid_tracking_charger_limit: int | None
     grid_tracking_last_adjustment: datetime | None
     grid_tracking_waiting_for_application: bool
-    arbitrage_mode_enabled: bool
     arbitrage_mode_active: bool
     arbitrage_mode_export_power: int
     arbitrage_mode_reserve_soc: float
     arbitrage_mode_export_active: bool
     arbitrage_pending_power: int
-    negative_buy_mode_enabled: bool
     negative_buy_mode_active: bool
-    negative_buy_curtail_solar: bool
     negative_buy_import_power: int
     allocated_car_solar: float
     remaining_solar: float
     car_arbitrage_power: int
     phase_mode: str | None
-    phase_batteries_map: dict[str, list[dict[str, Any]]]
     phase_capacity_map: dict[str, float]
-    phase_details_map: dict[str, dict[str, Any]]
-    previous_inverter_derating_target: float | None
-    previous_inverter_derating_unreached_since: datetime | None
-    inverter_derating_evaluated_at: datetime | None
-    price_analysis_overrides: dict[str, Any]
     arbitrage_mode_reason: str | None
     smart_charge_plan: dict[str, Any]
     battery_reserve_hold: bool
@@ -642,22 +531,18 @@ class CycleContext:
         power_analysis = power_analysis or {}
         power_allocation = power_allocation or {}
 
-        resolved_price_threshold = _safe_optional_float(
-            price_analysis.get("price_threshold")
-        )
+        resolved_price_threshold = optional_float(price_analysis.get("price_threshold"))
         if resolved_price_threshold is None:
             resolved_price_threshold = float(settings.price_threshold)
 
-        battery_stable_threshold = _safe_optional_float(
-            data.get("battery_stable_threshold")
-        )
+        battery_stable_threshold = optional_float(data.get("battery_stable_threshold"))
         battery_threshold_floor = (
             battery_stable_threshold
             if battery_stable_threshold is not None
             else resolved_price_threshold
         )
 
-        battery_average_soc = _safe_optional_float(battery_analysis.get("average_soc"))
+        battery_average_soc = optional_float(battery_analysis.get("average_soc"))
         if battery_average_soc is not None:
             soc_price_multiplier = calculate_soc_price_multiplier(
                 current_soc=soc_for_price_limit(
@@ -675,14 +560,14 @@ class CycleContext:
         )
 
         previous_car_charging = bool(data.get(_PREVIOUS_CAR_CHARGING_KEY))
-        battery_grid_charging_state_age_seconds = _safe_optional_float(
+        battery_grid_charging_state_age_seconds = optional_float(
             data.get(_BATTERY_GRID_CHARGING_STATE_AGE_SECONDS_KEY)
         )
-        battery_grid_charging_locked_threshold = _safe_optional_float(
+        battery_grid_charging_locked_threshold = optional_float(
             data.get(_BATTERY_GRID_CHARGING_LOCKED_THRESHOLD_KEY)
         )
-        locked_car_threshold = _safe_optional_float(
-            data.get(_CAR_CHARGING_LOCKED_THRESHOLD_KEY)
+        locked_car_threshold = optional_float(
+            data.get(CAR_CHARGING_LOCKED_THRESHOLD_KEY)
         )
         car_threshold_floor = (
             max(locked_car_threshold, resolved_price_threshold)
@@ -707,9 +592,9 @@ class CycleContext:
         car_grid_charging = bool(data.get("car_grid_charging", False))
         arbitrage_mode_export_power = max(
             0,
-            int(_safe_optional_float(data.get("arbitrage_mode_export_power")) or 0),
+            int(optional_float(data.get("arbitrage_mode_export_power")) or 0),
         )
-        arbitrage_mode_reserve_soc = _safe_optional_float(
+        arbitrage_mode_reserve_soc = optional_float(
             data.get("arbitrage_mode_reserve_soc")
         )
         if arbitrage_mode_reserve_soc is None:
@@ -724,10 +609,8 @@ class CycleContext:
         )
 
         allocated_car_solar = (
-            _safe_optional_float(power_allocation.get("solar_for_car")) or 0.0
-        ) + (
-            _safe_optional_float(power_allocation.get("car_current_solar_usage")) or 0.0
-        )
+            optional_float(power_allocation.get("solar_for_car")) or 0.0
+        ) + (optional_float(power_allocation.get("car_current_solar_usage")) or 0.0)
 
         arbitrage_plan = data.get("arbitrage_mode_plan") or {}
         arbitrage_pending_power = 0
@@ -740,10 +623,7 @@ class CycleContext:
         ):
             arbitrage_pending_power = max(
                 0,
-                int(
-                    _safe_optional_float(arbitrage_plan.get("configured_export_cap_w"))
-                    or 0
-                ),
+                int(optional_float(arbitrage_plan.get("configured_export_cap_w")) or 0),
             )
 
         car_arbitrage_power = 0
@@ -757,21 +637,18 @@ class CycleContext:
             car_arbitrage_power = arbitrage_pending_power
 
         return cls(
-            current_price=_safe_optional_float(price_analysis.get("current_price")),
-            raw_current_price=_safe_optional_float(
-                price_analysis.get("raw_current_price")
-            ),
-            highest_price=_safe_optional_float(price_analysis.get("highest_price")),
-            lowest_price=_safe_optional_float(price_analysis.get("lowest_price")),
-            next_price=_safe_optional_float(price_analysis.get("next_price")),
-            average_threshold=_safe_optional_float(data.get("average_threshold")),
+            current_price=optional_float(price_analysis.get("current_price")),
+            raw_current_price=optional_float(price_analysis.get("raw_current_price")),
+            highest_price=optional_float(price_analysis.get("highest_price")),
+            lowest_price=optional_float(price_analysis.get("lowest_price")),
+            next_price=optional_float(price_analysis.get("next_price")),
+            average_threshold=optional_float(data.get("average_threshold")),
             transport_cost=float(
-                _safe_optional_float(
+                optional_float(
                     price_analysis.get("transport_cost", data.get("transport_cost"))
                 )
                 or 0.0
             ),
-            configured_price_threshold=float(settings.price_threshold),
             resolved_price_threshold=float(resolved_price_threshold),
             effective_battery_price_threshold=float(effective_battery_price_threshold),
             soc_price_multiplier=float(soc_price_multiplier),
@@ -790,36 +667,31 @@ class CycleContext:
             battery_stable_threshold=battery_stable_threshold,
             battery_forecast_prices=tuple(data.get("battery_forecast_prices") or ()),
             solar_production=float(
-                _safe_optional_float(
+                optional_float(
                     power_analysis.get("solar_production", data.get("solar_production"))
                 )
                 or 0.0
             ),
             solar_surplus=float(
-                _safe_optional_float(
+                optional_float(
                     power_analysis.get("solar_surplus", data.get("solar_surplus"))
                 )
                 or 0.0
             ),
-            solar_forecast_production=_safe_optional_float(
-                data.get("solar_forecast_production")
-            ),
             house_consumption=float(
-                _safe_optional_float(
+                optional_float(
                     power_analysis.get(
                         "house_consumption", data.get("house_consumption")
                     )
                 )
                 or 0.0
             ),
-            current_grid_power=_safe_optional_float(data.get("grid_power")),
-            grid_tracking_average_power=_safe_optional_float(
+            grid_tracking_average_power=optional_float(
                 data.get("grid_tracking_average_power")
             ),
-            previous_grid_power=_safe_optional_float(data.get("previous_grid_power")),
-            monthly_grid_peak=_safe_optional_float(data.get("monthly_grid_peak")),
+            monthly_grid_peak=optional_float(data.get("monthly_grid_peak")),
             car_charging_power=float(
-                _safe_optional_float(
+                optional_float(
                     power_analysis.get(
                         "car_charging_power", data.get("car_charging_power")
                     )
@@ -843,55 +715,39 @@ class CycleContext:
             car_grid_charging=car_grid_charging,
             charger_limit=max(
                 0,
-                int(_safe_optional_float(data.get("charger_limit")) or 0),
+                int(optional_float(data.get("charger_limit")) or 0),
             ),
             grid_tracking_charger_limit=(
                 max(
                     0,
-                    int(_safe_optional_float(data.get("grid_tracking_charger_limit"))),
+                    int(optional_float(data.get("grid_tracking_charger_limit"))),
                 )
-                if _safe_optional_float(data.get("grid_tracking_charger_limit"))
-                is not None
+                if optional_float(data.get("grid_tracking_charger_limit")) is not None
                 else None
             ),
-            grid_tracking_last_adjustment=_safe_optional_datetime(
+            grid_tracking_last_adjustment=optional_datetime(
                 data.get("grid_tracking_last_adjustment")
             ),
             grid_tracking_waiting_for_application=bool(
                 data.get("grid_tracking_waiting_for_application")
             ),
-            arbitrage_mode_enabled=bool(data.get("arbitrage_mode_enabled")),
             arbitrage_mode_active=arbitrage_mode_active,
             arbitrage_mode_export_power=arbitrage_mode_export_power,
             arbitrage_mode_reserve_soc=arbitrage_mode_reserve_soc,
             arbitrage_mode_export_active=arbitrage_mode_export_active,
             arbitrage_pending_power=arbitrage_pending_power,
-            negative_buy_mode_enabled=bool(data.get("negative_buy_mode_enabled")),
             negative_buy_mode_active=bool(data.get("negative_buy_mode_active")),
-            negative_buy_curtail_solar=bool(data.get("negative_buy_curtail_solar")),
             negative_buy_import_power=max(
                 0,
-                int(_safe_optional_float(data.get("negative_buy_import_power")) or 0),
+                int(optional_float(data.get("negative_buy_import_power")) or 0),
             ),
             allocated_car_solar=float(allocated_car_solar),
             remaining_solar=float(
-                _safe_optional_float(power_allocation.get("remaining_solar")) or 0.0
+                optional_float(power_allocation.get("remaining_solar")) or 0.0
             ),
             car_arbitrage_power=car_arbitrage_power,
             phase_mode=data.get(CONF_PHASE_MODE),
-            phase_batteries_map=dict(data.get("phase_batteries") or {}),
             phase_capacity_map=dict(data.get("phase_capacity_map") or {}),
-            phase_details_map=dict(data.get("phase_details") or {}),
-            previous_inverter_derating_target=_safe_optional_float(
-                data.get("previous_inverter_derating_target")
-            ),
-            previous_inverter_derating_unreached_since=_safe_optional_datetime(
-                data.get("previous_inverter_derating_unreached_since")
-            ),
-            inverter_derating_evaluated_at=_safe_optional_datetime(
-                data.get("inverter_derating_evaluated_at")
-            ),
-            price_analysis_overrides=dict(data.get("price_analysis_overrides") or {}),
             arbitrage_mode_reason=data.get("arbitrage_mode_reason"),
             smart_charge_plan=dict(data.get("smart_charge_plan") or {}),
             battery_reserve_hold=bool(data.get("battery_reserve_hold", False)),
@@ -899,7 +755,7 @@ class CycleContext:
             main_battery_wrong=data.get("main_battery_wrong"),
             car_ready_charge=bool((data.get("car_ready_plan") or {}).get("charge")),
             # The battery never charges and helps at the same moment.
-            forced_share_extra_w=_safe_optional_float(data.get("forced_share_extra_w")),
+            forced_share_extra_w=optional_float(data.get("forced_share_extra_w")),
             car_ready_help_w=(
                 0
                 if battery_grid_charging or not car_grid_charging
@@ -1083,24 +939,25 @@ class ChargingDecisionEngine:
             grid_battery_analysis.get("sunny_day_grid_limit_active", False)
         )
 
-        cycle_ctx = CycleContext.from_data(
-            {**data, **decision_data},
-            self._settings,
-            grid_battery_analysis,
-            price_analysis,
-            power_analysis,
-            power_allocation,
-        )
+        def context() -> CycleContext:
+            # A decision reads what was decided before it.
+            return CycleContext.from_data(
+                {**data, **decision_data},
+                self._settings,
+                grid_battery_analysis,
+                price_analysis,
+                power_analysis,
+                power_allocation,
+            )
+
+        cycle_ctx = context()
         if _LOGGER.isEnabledFor(logging.DEBUG):
             # asdict() deep-copies the whole price forecast, which took about
             # half of every update even with debug logging switched off.
             cycle_ctx_log = asdict(cycle_ctx)
             for field_name in (
                 "battery_analysis",
-                "phase_batteries_map",
                 "phase_capacity_map",
-                "phase_details_map",
-                "price_analysis_overrides",
             ):
                 cycle_ctx_log.pop(field_name, None)
             _LOGGER.debug("Cycle context: %s", cycle_ctx_log)
@@ -1123,14 +980,7 @@ class ChargingDecisionEngine:
         )
         decision_data.update(battery_decision)
 
-        cycle_ctx = CycleContext.from_data(
-            {**data, **decision_data},
-            self._settings,
-            grid_battery_analysis,
-            price_analysis,
-            power_analysis,
-            power_allocation,
-        )
+        cycle_ctx = context()
 
         car_decision_input = {**data, **decision_data}
         car_decision = self._decide_car_grid_charging(
@@ -1140,19 +990,12 @@ class ChargingDecisionEngine:
             car_decision_input,
             ctx=cycle_ctx,
         )
-        data[_CAR_CHARGING_LOCKED_THRESHOLD_KEY] = car_decision_input.get(
-            _CAR_CHARGING_LOCKED_THRESHOLD_KEY
+        data[CAR_CHARGING_LOCKED_THRESHOLD_KEY] = car_decision_input.get(
+            CAR_CHARGING_LOCKED_THRESHOLD_KEY
         )
         decision_data.update(car_decision)
 
-        cycle_ctx = CycleContext.from_data(
-            {**data, **decision_data},
-            self._settings,
-            grid_battery_analysis,
-            price_analysis,
-            power_analysis,
-            power_allocation,
-        )
+        cycle_ctx = context()
 
         charger_limit_decision = self._calculate_charger_limit(
             price_analysis,
@@ -1163,20 +1006,7 @@ class ChargingDecisionEngine:
         )
         decision_data.update(charger_limit_decision)
 
-        # Rebuild the context after charger_limit so downstream consumers
-        # (grid_setpoint, feedin) see an up-to-date ctx.charger_limit. Today
-        # neither reads that field — grid_setpoint receives charger_limit as
-        # an explicit argument — but rebuilding here removes an implicit
-        # "don't read ctx.charger_limit" contract that future edits could
-        # easily violate.
-        cycle_ctx = CycleContext.from_data(
-            {**data, **decision_data},
-            self._settings,
-            grid_battery_analysis,
-            price_analysis,
-            power_analysis,
-            power_allocation,
-        )
+        cycle_ctx = context()
 
         grid_setpoint_decision = self._calculate_grid_setpoint(
             price_analysis,
@@ -1216,8 +1046,8 @@ class ChargingDecisionEngine:
         aggregated_data["phase_mode"] = PHASE_MODE_SINGLE
         overall_decision = await self._evaluate_single_phase(aggregated_data)
         # The lock is written to the input dict, which is a copy here.
-        data[_CAR_CHARGING_LOCKED_THRESHOLD_KEY] = aggregated_data.get(
-            _CAR_CHARGING_LOCKED_THRESHOLD_KEY
+        data[CAR_CHARGING_LOCKED_THRESHOLD_KEY] = aggregated_data.get(
+            CAR_CHARGING_LOCKED_THRESHOLD_KEY
         )
 
         phase_results = self._distribute_phase_decisions(overall_decision, data)
@@ -1265,15 +1095,6 @@ class ChargingDecisionEngine:
         return self._phase_distributor.distribute_phase_decisions(
             overall_decision, data
         )
-
-    def _distribute_quantity(
-        self,
-        total: int,
-        phases: list[str],
-        weights: dict[str, float],
-    ) -> dict[str, int]:
-        """Delegate to the phase distributor."""
-        return PhaseDistributor.distribute_quantity(total, phases, weights)
 
     def _initialize_decision_data(self) -> dict[str, Any]:
         """Initialize the decision data structure."""
@@ -1484,10 +1305,6 @@ class ChargingDecisionEngine:
         """
         return self._battery_analysis.resolve_for_publication(battery_soc_data)
 
-    def _create_no_battery_result(self) -> dict[str, Any]:
-        """Delegate to the battery analysis calculator collaborator."""
-        return self._battery_analysis._create_no_battery_result()
-
     def _create_unavailable_battery_result(self, count: int) -> dict[str, Any]:
         """Delegate to the battery analysis calculator collaborator."""
         return self._battery_analysis._create_unavailable_battery_result(count)
@@ -1506,7 +1323,7 @@ class ChargingDecisionEngine:
 
         Returns a (possibly modified) copy of battery_analysis.
         """
-        solar_forecast = _safe_optional_float(data.get("solar_forecast_production"))
+        solar_forecast = optional_float(data.get("solar_forecast_production"))
         sunny_threshold = self._settings.max_soc_threshold_sunny
         normal_threshold = self._settings.max_soc_threshold
 
@@ -1572,10 +1389,6 @@ class ChargingDecisionEngine:
             grid_analysis["remaining_capacity_percent"] = stop_threshold - average_soc
         return grid_analysis
 
-    def _calculate_weighted_average_soc(self, batteries: list[dict[str, Any]]) -> float:
-        """Delegate to the battery analysis calculator collaborator."""
-        return self._battery_analysis.calculate_weighted_average_soc(batteries)
-
     def _decide_battery_grid_charging(
         self,
         price_analysis: dict[str, Any],
@@ -1587,15 +1400,14 @@ class ChargingDecisionEngine:
         ctx: CycleContext | None = None,
     ) -> dict[str, Any]:
         """Delegate to the battery charging decision calculator."""
-        if ctx is None:
-            ctx = CycleContext.from_data(
-                data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
+        ctx = ctx or CycleContext.from_data(
+            data,
+            self._settings,
+            battery_analysis,
+            price_analysis,
+            power_analysis,
+            power_allocation,
+        )
         return self._battery_charging.decide(
             price_analysis,
             battery_analysis,
@@ -1614,17 +1426,16 @@ class ChargingDecisionEngine:
         ctx: CycleContext | None = None,
     ) -> dict[str, Any]:
         """Delegate to the car charging decision calculator."""
-        if ctx is None:
-            ctx = CycleContext.from_data(
-                data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                {},
-                power_allocation,
-            )
+        ctx = ctx or CycleContext.from_data(
+            data,
+            self._settings,
+            battery_analysis,
+            price_analysis,
+            {},
+            power_allocation,
+        )
         return self._car_charging.decide(
-            self, price_analysis, battery_analysis, power_allocation, data, ctx
+            price_analysis, battery_analysis, power_allocation, data, ctx
         )
 
     def _decide_feedin_solar(
@@ -1634,15 +1445,14 @@ class ChargingDecisionEngine:
         ctx: CycleContext | None = None,
     ) -> dict[str, Any]:
         """Delegate to the feed-in decision calculator collaborator."""
-        if ctx is None:
-            ctx = CycleContext.from_data(
-                {},
-                self._settings,
-                {},
-                price_analysis,
-                {},
-                power_allocation,
-            )
+        ctx = ctx or CycleContext.from_data(
+            {},
+            self._settings,
+            {},
+            price_analysis,
+            {},
+            power_allocation,
+        )
         return self._feedin_decision.decide(ctx)
 
     def _calculate_inverter_derating_target(
@@ -1651,32 +1461,6 @@ class ChargingDecisionEngine:
     ) -> dict[str, Any]:
         """Delegate to the inverter-derating calculator collaborator."""
         return self._inverter_derating.calculate(data)
-
-    def _build_car_decision_context(
-        self,
-        price_analysis: dict[str, Any],
-        ctx: CycleContext,
-    ) -> CarDecisionContext:
-        """Delegate to the car charging decision calculator."""
-        return self._car_charging.build_context(price_analysis, ctx)
-
-    def _car_decision_for_low_price(
-        self,
-        context: CarDecisionContext,
-        ctx: CycleContext,
-        data: dict[str, Any],
-    ) -> CarChargingDecision:
-        """Delegate to the car charging decision calculator."""
-        return self._car_charging.decision_for_low_price(context, ctx, data)
-
-    def _car_decision_for_high_price(
-        self,
-        context: CarDecisionContext,
-        ctx: CycleContext,
-        data: dict[str, Any],
-    ) -> CarChargingDecision:
-        """Delegate to the car charging decision calculator."""
-        return self._car_charging.decision_for_high_price(context, ctx, data)
 
     def _get_car_arbitrage_power(self, ctx: CycleContext) -> int:
         """Delegate to the charger limit calculator."""
@@ -1691,15 +1475,14 @@ class ChargingDecisionEngine:
         ctx: CycleContext | None = None,
     ) -> dict[str, Any]:
         """Delegate to the charger limit calculator."""
-        if ctx is None:
-            ctx = CycleContext.from_data(
-                data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                {},
-                power_allocation,
-            )
+        ctx = ctx or CycleContext.from_data(
+            data,
+            self._settings,
+            battery_analysis,
+            price_analysis,
+            {},
+            power_allocation,
+        )
         return self._charger_limit.calculate(battery_analysis, ctx)
 
     def _calculate_grid_setpoint(
@@ -1712,15 +1495,14 @@ class ChargingDecisionEngine:
         ctx: CycleContext | None = None,
     ) -> dict[str, Any]:
         """Delegate to the grid setpoint calculator."""
-        if ctx is None:
-            ctx = CycleContext.from_data(
-                data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                {},
-                power_allocation,
-            )
+        ctx = ctx or CycleContext.from_data(
+            data,
+            self._settings,
+            battery_analysis,
+            price_analysis,
+            {},
+            power_allocation,
+        )
         return self._grid_setpoint.calculate(
             price_analysis, battery_analysis, power_allocation, charger_limit, ctx
         )

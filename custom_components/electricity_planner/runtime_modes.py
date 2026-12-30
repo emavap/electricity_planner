@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -36,6 +37,12 @@ class RuntimeModeManager:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        self.store: Store[dict[str, Any]] | None = None
+        self.arbitrage_state: dict[str, Any] | None = None
+        self.negative_buy_state: dict[str, Any] | None = None
+        self.car_permissive_store: Store[dict[str, Any]] | None = None
+        self.car_permissive_active = False
+        self.car_permissive_was_stored = False
 
     # --- arbitrage mode --------------------------------------------------
 
@@ -66,7 +73,7 @@ class RuntimeModeManager:
 
     def get_arbitrage_mode_state(self) -> dict[str, Any] | None:
         """Return the active arbitrage runtime mode state."""
-        state = self._coordinator._arbitrage_mode_state
+        state = self.arbitrage_state
         return state if state and state.get("value") is True else None
 
     def is_arbitrage_mode_enabled(self) -> bool:
@@ -75,10 +82,9 @@ class RuntimeModeManager:
 
     async def set_arbitrage_mode(self, reason: str | None = None) -> None:
         """Persistently enable arbitrage mode."""
-        coordinator = self._coordinator
         now = dt_util.utcnow()
         effective_reason = reason or "Arbitrage mode enabled"
-        coordinator._arbitrage_mode_state = {
+        self.arbitrage_state = {
             "value": True,
             "reason": effective_reason,
             "set_at": now,
@@ -89,10 +95,9 @@ class RuntimeModeManager:
 
     async def clear_arbitrage_mode(self) -> None:
         """Disable persistent arbitrage mode."""
-        coordinator = self._coordinator
-        if coordinator._arbitrage_mode_state:
+        if self.arbitrage_state:
             _LOGGER.info("Arbitrage mode cleared")
-        coordinator._arbitrage_mode_state = None
+        self.arbitrage_state = None
         self.update_runtime_arbitrage_state(
             enabled=False, reason="Arbitrage mode disabled"
         )
@@ -125,7 +130,7 @@ class RuntimeModeManager:
             "selected_slots": [],
             "selected_slots_count": 0,
             "export_power": 0,
-            "ledger_status": coordinator.energy_ledger_status,
+            "ledger_status": coordinator.ledger_keeper.energy_ledger_status,
             "ledger_total_kwh": 0.0,
             "ledger_reserve_kwh": 0.0,
             "ledger_eligible_stored_kwh": 0.0,
@@ -145,7 +150,7 @@ class RuntimeModeManager:
 
     def get_negative_buy_mode_state(self) -> dict[str, Any] | None:
         """Return the active Negative Arbitrage Buy runtime mode state."""
-        state = self._coordinator._negative_buy_mode_state
+        state = self.negative_buy_state
         return state if state and state.get("value") is True else None
 
     def is_negative_buy_mode_enabled(self) -> bool:
@@ -154,10 +159,9 @@ class RuntimeModeManager:
 
     async def set_negative_buy_mode(self, reason: str | None = None) -> None:
         """Persistently enable Negative Arbitrage Buy mode."""
-        coordinator = self._coordinator
         now = dt_util.utcnow()
         effective_reason = reason or "Negative Arbitrage Buy mode enabled"
-        coordinator._negative_buy_mode_state = {
+        self.negative_buy_state = {
             "value": True,
             "reason": effective_reason,
             "set_at": now,
@@ -168,10 +172,9 @@ class RuntimeModeManager:
 
     async def clear_negative_buy_mode(self) -> None:
         """Disable persistent Negative Arbitrage Buy mode."""
-        coordinator = self._coordinator
-        if coordinator._negative_buy_mode_state:
+        if self.negative_buy_state:
             _LOGGER.info("Negative Arbitrage Buy mode cleared")
-        coordinator._negative_buy_mode_state = None
+        self.negative_buy_state = None
         self.update_runtime_negative_buy_state(
             enabled=False, reason="Negative Arbitrage Buy mode disabled"
         )
@@ -227,12 +230,10 @@ class RuntimeModeManager:
         stored: Any = None
         loaded_from_legacy = False
 
-        if coordinator._runtime_mode_store is not None:
+        if self.store is not None:
             try:
-                stored = await coordinator._runtime_mode_store.async_load()
+                stored = await self.store.async_load()
             except Exception as err:
-                if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                    raise
                 _LOGGER.warning(
                     "Unable to load runtime modes for %s: %s",
                     coordinator.entry.entry_id,
@@ -241,13 +242,11 @@ class RuntimeModeManager:
 
         if (
             not isinstance(stored, dict)
-            and coordinator._manual_override_store is not None
+            and coordinator._manual_override_manager.store is not None
         ):
             try:
-                legacy = await coordinator._manual_override_store.async_load()
+                legacy = await coordinator._manual_override_manager.store.async_load()
             except Exception as err:
-                if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                    raise
                 _LOGGER.warning(
                     "Unable to load legacy runtime modes for %s: %s",
                     coordinator.entry.entry_id,
@@ -273,11 +272,11 @@ class RuntimeModeManager:
         if not isinstance(serialized_modes, dict):
             return
 
-        coordinator._arbitrage_mode_state = self._coerce_runtime_state(
+        self.arbitrage_state = self._coerce_runtime_state(
             serialized_modes.get("arbitrage_mode"),
             "Arbitrage mode enabled",
         )
-        coordinator._negative_buy_mode_state = self._coerce_runtime_state(
+        self.negative_buy_state = self._coerce_runtime_state(
             serialized_modes.get("negative_buy_mode"),
             "Negative Arbitrage Buy mode enabled",
         )
@@ -287,59 +286,52 @@ class RuntimeModeManager:
 
     async def persist_runtime_modes(self) -> None:
         """Persist runtime mode toggles for restart recovery."""
-        coordinator = self._coordinator
-        if coordinator._runtime_mode_store is None:
+        if self.store is None:
             return
 
         modes_to_save: dict[str, dict[str, Any]] = {}
-        if coordinator._arbitrage_mode_state:
+        if self.arbitrage_state:
             modes_to_save["arbitrage_mode"] = {
                 "value": True,
-                "reason": coordinator._arbitrage_mode_state.get("reason"),
-                "set_at": self._serialize_datetime(
-                    coordinator._arbitrage_mode_state.get("set_at")
-                ),
+                "reason": self.arbitrage_state.get("reason"),
+                "set_at": self._serialize_datetime(self.arbitrage_state.get("set_at")),
             }
-        if coordinator._negative_buy_mode_state:
+        if self.negative_buy_state:
             modes_to_save["negative_buy_mode"] = {
                 "value": True,
-                "reason": coordinator._negative_buy_mode_state.get("reason"),
+                "reason": self.negative_buy_state.get("reason"),
                 "set_at": self._serialize_datetime(
-                    coordinator._negative_buy_mode_state.get("set_at")
+                    self.negative_buy_state.get("set_at")
                 ),
             }
 
-        await coordinator._runtime_mode_store.async_save({"modes": modes_to_save})
+        await self.store.async_save({"modes": modes_to_save})
 
     # --- car permissive mode ---------------------------------------------
 
     async def set_car_permissive_mode(self, reason: str | None = None) -> None:
         """Persistently enable car permissive charging mode."""
-        coordinator = self._coordinator
-        coordinator._car_permissive_mode_active = True
-        coordinator._car_permissive_mode_has_persisted_state = True
+        self.car_permissive_active = True
+        self.car_permissive_was_stored = True
         _LOGGER.info("Car permissive mode enabled")
         await self.persist_car_permissive_mode(reason=reason)
 
     async def clear_car_permissive_mode(self, reason: str | None = None) -> None:
         """Disable persistent car permissive charging mode."""
-        coordinator = self._coordinator
-        coordinator._car_permissive_mode_active = False
-        coordinator._car_permissive_mode_has_persisted_state = True
+        self.car_permissive_active = False
+        self.car_permissive_was_stored = True
         _LOGGER.info("Car permissive mode cleared")
         await self.persist_car_permissive_mode(reason=reason)
 
     async def load_car_permissive_mode(self) -> None:
         """Load persisted car permissive mode from storage."""
         coordinator = self._coordinator
-        if coordinator._car_permissive_mode_store is None:
+        if self.car_permissive_store is None:
             return
 
         try:
-            stored = await coordinator._car_permissive_mode_store.async_load()
+            stored = await self.car_permissive_store.async_load()
         except Exception as err:
-            if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                raise
             _LOGGER.warning(
                 "Unable to load car permissive mode for %s: %s",
                 coordinator.entry.entry_id,
@@ -348,7 +340,7 @@ class RuntimeModeManager:
             return
 
         if stored is None:
-            coordinator._car_permissive_mode_has_persisted_state = False
+            self.car_permissive_was_stored = False
             return
 
         enabled: Any
@@ -358,30 +350,30 @@ class RuntimeModeManager:
             enabled = stored
 
         if enabled is None:
-            coordinator._car_permissive_mode_has_persisted_state = False
+            self.car_permissive_was_stored = False
             return
 
-        coordinator._car_permissive_mode_active = bool(enabled)
-        coordinator._car_permissive_mode_has_persisted_state = True
+        self.car_permissive_active = bool(enabled)
+        self.car_permissive_was_stored = True
         _LOGGER.debug(
             "Loaded car permissive mode for %s: %s",
             coordinator.entry.entry_id,
-            coordinator._car_permissive_mode_active,
+            self.car_permissive_active,
         )
 
     async def persist_car_permissive_mode(self, reason: str | None = None) -> None:
         """Persist car permissive mode for restart recovery."""
         coordinator = self._coordinator
-        if coordinator._car_permissive_mode_store is None:
+        if self.car_permissive_store is None:
             return
 
-        await coordinator._car_permissive_mode_store.async_save(
+        await self.car_permissive_store.async_save(
             {
-                "enabled": coordinator._car_permissive_mode_active,
+                "enabled": self.car_permissive_active,
                 "reason": reason
                 or (
                     "Car permissive mode enabled"
-                    if coordinator._car_permissive_mode_active
+                    if self.car_permissive_active
                     else "Car permissive mode disabled"
                 ),
                 "set_at": coordinator._manual_override_manager.serialize_stored_datetime(

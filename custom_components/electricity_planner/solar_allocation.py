@@ -1,11 +1,4 @@
-"""Solar-allocation calculation.
-
-Extracted from ``decision_engine.py``. Splits the post-house solar
-surplus between batteries, the EV and any leftover export, using a
-car-state-aware policy that mirrors the behaviour documented in
-``CLAUDE.md`` ("Solar Allocation Policy"). The engine retains thin
-delegators so existing tests and monkeypatches keep working.
-"""
+"""Divide the extra sun between battery, car and selling."""
 
 from __future__ import annotations
 

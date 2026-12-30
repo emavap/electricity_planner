@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, time, timedelta
-from math import isfinite
 from statistics import fmean
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +39,7 @@ from .const import (
     DEFAULT_MAX_BATTERY_POWER,
     DEFAULT_MAX_CAR_POWER,
 )
+from .convert import finite_number
 from .defaults import DEFAULT_SYSTEM_LIMITS
 from .grid_signs import sensor_grid_import_w
 from .helpers import is_in_month_peak_transition_window
@@ -83,16 +83,6 @@ _IMPORT_TOLERANCE = 1.1
 _IMPORT_TRIP = timedelta(seconds=60)
 _HELP_PAUSE = timedelta(minutes=15)
 _MIN_HELP_W = 200
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if isfinite(number) else None
 
 
 def _when(value: Any) -> datetime | None:
@@ -209,14 +199,14 @@ class CarReadyPlanner:
         self._plugged_at = _when(stored.get("plugged_at"))
         self._unplugged_since = _when(stored.get("unplugged_since"))
         self._changed_at = _when(stored.get("changed_at"))
-        self._limit = _number(stored.get("limit"))
-        self._meter = _number(stored.get("meter"))
+        self._limit = finite_number(stored.get("limit"))
+        self._meter = finite_number(stored.get("meter"))
         for name in ("counter", "bridged", "counter_at_plug"):
-            setattr(self, f"_{name}", _number(stored.get(name)) or 0.0)
+            setattr(self, f"_{name}", finite_number(stored.get(name)) or 0.0)
         report = stored.get("report")
         if isinstance(report, dict):
-            at, soc = _when(report.get("at")), _number(report.get("soc"))
-            counter = _number(report.get("counter"))
+            at, soc = _when(report.get("at")), finite_number(report.get("soc"))
+            counter = finite_number(report.get("counter"))
             if at and soc is not None and counter is not None:
                 self._report = {"soc": soc, "at": at, "counter": counter}
 
@@ -273,12 +263,14 @@ class CarReadyPlanner:
 
     def _reading(self, key: str) -> float | None:
         state = self._state(key)
-        return None if state is None else _number(state.state)
+        return None if state is None else finite_number(state.state)
 
     @property
     def kwh_per_percent(self) -> float:
         """Return the charger energy for one percent of the car battery."""
-        value = _number(self._coordinator.config.get(CONF_CAR_READY_KWH_PER_PERCENT))
+        value = finite_number(
+            self._coordinator.config.get(CONF_CAR_READY_KWH_PER_PERCENT)
+        )
         return value if value and value > 0 else DEFAULT_CAR_READY_KWH_PER_PERCENT
 
     def _follow_charger(self, now: datetime, power: float) -> bool:
@@ -368,7 +360,7 @@ class CarReadyPlanner:
             if self._charging and not self._drew_power:
                 self._drew_power = self._dirty = True
             last = self._coordinator.data or {}
-            allowed = _number(last.get("charger_limit"))
+            allowed = finite_number(last.get("charger_limit"))
             steady = self._changed_at and now - self._changed_at > _IDLE_AFTER
             if self._charging and steady and allowed and power <= allowed * 1.1:
                 low, high = _ACHIEVED_RANGE
@@ -433,7 +425,7 @@ class CarReadyPlanner:
 
     async def _async_plan(self, data: dict[str, Any]) -> dict[str, Any]:
         now = dt_util.utcnow()
-        power = _number(data.get("car_charging_power")) or 0.0
+        power = finite_number(data.get("car_charging_power")) or 0.0
         unplugged = self._follow_charger(now, power)
         self._follow_car(now)
         if data.get("car_charging_power") is None:
@@ -497,7 +489,7 @@ class CarReadyPlanner:
         Hours without a published price get the price of the same hour one day
         earlier, or else the average.
         """
-        timeline = self._coordinator._build_price_timeline(
+        timeline = self._coordinator.price_lists.purchase(
             data.get("nordpool_prices_today"),
             data.get("nordpool_prices_tomorrow"),
             data.get("transport_cost_lookup"),
@@ -505,7 +497,7 @@ class CarReadyPlanner:
             dt_util.as_utc(dt_util.start_of_local_day(now)),  # also past hours
         )
         for start, end, price in timeline or []:
-            if (value := _number(price)) is not None:
+            if (value := finite_number(price)) is not None:
                 self._prices[dt_util.as_utc(start)] = (dt_util.as_utc(end), value)
         oldest = now - timedelta(days=2)
         self._prices = {s: v for s, v in self._prices.items() if s >= oldest}
@@ -542,7 +534,7 @@ class CarReadyPlanner:
         """Return the possible energy per slot and what the battery may give."""
         coordinator = self._coordinator
         smart, engine = coordinator._smart_charging_planner, coordinator.decision_engine
-        live = max(0.0, _number(data.get("house_consumption")) or 0.0) / 1000
+        live = max(0.0, finite_number(data.get("house_consumption")) or 0.0) / 1000
         profile = smart._load_profile(now) or (lambda _when: live)
         car_kw = (
             min(
@@ -620,7 +612,7 @@ class CarReadyPlanner:
         # The planner bridges a short dropout with the last level; that is not
         # good enough to load the battery on purpose.
         state = self._coordinator.hass.states.get(battery["entity_id"])
-        return state is not None and _number(state.state) is not None
+        return state is not None and finite_number(state.state) is not None
 
     def _battery_value(self, data: dict[str, Any], now: datetime) -> float | None:
         """Return what battery energy is worth to the house, after losses, €/kWh."""
@@ -731,7 +723,7 @@ class CarReadyPlanner:
             return 0
         engine = self._coordinator.decision_engine
         limit = engine.grid_charge_limit(data.get("monthly_grid_peak"))
-        meter = _number(data.get("grid_power"))
+        meter = finite_number(data.get("grid_power"))
         if meter is None or sensor_grid_import_w(meter) <= limit * _IMPORT_TOLERANCE:
             self._over_import_since = None
         elif self._over_import_since is None:
@@ -744,7 +736,7 @@ class CarReadyPlanner:
             self._help_paused_until = now + pause
             self._decision = None
             return 0
-        house = max(0.0, _number(data.get("house_consumption")) or 0.0)
+        house = max(0.0, finite_number(data.get("house_consumption")) or 0.0)
         maximum = float(
             self._coordinator.config.get(
                 CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER

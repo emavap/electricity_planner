@@ -1,9 +1,11 @@
 # Electricity Planner
 
-**Version 6.10.1** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.10.2** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
+> Release note for v6.10.2: The page *Now* only says that the battery is full when it is. Behind that, a large clean-up of the code that changes no decision. Details: `docs/release-6.10.2.md`. No config migration is required.
+>
 > Release note for v6.10.1: The planner can compare the main battery's level with a second sensor, and stops buying and warns when it is clearly wrong. A car that must be ready in time also charges without any price. Lost sensor readings are bridged better, and a wait of some hours no longer ends *Never charge from the grid*. The rules for the bottom part of the day and for confidence are gone. Details: `docs/release-6.10.1.md`. No config migration is required.
 >
 > Release note for v6.10.0: New dashboard pages that say in plain words what the planner does, why, and what comes next. Force charge of the battery to a percentage you choose, or of the car to its own limit. Repairs: a restart no longer ends a running car charge, the reserve for load peaks always counts, a fresh month peak raises the import limit only after 12 hours. Details: `docs/release-6.10.0.md`.
@@ -869,18 +871,20 @@ docker run --rm -v "$PWD":/app -w /app -e PYTHONPATH=/app electricity-planner-te
 custom_components/electricity_planner/
 ├── __init__.py           # Integration setup, service registration
 ├── const.py              # Constants, configuration keys (65+ CONF_ constants)
-├── coordinator.py        # Data coordination, state management
-├── decision_engine.py    # Core charging algorithms (4500+ lines)
-├── strategies.py         # 6 strategy classes + StrategyManager
+├── coordinator.py        # Runs one update
+├── decision_engine.py    # Runs the rules in order
+├── strategies.py         # 4 strategy classes + StrategyManager
 ├── defaults.py           # Default values, SOC price multiplier calculation
 ├── config_flow.py        # Multi-step configuration wizard
 ├── sensor.py             # 19 sensor entities
 ├── binary_sensor.py      # 6 binary sensor entities
 ├── switch.py             # Planner control switches
-├── migrations.py         # Config version migrations (v1→v16)
+├── migrations.py         # Config version migrations
 ├── manifest.json         # Integration metadata
 └── strings.json          # UI translations
 ```
+
+The other files: `docs/architecture.md`.
 
 ---
 

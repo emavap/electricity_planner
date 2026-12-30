@@ -69,7 +69,9 @@ def test_negative_permissive_window(price, allowed, monkeypatch):
         config={"price_threshold": -0.1, "min_car_charging_duration": 2},
         _compute_price_data_hash=lambda *args: "test",
         _should_use_average_threshold=lambda _: False,
-        _build_price_timeline=lambda *args: [(now, now + timedelta(hours=2), price)],
+        price_lists=SimpleNamespace(
+            purchase=lambda *args: [(now, now + timedelta(hours=2), price)]
+        ),
     )
     assert (
         ChargingWindowValidator(coordinator).check(

@@ -130,7 +130,7 @@ def test_peak_threshold_calculation(
     }
 
     # Execute the method
-    coordinator._update_peak_limit_state(data)
+    coordinator.car_peak_limit.update(data)
 
     # Verify the threshold
     assert data["car_peak_limit_threshold"] == pytest.approx(
@@ -157,7 +157,7 @@ def test_peak_threshold_uses_max_of_monthly_and_base(fake_hass, monkeypatch):
         "grid_power": -3000.0,  # Importing (P1 convention: negative = import)
         "car_charging_power": 2000.0,
     }
-    coordinator._update_peak_limit_state(data_a)
+    coordinator.car_peak_limit.update(data_a)
     # Effective peak = max(6500, 5000) = 6500
     # Threshold = 6500 * 1.05 = 6825
     assert data_a["car_peak_limit_threshold"] == pytest.approx(6825.0, rel=1e-6)
@@ -168,7 +168,7 @@ def test_peak_threshold_uses_max_of_monthly_and_base(fake_hass, monkeypatch):
         "grid_power": -3000.0,  # Importing (P1 convention: negative = import)
         "car_charging_power": 2000.0,
     }
-    coordinator._update_peak_limit_state(data_b)
+    coordinator.car_peak_limit.update(data_b)
     # Effective peak = max(3500, 5000) = 5000
     # Threshold = 5000 * 1.05 = 5250
     assert data_b["car_peak_limit_threshold"] == pytest.approx(5250.0, rel=1e-6)
@@ -201,7 +201,7 @@ def test_peak_threshold_switches_to_next_month_baseline_30_minutes_before_month_
             "car_charging_power": 2000.0,
         }
 
-        coordinator._update_peak_limit_state(data)
+        coordinator.car_peak_limit.update(data)
     finally:
         dt_util.set_default_time_zone(original_tz)
 
@@ -235,7 +235,7 @@ def test_peak_threshold_stays_on_new_month_baseline_after_midnight_until_sensor_
             "car_charging_power": 2000.0,
         }
 
-        coordinator._update_peak_limit_state(data)
+        coordinator.car_peak_limit.update(data)
     finally:
         dt_util.set_default_time_zone(original_tz)
 
@@ -261,10 +261,10 @@ def test_peak_monitoring_starts_when_exceeding_threshold(fake_hass, monkeypatch)
         "car_charging_power": 3000.0,  # Car actively charging
     }
 
-    coordinator._update_peak_limit_state(data)
+    coordinator.car_peak_limit.update(data)
 
     # Monitoring should have started
-    assert coordinator._car_peak_limit_started_at == base_time
+    assert coordinator.car_peak_limit.started_at == base_time
     assert data["car_peak_limited"] is False  # Not limited yet (need 5 min)
 
 
@@ -279,7 +279,7 @@ def test_peak_monitoring_ignores_export(fake_hass, monkeypatch):
     config[CONF_CAR_CHARGING_POWER_ENTITY] = "sensor.car_power"
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._update_peak_limit_state(
+    coordinator.car_peak_limit.update(
         {
             "monthly_grid_peak": 6000.0,
             "grid_power": 6500.0,  # P1 export, not import
@@ -287,7 +287,7 @@ def test_peak_monitoring_ignores_export(fake_hass, monkeypatch):
         }
     )
 
-    assert coordinator._car_peak_limit_started_at is None
+    assert coordinator.car_peak_limit.started_at is None
 
 
 def test_peak_limit_triggers_after_5_minutes(fake_hass, monkeypatch):
@@ -316,22 +316,22 @@ def test_peak_limit_triggers_after_5_minutes(fake_hass, monkeypatch):
     }
 
     # First call - start monitoring
-    coordinator._update_peak_limit_state(data)
-    assert coordinator._car_peak_limit_started_at == base_time
+    coordinator.car_peak_limit.update(data)
+    assert coordinator.car_peak_limit.started_at == base_time
     assert data["car_peak_limited"] is False
 
     # After 3 minutes - still monitoring
     clock["now"] = base_time + timedelta(minutes=3)
-    coordinator._update_peak_limit_state(data)
-    assert coordinator._car_peak_limit_started_at == base_time
+    coordinator.car_peak_limit.update(data)
+    assert coordinator.car_peak_limit.started_at == base_time
     assert data["car_peak_limited"] is False
 
     # After 5 minutes - should trigger limit
     clock["now"] = base_time + timedelta(minutes=5)
-    coordinator._update_peak_limit_state(data)
-    assert coordinator._car_peak_limit_started_at is None  # Reset
+    coordinator.car_peak_limit.update(data)
+    assert coordinator.car_peak_limit.started_at is None  # Reset
     assert data["car_peak_limited"] is True
-    assert coordinator._car_peak_limited_until == base_time + timedelta(minutes=20)
+    assert coordinator.car_peak_limit.limited_until == base_time + timedelta(minutes=20)
 
 
 def test_peak_monitoring_resets_when_below_threshold(fake_hass, monkeypatch):
@@ -359,16 +359,16 @@ def test_peak_monitoring_resets_when_below_threshold(fake_hass, monkeypatch):
         "grid_power": -6500.0,  # Exceeds 6300W threshold (negative = import)
         "car_charging_power": 3000.0,
     }
-    coordinator._update_peak_limit_state(data)
-    assert coordinator._car_peak_limit_started_at == base_time
+    coordinator.car_peak_limit.update(data)
+    assert coordinator.car_peak_limit.started_at == base_time
 
     # After 2 minutes, drop below threshold
     clock["now"] = base_time + timedelta(minutes=2)
     data["grid_power"] = -5000.0  # Below 6300W threshold (negative = import)
-    coordinator._update_peak_limit_state(data)
+    coordinator.car_peak_limit.update(data)
 
     # Monitoring should reset
-    assert coordinator._car_peak_limit_started_at is None
+    assert coordinator.car_peak_limit.started_at is None
     assert data["car_peak_limited"] is False
 
 
@@ -392,7 +392,7 @@ def test_peak_limit_expires_after_15_minutes(fake_hass, monkeypatch):
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
     # Manually set limit (simulating triggered state)
-    coordinator._car_peak_limited_until = base_time + timedelta(minutes=15)
+    coordinator.car_peak_limit.limited_until = base_time + timedelta(minutes=15)
 
     data = {
         "monthly_grid_peak": 6000.0,
@@ -402,14 +402,14 @@ def test_peak_limit_expires_after_15_minutes(fake_hass, monkeypatch):
 
     # At 14 minutes - still limited
     clock["now"] = base_time + timedelta(minutes=14)
-    coordinator._update_peak_limit_state(data)
+    coordinator.car_peak_limit.update(data)
     assert data["car_peak_limited"] is True
 
     # At 15 minutes - limit expired
     clock["now"] = base_time + timedelta(minutes=15)
-    coordinator._update_peak_limit_state(data)
+    coordinator.car_peak_limit.update(data)
     assert data["car_peak_limited"] is False
-    assert coordinator._car_peak_limited_until is None
+    assert coordinator.car_peak_limit.limited_until is None
 
 
 def test_no_monitoring_when_car_not_charging(fake_hass, monkeypatch):
@@ -430,8 +430,8 @@ def test_no_monitoring_when_car_not_charging(fake_hass, monkeypatch):
         "car_charging_power": 50.0,  # Below min threshold (100W)
     }
 
-    coordinator._update_peak_limit_state(data)
+    coordinator.car_peak_limit.update(data)
 
     # Monitoring should not start
-    assert coordinator._car_peak_limit_started_at is None
+    assert coordinator.car_peak_limit.started_at is None
     assert data["car_peak_limited"] is False

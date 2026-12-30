@@ -406,6 +406,57 @@
         "winter_smart"
       ],
       "source_sha256": "d1d5239dc6b35bcf8b844d494aee5bd73964b8fa2ef5a0493cf34f0b7f56786e"
+    },
+    {
+      "reason": "recorded from the unchanged code of 6.10.1, before the clean-up",
+      "scenarios": [
+        "arbitrage_evening",
+        "battery_lost_rules",
+        "car_feedback",
+        "car_ready_night",
+        "car_ready_restart",
+        "car_ready_short",
+        "daylight_saving",
+        "derating_matrix",
+        "derating_release",
+        "force_charge",
+        "missing_inputs",
+        "missing_prices",
+        "month_end",
+        "negative_prices",
+        "negative_prices_full_battery",
+        "no_battery_site",
+        "no_history",
+        "no_prices_at_all",
+        "overrides",
+        "peak_near",
+        "reserve_hold",
+        "restarts",
+        "scatter_rules_102",
+        "scatter_rules_103",
+        "scatter_rules_105",
+        "scatter_smart_101",
+        "scatter_smart_104",
+        "scatter_smart_106",
+        "second_level_rules",
+        "second_level_smart",
+        "static_threshold",
+        "sunny_rules",
+        "sunny_smart",
+        "three_phase",
+        "transport_sensor",
+        "wait_for_cheaper",
+        "winter_rules",
+        "winter_smart"
+      ],
+      "source_sha256": "d1d5239dc6b35bcf8b844d494aee5bd73964b8fa2ef5a0493cf34f0b7f56786e"
+    },
+    {
+      "reason": "text on the page Now: full is only said at 100 %",
+      "scenarios": [
+        "scatter_rules_102"
+      ],
+      "source_sha256": "85a02c66474973e49abc248cfe35aa4e56f6b3535685ec3c02eaea63a3e7ddab"
     }
   ]
 }

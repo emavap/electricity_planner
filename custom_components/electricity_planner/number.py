@@ -12,9 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
-from homeassistant.util import slugify
 
 from .const import (
     CONF_ARBITRAGE_DEGRADATION_COST,
@@ -57,6 +55,7 @@ from .const import (
     SMART_CHARGE_LIMITS,
 )
 from .coordinator import ElectricityPlannerCoordinator
+from .entity_base import ControlEntity
 from .force_entities import ForceTargetNumber, MainBreakerLimitNumber
 
 _LOGGER = logging.getLogger(__name__)
@@ -172,7 +171,7 @@ def _resolve_display_solar_forecast(
             return value
 
     if now_local.hour < start_hour:
-        cached_value = getattr(coordinator, "_cached_solar_forecast", None)
+        cached_value = coordinator.kept_solar_forecast
         if cached_value is not None:
             return float(cached_value)
 
@@ -224,111 +223,123 @@ async def async_setup_entry(
     """Set up Electricity Planner number entities."""
     coordinator: ElectricityPlannerCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    entities = [
-        MaxSocThresholdNumber(coordinator, entry),
-        MaxSocThresholdSunnyNumber(coordinator, entry),
-        MaxSocThresholdSolarNumber(coordinator, entry),
-        SunnyForecastThresholdNumber(coordinator, entry),
-        ArbitrageModeReserveSocNumber(coordinator, entry),
-        ArbitrageModeReserveSocSunnyNumber(coordinator, entry),
-        ArbitrageModeDeadlineHourNumber(coordinator, entry),
-        NegativeBuyThresholdNumber(coordinator, entry),
-        ArbitrageCostNumber(
-            coordinator,
-            entry,
-            CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-            DEFAULT_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-            "Round Trip Efficiency",
-            0.01,
-            1.0,
-            "",
-            "mdi:sync",
-        ),
-        ArbitrageCostNumber(
-            coordinator,
-            entry,
-            CONF_ARBITRAGE_DEGRADATION_COST,
-            DEFAULT_ARBITRAGE_DEGRADATION_COST,
-            "Degradation Cost",
-            0.0,
-            1.0,
-            "€/kWh",
-            "mdi:battery-heart",
-        ),
-        ArbitrageCostNumber(
-            coordinator,
-            entry,
-            CONF_ARBITRAGE_MINIMUM_PROFIT,
-            DEFAULT_ARBITRAGE_MINIMUM_PROFIT,
-            "Minimum Export Profit",
-            0.0,
-            1.0,
-            "€/kWh",
-            "mdi:cash-plus",
-        ),
-    ]
-
-    entities.extend(
-        SmartChargeNumber(coordinator, entry, key) for key in _SMART_CHARGE_NUMBERS
+    numbers = (
+        MaxSocThresholdNumber,
+        MaxSocThresholdSunnyNumber,
+        MaxSocThresholdSolarNumber,
+        SunnyForecastThresholdNumber,
+        ArbitrageModeReserveSocNumber,
+        ArbitrageModeReserveSocSunnyNumber,
+        ArbitrageModeDeadlineHourNumber,
+        NegativeBuyThresholdNumber,
+        RoundTripEfficiencyNumber,
+        DegradationCostNumber,
+        MinimumProfitNumber,
     )
-    entities.append(ForceTargetNumber(coordinator, entry))
-    entities.append(MainBreakerLimitNumber(coordinator, entry))
-    async_add_entities(entities)
+    async_add_entities(
+        [
+            *(number(coordinator, entry) for number in numbers),
+            *(
+                SmartChargeNumber(coordinator, entry, key)
+                for key in _SMART_CHARGE_NUMBERS
+            ),
+            ForceTargetNumber(coordinator, entry),
+            MainBreakerLimitNumber(coordinator, entry),
+        ]
+    )
 
 
-class SmartChargeNumber(CoordinatorEntity, NumberEntity):
+class SettingNumber(ControlEntity, NumberEntity):
+    """One setting of the planner: stored as an option, and used at once."""
+
+    _domain = "number"
+    _key: str
+    _default: float
+
+    _attr_native_unit_of_measurement: str | None = "%"
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 5
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(
+        self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry
+    ) -> None:
+        """Initialize the setting; its key is the end of both ids."""
+        self._slug = self._key
+        self._suffix = getattr(self, "_suffix", self._key)
+        super().__init__(coordinator, entry)
+
+    def _setting(self, key: str, default: Any) -> Any:
+        return self.coordinator.config.get(key, default)
+
+    @property
+    def native_value(self) -> float:
+        """Return the value the planner uses."""
+        return self._setting(self._key, self._default)
+
+    def _checked(self, value: float) -> float:
+        """Return the value to store; raise when it cannot be used."""
+        return int(value)
+
+    def _apply(self) -> None:
+        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
+
+    def _between_limits(self, value: float | None) -> float:
+        low, high = self._attr_native_min_value, self._attr_native_max_value
+        if value is None or not low <= value <= high:
+            raise HomeAssistantError(
+                f"{self._attr_name} must be between {low} and {high}"
+            )
+        return value
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Validate, persist and apply the value immediately."""
+        new_value = self._checked(value)
+        _LOGGER.info("%s set to %s", self._attr_name, new_value)
+        self._entry, new_options = _build_updated_number_options(
+            self.hass, self._entry, self.coordinator, self._key, new_value
+        )
+        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
+        self.coordinator.config[self._key] = new_value
+        self._apply()
+        await self.coordinator.async_request_refresh()
+
+
+class SmartChargeNumber(SettingNumber):
     """One setting of smart grid charging."""
+
+    _attr_mode = NumberMode.BOX
 
     def __init__(
         self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry, key: str
     ) -> None:
         """Initialize the setting."""
-        super().__init__(coordinator)
         label, icon, description = _SMART_CHARGE_NUMBERS[key]
+        self._key, self._label = key, f"Smart Charge {label}"
+        super().__init__(coordinator, entry)
         minimum, maximum, step, unit = SMART_CHARGE_LIMITS[key]
-        self._entry = entry
-        self._key = key
-        self._attr_name = f"{entry.title} Smart Charge {label}"
-        self._attr_unique_id = f"{entry.entry_id}_{key}"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_{key}"
         self._attr_icon = icon
         self._attr_native_unit_of_measurement = unit
-        self._attr_mode = NumberMode.BOX
         self._attr_native_min_value = minimum
         self._attr_native_max_value = maximum
         self._attr_native_step = step
         self._attr_extra_state_attributes = {"description": description}
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
 
     @property
     def native_value(self) -> float:
         """Return the value the planner uses."""
         return self.coordinator.smart_charge_setting(self._key)
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Validate, persist and apply the value immediately."""
-        number = _parse_state_as_float(value)
-        minimum, maximum = self._attr_native_min_value, self._attr_native_max_value
-        if number is None or not minimum <= number <= maximum:
-            raise HomeAssistantError(
-                f"{self._attr_name} must be between {minimum} and {maximum}"
-            )
-        number = round(number, 3)
-        self._entry, new_options = _build_updated_number_options(
-            self.hass, self._entry, self.coordinator, self._key, number
-        )
-        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
-        self.coordinator.config[self._key] = number
-        await self.coordinator.async_request_refresh()
+    def _checked(self, value: float) -> float:
+        return round(self._between_limits(_parse_state_as_float(value)), 3)
+
+    def _apply(self) -> None:
+        """Do nothing: the smart plan reads its settings itself."""
 
 
-class ArbitrageCostNumber(CoordinatorEntity, NumberEntity):
-    """Number entity for one term of the arbitrage export break-even price.
+class ArbitrageCostNumber(SettingNumber):
+    """One term of the arbitrage export break-even price.
 
     Arbitrage mode sells stored energy only when the feed-in price covers the
     lot's recorded all-in buy price divided by the round-trip efficiency, plus
@@ -336,38 +347,11 @@ class ArbitrageCostNumber(CoordinatorEntity, NumberEntity):
     those terms live, without an options-flow round trip.
     """
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-        key: str,
-        default: float,
-        label: str,
-        minimum: float,
-        maximum: float,
-        unit: str,
-        icon: str,
-    ) -> None:
-        """Initialize one arbitrage export cost number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._key = key
-        self._default = default
-        self._attr_name = f"{entry.title} Arbitrage {label}"
-        self._attr_unique_id = f"{entry.entry_id}_{key}"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_{key}"
-        self._attr_icon = icon
-        self._attr_native_unit_of_measurement = unit or None
-        self._attr_mode = NumberMode.BOX
-        self._attr_native_min_value = minimum
-        self._attr_native_max_value = maximum
-        self._attr_native_step = 0.01
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+    _attr_mode = NumberMode.BOX
+    _attr_native_unit_of_measurement = "€/kWh"
+    _attr_native_min_value = 0.0
+    _attr_native_max_value = 1.0
+    _attr_native_step = 0.01
 
     @property
     def native_value(self) -> float:
@@ -380,641 +364,163 @@ class ArbitrageCostNumber(CoordinatorEntity, NumberEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose why the current arbitrage export is or is not eligible."""
-        plan = (
-            self.coordinator.data.get("arbitrage_mode_plan", {})
-            if self.coordinator.data
-            else {}
-        )
+        plan = self._part("arbitrage_mode_plan")
         return {
-            "ledger_status": plan.get("ledger_status"),
-            "ledger_total_kwh": plan.get("ledger_total_kwh"),
-            "ledger_reserve_kwh": plan.get("ledger_reserve_kwh"),
-            "ledger_eligible_stored_kwh": plan.get("ledger_eligible_stored_kwh"),
-            "ledger_exportable_kwh": plan.get("ledger_exportable_kwh"),
+            key: plan.get(key)
+            for key in (
+                "ledger_status",
+                "ledger_total_kwh",
+                "ledger_reserve_kwh",
+                "ledger_eligible_stored_kwh",
+                "ledger_exportable_kwh",
+            )
         }
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Validate, persist and apply the value immediately."""
+    def _checked(self, value: float) -> float:
         try:
-            new_value = round(float(value), 2)
+            number = round(float(value), 2)
         except (TypeError, ValueError) as err:
             raise HomeAssistantError(f"{self._attr_name} must be a number") from err
-        if (
-            not isfinite(new_value)
-            or not self._attr_native_min_value
-            <= new_value
-            <= self._attr_native_max_value
-        ):
-            raise HomeAssistantError(
-                f"{self._attr_name} must be between "
-                f"{self._attr_native_min_value} and {self._attr_native_max_value}"
-            )
-        self._entry, new_options = _build_updated_number_options(
-            self.hass, self._entry, self.coordinator, self._key, new_value
-        )
-        self.hass.config_entries.async_update_entry(self._entry, options=new_options)
-        self.coordinator.config[self._key] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
+        return self._between_limits(number)
 
 
-class MaxSocThresholdNumber(CoordinatorEntity, NumberEntity):
-    """Number entity to control maximum battery SOC threshold for grid charging.
+class RoundTripEfficiencyNumber(ArbitrageCostNumber):
+    """Share of the stored energy that comes back out."""
 
-    This threshold determines at what battery SOC level grid charging stops.
-    For example, if set to 80%, the battery will only charge from grid until
-    it reaches 80% SOC.
-    """
+    _key = CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY
+    _default = DEFAULT_ARBITRAGE_ROUND_TRIP_EFFICIENCY
+    _label = "Arbitrage Round Trip Efficiency"
+    _attr_icon = "mdi:sync"
+    _attr_native_unit_of_measurement = None
+    _attr_native_min_value = 0.01
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the max SOC threshold number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Battery Max SOC Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_max_soc_threshold"
-        self.entity_id = (
-            f"number.{slugify(entry.title or 'electricity_planner')}_max_soc_threshold"
-        )
-        self._attr_icon = "mdi:battery-charging-high"
-        self._attr_native_unit_of_measurement = "%"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 100
-        self._attr_native_step = 5
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
 
-    @property
-    def native_value(self) -> float:
-        """Return the current max SOC threshold value."""
-        return self.coordinator.config.get(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC)
+class DegradationCostNumber(ArbitrageCostNumber):
+    """Battery wear per sold kWh."""
+
+    _key = CONF_ARBITRAGE_DEGRADATION_COST
+    _default = DEFAULT_ARBITRAGE_DEGRADATION_COST
+    _label = "Arbitrage Degradation Cost"
+    _attr_icon = "mdi:battery-heart"
+
+
+class MinimumProfitNumber(ArbitrageCostNumber):
+    """Profit that selling must bring at least."""
+
+    _key = CONF_ARBITRAGE_MINIMUM_PROFIT
+    _default = DEFAULT_ARBITRAGE_MINIMUM_PROFIT
+    _label = "Arbitrage Minimum Export Profit"
+    _attr_icon = "mdi:cash-plus"
+
+
+class MaxSocThresholdNumber(SettingNumber):
+    """Battery level at which grid charging stops, without a smart plan."""
+
+    _key = CONF_MAX_SOC_THRESHOLD
+    _default = DEFAULT_MAX_SOC
+    _label = "Battery Max SOC Threshold"
+    _attr_icon = "mdi:battery-charging-high"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        current_value = self.native_value
-        battery_analysis = (
-            self.coordinator.data.get("battery_analysis", {})
-            if self.coordinator.data
-            else {}
-        )
-        average_soc = battery_analysis.get("average_soc")
-
+        value = self.native_value
         attrs = {
             "description": (
                 "Only without a smart plan: highest level from the grid "
-                f"({current_value:.0f}%), all batteries together."
+                f"({value:.0f}%), all batteries together."
             ),
         }
-
+        average_soc = self._part("battery_analysis").get("average_soc")
         if average_soc is not None:
             attrs["current_battery_soc"] = f"{average_soc:.1f}%"
-            attrs["remaining_to_threshold"] = (
-                f"{max(0, current_value - average_soc):.1f}%"
-            )
-
+            attrs["remaining_to_threshold"] = f"{max(0, value - average_soc):.1f}%"
         return attrs
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Update the max SOC threshold value.
-
-        This updates both the config entry options (persistent) and the
-        coordinator config (immediate effect without reload).
-        """
-        new_value = int(value)
-        _LOGGER.info("Updating battery max SOC threshold to %d%%", new_value)
-
-        current_sunny_threshold = int(
-            self.coordinator.config.get(
-                CONF_MAX_SOC_THRESHOLD_SUNNY,
-                DEFAULT_MAX_SOC_SUNNY,
-            )
-        )
-        if new_value < current_sunny_threshold:
+    def _checked(self, value: float) -> float:
+        sunny = int(self._setting(CONF_MAX_SOC_THRESHOLD_SUNNY, DEFAULT_MAX_SOC_SUNNY))
+        if int(value) < sunny:
             raise HomeAssistantError(
                 "Battery Max SOC Threshold must be greater than or equal to "
-                f"High Solar Max SOC ({current_sunny_threshold}%)"
+                f"High Solar Max SOC ({sunny}%)"
             )
-
-        # Update config entry options for persistence
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_MAX_SOC_THRESHOLD,
-            new_value,
-        )
-
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-
-        # Update coordinator config for immediate effect (no reload needed)
-        self.coordinator.config[CONF_MAX_SOC_THRESHOLD] = new_value
-
-        # Refresh decision engine settings to apply new threshold
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-
-        # Trigger refresh to recalculate decisions with new threshold
-        await self.coordinator.async_request_refresh()
+        return int(value)
 
 
-class ArbitrageModeReserveSocNumber(CoordinatorEntity, NumberEntity):
-    """Number entity controlling the reserve SOC for arbitrage mode."""
+class MaxSocThresholdSunnyNumber(SettingNumber):
+    """The same level before a sunny day: lower, to leave room for the sun."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the arbitrage reserve SOC number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Arbitrage Reserve SOC"
-        # Preserve the legacy unique_id so historical statistics survive the
-        # v22→v23 rename; the entity_id slug is updated in lockstep with
-        # _async_migrate_entity_ids().
-        self._attr_unique_id = f"{entry.entry_id}_battery_dump_target_soc"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_arbitrage_mode_reserve_soc"
-        self._attr_icon = "mdi:battery-arrow-down-outline"
-        self._attr_native_unit_of_measurement = "%"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 100
-        self._attr_native_step = 5
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        """Return the current arbitrage reserve SOC."""
-        return self.coordinator.config.get(
-            CONF_ARBITRAGE_MODE_RESERVE_SOC,
-            DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
-        )
+    _key = CONF_MAX_SOC_THRESHOLD_SUNNY
+    _default = DEFAULT_MAX_SOC_SUNNY
+    _label = "Battery Max SOC Threshold (High Solar)"
+    _attr_icon = "mdi:weather-sunny"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        attrs = {
-            "description": (
-                "When arbitrage mode is enabled, the planner exports the portion of "
-                "battery energy above this reserve target while the current feed-in price "
-                "is at or above the derived arbitrage threshold."
-            ),
-        }
-
-        arbitrage_plan = (
-            self.coordinator.data.get("arbitrage_mode_plan", {})
-            if self.coordinator.data
-            else {}
-        )
-        average_soc = (
-            self.coordinator.data.get("battery_analysis", {}).get("average_soc")
-            if self.coordinator.data
-            else None
-        )
-
-        if average_soc is not None:
-            attrs["current_battery_soc"] = f"{average_soc:.1f}%"
-            attrs["available_to_export_percent"] = (
-                f"{max(0, average_soc - self.native_value):.1f}%"
-            )
-
-        if arbitrage_plan:
-            attrs["arbitrage_mode_enabled"] = arbitrage_plan.get("enabled", False)
-            attrs["arbitrage_price_threshold"] = arbitrage_plan.get(
-                "arbitrage_price_threshold"
-            )
-            attrs["current_slot_price"] = arbitrage_plan.get("current_slot_price")
-            attrs["selected_slots_count"] = arbitrage_plan.get(
-                "selected_slots_count", 0
-            )
-            attrs["slots_cover_full_arbitrage"] = arbitrage_plan.get(
-                "slots_cover_full_arbitrage", False
-            )
-
-        return attrs
-
-    async def async_set_native_value(self, value: float) -> None:
-        """Persist and apply the arbitrage reserve SOC immediately."""
-        new_value = int(value)
-        _LOGGER.info("Updating arbitrage reserve SOC to %d%%", new_value)
-
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_ARBITRAGE_MODE_RESERVE_SOC,
-            new_value,
-        )
-
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-
-        self.coordinator.config[CONF_ARBITRAGE_MODE_RESERVE_SOC] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
-
-
-class ArbitrageModeReserveSocSunnyNumber(CoordinatorEntity, NumberEntity):
-    """Arbitrage reserve SOC used when tomorrow's solar forecast is high.
-
-    Lets the planner sell more battery the day before a sunny day so there is
-    room to absorb incoming solar without triggering inverter derating.
-    """
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Arbitrage Reserve SOC (Sunny)"
-        self._attr_unique_id = f"{entry.entry_id}_arbitrage_mode_reserve_soc_sunny"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_arbitrage_mode_reserve_soc_sunny"
-        self._attr_icon = "mdi:weather-sunny"
-        self._attr_native_unit_of_measurement = "%"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 100
-        self._attr_native_step = 5
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        return self.coordinator.config.get(
-            CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-            DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        base = self.coordinator.config.get(
-            CONF_ARBITRAGE_MODE_RESERVE_SOC, DEFAULT_ARBITRAGE_MODE_RESERVE_SOC
-        )
-        plan = (
-            self.coordinator.data.get("arbitrage_mode_plan", {})
-            if self.coordinator.data
-            else {}
-        )
-        return {
-            "description": (
-                f"When solar forecast is high, the arbitrage reserve is "
-                f"lowered to {self.native_value:.0f}% (vs base {base:.0f}%) "
-                "so more battery can be sold ahead of a sunny day."
-            ),
-            "base_reserve_soc": f"{base:.0f}%",
-            "active_source": plan.get("reserve_soc_source"),
-        }
-
-    async def async_set_native_value(self, value: float) -> None:
-        new_value = int(value)
-        _LOGGER.info("Updating sunny arbitrage reserve SOC to %d%%", new_value)
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-            new_value,
-        )
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-        self.coordinator.config[CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
-
-
-class ArbitrageModeDeadlineHourNumber(CoordinatorEntity, NumberEntity):
-    """Number entity controlling the local deadline hour for arbitrage mode."""
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the arbitrage deadline hour number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Arbitrage Deadline Hour"
-        self._attr_unique_id = f"{entry.entry_id}_arbitrage_mode_deadline_hour"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_arbitrage_mode_deadline_hour"
-        self._attr_icon = "mdi:clock-end"
-        self._attr_native_unit_of_measurement = "h"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 23
-        self._attr_native_step = 1
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        """Return the current arbitrage deadline hour."""
-        return self.coordinator.config.get(
-            CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-            DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        return {
-            "description": (
-                "Local hour of the next arbitrage cutoff (shared by arbitrage selling "
-                "and Negative Arbitrage Buy). Before it the planner targets today; "
-                "after it, tomorrow."
-            ),
-        }
-
-    async def async_set_native_value(self, value: float) -> None:
-        """Persist and apply the arbitrage deadline hour immediately."""
-        new_value = int(value)
-        if new_value < 0 or new_value > 23:
-            raise HomeAssistantError(
-                f"Arbitrage Deadline Hour must be between 0 and 23 (got {new_value})"
-            )
-        _LOGGER.info("Updating arbitrage deadline hour to %d", new_value)
-
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-            new_value,
-        )
-
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-
-        self.coordinator.config[CONF_ARBITRAGE_MODE_DEADLINE_HOUR] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
-
-
-class MaxSocThresholdSunnyNumber(CoordinatorEntity, NumberEntity):
-    """Number entity to control the max SOC threshold for grid charging on high-solar days.
-
-    When the solar forecast exceeds the configured sunny-day trigger threshold
-    (kWh), this lower threshold is used instead of the standard max SOC
-    threshold, preserving battery capacity for free solar energy.
-    """
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the sunny max SOC threshold number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Battery Max SOC Threshold (High Solar)"
-        self._attr_unique_id = f"{entry.entry_id}_max_soc_threshold_sunny"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_max_soc_threshold_sunny"
-        self._attr_icon = "mdi:weather-sunny"
-        self._attr_native_unit_of_measurement = "%"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 100
-        self._attr_native_step = 5
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        """Return the current sunny max SOC threshold value."""
-        return self.coordinator.config.get(
-            CONF_MAX_SOC_THRESHOLD_SUNNY, DEFAULT_MAX_SOC_SUNNY
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        current_value = self.native_value
-        normal_threshold = self.coordinator.config.get(
-            CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC
-        )
-        sunny_active = (
-            self.coordinator.data.get("sunny_day_active", False)
-            if self.coordinator.data
-            else False
-        )
-
+        normal = self._setting(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC)
         attrs = {
             "description": (
                 "Only without a smart plan: highest level from the grid before a "
-                f"sunny day ({current_value:.0f}% instead of {normal_threshold:.0f}%)."
+                f"sunny day ({self.native_value:.0f}% instead of {normal:.0f}%)."
             ),
-            "sunny_day_active": sunny_active,
-            "normal_threshold": f"{normal_threshold:.0f}%",
-            "sunny_forecast_trigger_kwh": self.coordinator.config.get(
-                CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-                DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
+            "sunny_day_active": self._data.get("sunny_day_active", False),
+            "normal_threshold": f"{normal:.0f}%",
+            "sunny_forecast_trigger_kwh": self._setting(
+                CONF_SUNNY_FORECAST_THRESHOLD_KWH, DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH
             ),
         }
-
         solar_forecast = _resolve_display_solar_forecast(self.coordinator)
         if solar_forecast is not None:
             attrs["solar_forecast_kwh"] = f"{solar_forecast:.1f} kWh"
-
         return attrs
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Update the sunny max SOC threshold value."""
-        new_value = int(value)
-        _LOGGER.info("Updating sunny max SOC threshold to %d%%", new_value)
-
-        current_normal_threshold = int(
-            self.coordinator.config.get(
-                CONF_MAX_SOC_THRESHOLD,
-                DEFAULT_MAX_SOC,
-            )
-        )
-        if new_value > current_normal_threshold:
+    def _checked(self, value: float) -> float:
+        normal = int(self._setting(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC))
+        if int(value) > normal:
             raise HomeAssistantError(
                 "High Solar Max SOC must be less than or equal to "
-                f"Battery Max SOC Threshold ({current_normal_threshold}%)"
+                f"Battery Max SOC Threshold ({normal}%)"
             )
-
-        # Update config entry options for persistence
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_MAX_SOC_THRESHOLD_SUNNY,
-            new_value,
-        )
-
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-
-        # Update coordinator config for immediate effect (no reload needed)
-        self.coordinator.config[CONF_MAX_SOC_THRESHOLD_SUNNY] = new_value
-
-        # Refresh decision engine settings to apply new threshold
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-
-        # Trigger refresh to recalculate decisions with new threshold
-        await self.coordinator.async_request_refresh()
+        return int(value)
 
 
-class MaxSocThresholdSolarNumber(CoordinatorEntity, NumberEntity):
-    """Number entity controlling the battery SOC ceiling for solar absorption.
+class MaxSocThresholdSolarNumber(SettingNumber):
+    """Battery level from which extra sun may go to the car or be sold."""
 
-    This ceiling is independent of the grid-charging ``max_soc_threshold``:
-    once batteries reach this SOC, further solar surplus is diverted to the
-    EV or exported rather than continuing to fill the battery.
-    """
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the solar max SOC threshold number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Battery Max SOC Threshold (Solar)"
-        self._attr_unique_id = f"{entry.entry_id}_max_soc_threshold_solar"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_max_soc_threshold_solar"
-        self._attr_icon = "mdi:solar-power-variant"
-        self._attr_native_unit_of_measurement = "%"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 100
-        self._attr_native_step = 5
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        """Return the current solar max SOC threshold value."""
-        return self.coordinator.config.get(
-            CONF_MAX_SOC_THRESHOLD_SOLAR, DEFAULT_MAX_SOC_SOLAR
-        )
+    _key = CONF_MAX_SOC_THRESHOLD_SOLAR
+    _default = DEFAULT_MAX_SOC_SOLAR
+    _label = "Battery Max SOC Threshold (Solar)"
+    _attr_icon = "mdi:solar-power-variant"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        current_value = self.native_value
-        grid_threshold = self.coordinator.config.get(
-            CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC
-        )
-        battery_analysis = (
-            self.coordinator.data.get("battery_analysis", {})
-            if self.coordinator.data
-            else {}
-        )
-        average_soc = battery_analysis.get("average_soc")
-
+        value = self.native_value
+        grid = self._setting(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC)
         attrs = {
             "description": (
-                f"Above {current_value:.0f}%, all batteries together, extra sun may go "
+                f"Above {value:.0f}%, all batteries together, extra sun may go "
                 "to the car. The battery still takes sun above this level."
             ),
-            "grid_threshold": f"{grid_threshold:.0f}%",
+            "grid_threshold": f"{grid:.0f}%",
         }
+        average_soc = self._part("battery_analysis").get("average_soc")
         if average_soc is not None:
             attrs["current_battery_soc"] = f"{average_soc:.1f}%"
-            attrs["solar_absorbing"] = average_soc < current_value
+            attrs["solar_absorbing"] = average_soc < value
         return attrs
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Update the solar max SOC threshold value."""
-        new_value = int(value)
-        _LOGGER.info("Updating solar max SOC threshold to %d%%", new_value)
 
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_MAX_SOC_THRESHOLD_SOLAR,
-            new_value,
-        )
+class SunnyForecastThresholdNumber(SettingNumber):
+    """Forecast from which a day counts as sunny."""
 
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-
-        self.coordinator.config[CONF_MAX_SOC_THRESHOLD_SOLAR] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
-
-
-class SunnyForecastThresholdNumber(CoordinatorEntity, NumberEntity):
-    """Number entity for the kWh forecast trigger used to activate sunny mode."""
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the sunny forecast threshold number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Sunny Forecast Trigger"
-        self._attr_unique_id = f"{entry.entry_id}_sunny_forecast_threshold_kwh"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_sunny_forecast_threshold_kwh"
-        self._attr_icon = "mdi:weather-partly-cloudy"
-        self._attr_native_unit_of_measurement = "kWh"
-        self._attr_mode = NumberMode.SLIDER
-        self._attr_native_min_value = 0
-        self._attr_native_max_value = 100
-        self._attr_native_step = 0.5
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        """Return the current sunny forecast trigger threshold."""
-        return self.coordinator.config.get(
-            CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-            DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH,
-        )
+    _key = CONF_SUNNY_FORECAST_THRESHOLD_KWH
+    _default = DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH
+    _label = "Sunny Forecast Trigger"
+    _attr_icon = "mdi:weather-partly-cloudy"
+    _attr_native_unit_of_measurement = "kWh"
+    _attr_native_step = 0.5
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -1032,116 +538,149 @@ class SunnyForecastThresholdNumber(CoordinatorEntity, NumberEntity):
             attrs["above_threshold"] = solar_forecast >= threshold
         return attrs
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Update the sunny forecast trigger threshold in kWh."""
-        new_value = max(0.0, float(value))
-        _LOGGER.info("Updating sunny forecast trigger threshold to %.1f kWh", new_value)
-
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-            new_value,
-        )
-
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
-
-        self.coordinator.config[CONF_SUNNY_FORECAST_THRESHOLD_KWH] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
+    def _checked(self, value: float) -> float:
+        return max(0.0, float(value))
 
 
-class NegativeBuyThresholdNumber(CoordinatorEntity, NumberEntity):
-    """Number entity controlling the Negative Arbitrage Buy price threshold.
+class ArbitrageModeReserveSocNumber(SettingNumber):
+    """Battery level that selling leaves in the battery."""
 
-    The planner treats any upcoming slot with net buy price ``<= threshold`` as
-    paid-to-consume and requests grid import during it. Default ``-0.05 €/kWh``
-    targets only truly negative-priced slots.
-    """
-
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the negative buy threshold number."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Negative Arbitrage Buy Threshold"
-        self._attr_unique_id = f"{entry.entry_id}_negative_buy_threshold"
-        self.entity_id = f"number.{slugify(entry.title or 'electricity_planner')}_negative_buy_threshold"
-        self._attr_icon = "mdi:cash-minus"
-        self._attr_native_unit_of_measurement = "€/kWh"
-        self._attr_mode = NumberMode.BOX
-        self._attr_native_min_value = -1.0
-        self._attr_native_max_value = 1.0
-        self._attr_native_step = 0.01
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
-
-    @property
-    def native_value(self) -> float:
-        """Return the current Negative Arbitrage Buy price threshold."""
-        return float(
-            self.coordinator.config.get(
-                CONF_NEGATIVE_BUY_THRESHOLD,
-                DEFAULT_NEGATIVE_BUY_THRESHOLD,
-            )
-        )
+    _key = CONF_ARBITRAGE_MODE_RESERVE_SOC
+    _default = DEFAULT_ARBITRAGE_MODE_RESERVE_SOC
+    _label = "Arbitrage Reserve SOC"
+    # Preserve the legacy unique_id so historical statistics survive the
+    # v22→v23 rename; the entity_id slug is updated in lockstep with
+    # _async_migrate_entity_ids().
+    _suffix = "battery_dump_target_soc"
+    _attr_icon = "mdi:battery-arrow-down-outline"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        threshold = self.native_value
-        buy_plan = (
-            self.coordinator.data.get("negative_buy_plan", {})
-            if self.coordinator.data
-            else {}
-        )
-        attrs = {
+        attrs: dict[str, Any] = {
             "description": (
-                f"Negative Arbitrage Buy mode requests peak-limited grid import for any "
-                f"upcoming slot whose net buy price is at or below {threshold:.3f} €/kWh, "
-                "up to the shared arbitrage deadline."
+                "When arbitrage mode is enabled, the planner exports the portion of "
+                "battery energy above this reserve target while the current feed-in price "
+                "is at or above the derived arbitrage threshold."
             ),
         }
-        if buy_plan:
-            attrs["mode_enabled"] = buy_plan.get("enabled", False)
-            attrs["currently_buying"] = buy_plan.get("active", False)
-            attrs["selected_slots_count"] = buy_plan.get("selected_slots_count", 0)
-            attrs["buy_price_threshold"] = buy_plan.get("buy_price_threshold")
-            attrs["current_slot_price"] = buy_plan.get("current_slot_price")
-            attrs["deadline"] = buy_plan.get("deadline")
+        average_soc = self._part("battery_analysis").get("average_soc")
+        if average_soc is not None:
+            attrs["current_battery_soc"] = f"{average_soc:.1f}%"
+            attrs["available_to_export_percent"] = (
+                f"{max(0, average_soc - self.native_value):.1f}%"
+            )
+        plan = self._part("arbitrage_mode_plan")
+        if plan:
+            attrs["arbitrage_mode_enabled"] = plan.get("enabled", False)
+            attrs["arbitrage_price_threshold"] = plan.get("arbitrage_price_threshold")
+            attrs["current_slot_price"] = plan.get("current_slot_price")
+            attrs["selected_slots_count"] = plan.get("selected_slots_count", 0)
+            attrs["slots_cover_full_arbitrage"] = plan.get(
+                "slots_cover_full_arbitrage", False
+            )
         return attrs
 
-    async def async_set_native_value(self, value: float) -> None:
-        """Persist and apply the Negative Arbitrage Buy threshold immediately."""
-        new_value = round(float(value), 3)
-        _LOGGER.info(
-            "Updating Negative Arbitrage Buy threshold to %.3f €/kWh", new_value
-        )
 
-        self._entry, new_options = _build_updated_number_options(
-            self.hass,
-            self._entry,
-            self.coordinator,
-            CONF_NEGATIVE_BUY_THRESHOLD,
-            new_value,
-        )
+class ArbitrageModeReserveSocSunnyNumber(SettingNumber):
+    """The same level when tomorrow's solar forecast is high.
 
-        self.hass.config_entries.async_update_entry(
-            self._entry,
-            options=new_options,
-        )
+    Lets the planner sell more battery the day before a sunny day so there is
+    room to absorb incoming solar without triggering inverter derating.
+    """
 
-        self.coordinator.config[CONF_NEGATIVE_BUY_THRESHOLD] = new_value
-        self.coordinator.decision_engine.refresh_settings(self.coordinator.config)
-        await self.coordinator.async_request_refresh()
+    _key = CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY
+    _default = DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY
+    _label = "Arbitrage Reserve SOC (Sunny)"
+    _attr_icon = "mdi:weather-sunny"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return additional state attributes."""
+        base = self._setting(
+            CONF_ARBITRAGE_MODE_RESERVE_SOC, DEFAULT_ARBITRAGE_MODE_RESERVE_SOC
+        )
+        return {
+            "description": (
+                f"When solar forecast is high, the arbitrage reserve is "
+                f"lowered to {self.native_value:.0f}% (vs base {base:.0f}%) "
+                "so more battery can be sold ahead of a sunny day."
+            ),
+            "base_reserve_soc": f"{base:.0f}%",
+            "active_source": self._part("arbitrage_mode_plan").get(
+                "reserve_soc_source"
+            ),
+        }
+
+
+class ArbitrageModeDeadlineHourNumber(SettingNumber):
+    """Local hour until which selling and paid buying are planned."""
+
+    _key = CONF_ARBITRAGE_MODE_DEADLINE_HOUR
+    _default = DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR
+    _label = "Arbitrage Deadline Hour"
+    _attr_icon = "mdi:clock-end"
+    _attr_native_unit_of_measurement = "h"
+    _attr_native_max_value = 23
+    _attr_native_step = 1
+    _attr_extra_state_attributes = {
+        "description": (
+            "Local hour of the next arbitrage cutoff (shared by arbitrage selling "
+            "and Negative Arbitrage Buy). Before it the planner targets today; "
+            "after it, tomorrow."
+        ),
+    }
+
+    def _checked(self, value: float) -> float:
+        hour = int(value)
+        if not 0 <= hour <= 23:
+            raise HomeAssistantError(
+                f"Arbitrage Deadline Hour must be between 0 and 23 (got {hour})"
+            )
+        return hour
+
+
+class NegativeBuyThresholdNumber(SettingNumber):
+    """Price at or below which the planner is paid to use power.
+
+    Any upcoming slot with a net buy price ``<= threshold`` counts, and the planner
+    imports during it.
+    """
+
+    _key = CONF_NEGATIVE_BUY_THRESHOLD
+    _default = DEFAULT_NEGATIVE_BUY_THRESHOLD
+    _label = "Negative Arbitrage Buy Threshold"
+    _attr_icon = "mdi:cash-minus"
+    _attr_native_unit_of_measurement = "€/kWh"
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = -1.0
+    _attr_native_max_value = 1.0
+    _attr_native_step = 0.01
+
+    @property
+    def native_value(self) -> float:
+        """Return the current Negative Arbitrage Buy price threshold."""
+        return float(super().native_value)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return additional state attributes."""
+        attrs: dict[str, Any] = {
+            "description": (
+                f"Negative Arbitrage Buy mode requests peak-limited grid import for any "
+                f"upcoming slot whose net buy price is at or below "
+                f"{self.native_value:.3f} €/kWh, up to the shared arbitrage deadline."
+            ),
+        }
+        plan = self._part("negative_buy_plan")
+        if plan:
+            attrs["mode_enabled"] = plan.get("enabled", False)
+            attrs["currently_buying"] = plan.get("active", False)
+            attrs["selected_slots_count"] = plan.get("selected_slots_count", 0)
+            attrs["buy_price_threshold"] = plan.get("buy_price_threshold")
+            attrs["current_slot_price"] = plan.get("current_slot_price")
+            attrs["deadline"] = plan.get("deadline")
+        return attrs
+
+    def _checked(self, value: float) -> float:
+        return round(float(value), 3)

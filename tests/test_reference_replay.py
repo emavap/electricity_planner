@@ -68,3 +68,42 @@ def test_the_references_contain_every_kind_of_decision():
     assert {"off", "waiting", "charging", "late", "done", "blocked"} <= states
     setpoints = {int(v) for v in seen["grid_setpoint"] if v != "None"}
     assert min(setpoints) < 0 < max(setpoints)
+
+
+def test_the_simulated_clock_accepts_ordinary_datetimes():
+    """Otherwise the rule that waits for a cheaper window never acts in a replay."""
+    from datetime import datetime, timezone
+
+    from custom_components.electricity_planner import strategies
+    from tools.offline_replay.runtime import SimClock, isolated_runtime
+
+    with isolated_runtime(SimClock()):
+        assert isinstance(
+            datetime(2026, 1, 1, tzinfo=timezone.utc), strategies.datetime
+        )
+    texts = reference.load_reference("wait_for_cheaper")["texts"]
+    reasons = [str(v) for _, v in texts["battery_grid_charging_reason"]]
+    assert any(reason.startswith("Deferring grid charge") for reason in reasons)
+
+
+def test_derating_is_frozen_for_every_state_of_both_batteries():
+    stored = reference.load_reference("derating_matrix")["decisions"]
+    levels = reference._expand(stored["battery.average_soc"])
+    targets = reference._expand(stored["inverter_derating_target"])
+    feedin = reference._expand(stored["feedin_solar"])
+    blocks = [slice(i, i + 60) for i in range(0, len(targets), 60)]
+    assert len(blocks) == 24  # LUNA: 4 states, Victron: 3, feed-in: 2
+    assert len({(str(levels[b][-1]), feedin[b][-1]) for b in blocks}) >= 22
+    for block in blocks:
+        limited = min(targets[block]) < 4400
+        assert limited is not feedin[block][-1]
+
+
+def test_a_force_and_a_wrong_level_really_act():
+    entities = reference.load_reference("force_charge")["entities"]
+    states = {str(v) for _, v in entities["reference_force_charge|native_value"]}
+    assert {"off", "battery", "both", "paused"} <= states
+    for name in ("second_level_smart", "second_level_rules"):
+        texts = reference.load_reference(name)["texts"]
+        reasons = [str(v) for _, v in texts["battery_grid_charging_reason"]]
+        assert any("is clearly wrong" in reason for reason in reasons)

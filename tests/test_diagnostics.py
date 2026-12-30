@@ -54,12 +54,14 @@ async def test_diagnostics_report_the_live_energy_ledger():
             # A stale snapshot taken before the last refresh.
             "energy_ledger": {"status": "stale"},
         },
-        energy_ledger_diagnostics=lambda: {
-            "initialized": True,
-            "status": "charged_grid",
-            "lot_count": 2,
-            "energy_by_origin": {"unknown": 8.0, "grid": 2.0},
-        },
+        ledger_keeper=SimpleNamespace(
+            energy_ledger_diagnostics=lambda: {
+                "initialized": True,
+                "status": "charged_grid",
+                "lot_count": 2,
+                "energy_by_origin": {"unknown": 8.0, "grid": 2.0},
+            }
+        ),
         last_successful_update=None,
         data_unavailable_since=None,
         notification_sent=False,

@@ -64,9 +64,9 @@ class _House:
 
     async def start(self):
         self.coordinator = await build_coordinator(self.hass, self.config)
-        self.coordinator._car_permissive_mode_active = self.permissive
-        self.coordinator._battery_charging_state_store = self.store
-        await self.coordinator._async_load_battery_charging_state()
+        self.coordinator._runtime_mode_manager.car_permissive_active = self.permissive
+        self.coordinator._session_store = self.store
+        await self.coordinator._async_load_sessions()
 
     async def cycles(self, count, **states):
         """Return the data of ``count`` cycles."""
@@ -173,7 +173,7 @@ async def test_a_restart_does_not_end_the_charge():
             house.hass.services._price_book = prices
             for entity_id in missing:
                 del house.states[entity_id]
-            house.coordinator._nordpool_cache.clear()
+            house.coordinator._nordpool_service._cache.clear()
             rows = await house.cycles(20, **{cw.CONNECTED: "on", ENT.car: 3000})
             assert all(_allowed(rows))
             assert rows[-1][LOCK] == 0.70
@@ -212,7 +212,7 @@ async def test_a_charge_on_sun_only_does_not_come_back_from_the_grid():
         await house.start()
         rows = await house.cycles(8, **sun)
         assert rows[-1]["car_grid_charging"] and rows[-1]["car_solar_only"]
-        await house.coordinator._async_persist_battery_charging_state()
+        await house.coordinator._async_save_sessions()
         assert house.store.data["car_charge"] is None
         await house.start()
         rows = await house.cycles(8)
@@ -273,8 +273,8 @@ async def test_storage_of_6_9_0_is_read():
     house = _House(plugged=True, store=old)
     with isolated_runtime(house.clock):
         await house.start()
-        assert house.coordinator._previous_battery_grid_charging is True
-        assert house.coordinator._previous_car_grid_session is False
+        assert house.coordinator.battery_session.charging is True
+        assert house.coordinator.car_session.from_grid is False
         await house.cycles(4)
         assert set(old) < set(house.store.data)
 
@@ -284,7 +284,7 @@ async def test_a_broken_stored_charge_is_ignored(broken):
     house = _House(plugged=True, store={"car_charge": broken})
     with isolated_runtime(house.clock):
         await house.start()
-        assert house.coordinator._previous_car_grid_session is False
+        assert house.coordinator.car_session.from_grid is False
 
 
 @pytest.mark.parametrize(("age", "used"), [(1, True), (14, True), (16, False)])
@@ -472,7 +472,7 @@ class _Peak:
     def at(self, day, hour, value, month=1, minute=0):
         moment = datetime(2026, month, day, hour, minute, tzinfo=LOCAL_TZ)
         self.clock.set(moment.astimezone(timezone.utc))
-        return self.coordinator._settled_month_peak(value)
+        return self.coordinator.month_peak.settle(value)
 
 
 @pytest.fixture
@@ -529,7 +529,7 @@ async def test_a_missing_reading_does_not_keep_the_old_month(peak):
 @pytest.mark.parametrize(("month", "day", "expected"), [(1, 31, 4800), (2, 1, 250)])
 async def test_a_restart_knows_the_month(peak, month, day, expected):
     assert peak.at(31, 20, 4800) == 4800
-    stored = peak.coordinator._month_peak_to_store()
+    stored = peak.coordinator.month_peak.to_store()
     house = _House(plugged=False, store={"month_peak": stored})
     await house.start()
     new = _Peak(house.coordinator, peak.clock)

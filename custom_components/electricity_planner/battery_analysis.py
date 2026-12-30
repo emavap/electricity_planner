@@ -1,9 +1,6 @@
-"""Battery status analysis and weighted-SOC calculation.
+"""The battery levels as one picture: average, lowest, highest, full or not.
 
-Extracted from ``decision_engine.py`` as a standalone collaborator. The
-calculator consumes a list of raw battery SOC readings and returns the
-aggregated analysis dictionary consumed by the rest of the decision
-pipeline.
+A level that is missing for a moment is replaced by the last valid one.
 """
 
 from __future__ import annotations

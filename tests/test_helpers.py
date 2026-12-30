@@ -50,9 +50,6 @@ class TestDataValidator:
         assert validator.sanitize_config_value(50, 0, 40, 5, name="test") == 5
         with caplog.at_level("ERROR"):
             assert validator.sanitize_config_value("bad", 0, 10, 3, name="test") == 3
-        assert validator.is_valid_state(10)
-        assert not validator.is_valid_state(None)
-        assert not validator.is_valid_state("")
 
 
 class TestPriceCalculator:

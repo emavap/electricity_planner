@@ -24,7 +24,11 @@ class _Coordinator:
     def _compute_price_data_hash(self, prices_today, prices_tomorrow):
         return (repr(prices_today), repr(prices_tomorrow))
 
-    def _build_price_timeline(
+    @property
+    def price_lists(self):
+        return self
+
+    def purchase(
         self,
         prices_today,
         prices_tomorrow,

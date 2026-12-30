@@ -1,10 +1,7 @@
-"""Battery grid-charging decision calculation.
+"""Decide whether the battery charges from the grid.
 
-Extracted from ``decision_engine.py``. Wraps the safety checks, solar
-surplus short-circuit, and strategy-manager evaluation that together
-decide whether batteries should be charged from the grid for a given
-cycle. The engine retains a thin ``_decide_battery_grid_charging``
-delegator so existing tests and monkeypatches keep working.
+First what always stops or starts it, then the smart plan, then the strategies. A
+charge that has just started goes on for some minutes.
 """
 
 from __future__ import annotations
@@ -73,6 +70,15 @@ class BatteryChargingDecisionCalculator:
             )
         return decision
 
+    def _no_charging(self, reason: str) -> dict[str, Any]:
+        """Decide before the strategies; they do not see this moment."""
+        self._strategy_manager.reset_solar_priority()
+        return {
+            "battery_grid_charging": False,
+            "battery_grid_charging_reason": reason,
+            "strategy_trace": [],
+        }
+
     def _emergency_limit(self, average_soc: float | None, ctx: "CycleContext") -> float:
         """Return the emergency limit, with a margin while such a charge runs."""
         limit = self._settings.emergency_soc_threshold
@@ -98,95 +104,60 @@ class BatteryChargingDecisionCalculator:
         # the grid-setpoint path also gives active export priority when both
         # runtime plans overlap.
         if ctx.arbitrage_mode_export_active:
-            export_power = ctx.arbitrage_mode_export_power
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": (
-                    f"Arbitrage export active ({export_power}W) - battery grid charging suppressed"
-                ),
-                "strategy_trace": [
-                    {
-                        "strategy": "ArbitrageExportGuard",
-                        "priority": 0,
-                        "should_charge": False,
-                        "reason": (
-                            f"Arbitrage export active ({export_power}W) - "
-                            "battery grid charging suppressed"
-                        ),
-                    }
-                ],
+            reason = (
+                f"Arbitrage export active ({ctx.arbitrage_mode_export_power}W) - "
+                "battery grid charging suppressed"
+            )
+            guard = {
+                "strategy": "ArbitrageExportGuard",
+                "priority": 0,
+                "should_charge": False,
+                "reason": reason,
             }
+            return {**self._no_charging(reason), "strategy_trace": [guard]}
 
         # Negative Arbitrage Buy is price-triggered by the planner. Once active,
         # request grid import even if the battery is already at a normal SOC
         # ceiling; the downstream inverter/battery system decides where that
         # imported power can go.
         if ctx.negative_buy_mode_active:
-            current_price = ctx.current_price
-            price_text = (
-                f"{current_price:.3f}€/kWh" if current_price is not None else "n/a"
-            )
-            self._strategy_manager.reset_solar_priority()
+            price = ctx.current_price
+            price_text = f"{price:.3f}€/kWh" if price is not None else "n/a"
             return {
-                "battery_grid_charging": True,
-                "battery_grid_charging_reason": (
-                    f"Negative Arbitrage Buy active at {price_text} - requesting grid import"
+                **self._no_charging(
+                    f"Negative Arbitrage Buy active at {price_text} - "
+                    "requesting grid import"
                 ),
-                "strategy_trace": [],
+                "battery_grid_charging": True,
             }
 
         # The grid setpoint charges the main battery. When its level is unknown
         # (longer than the hold of the last reading), another battery's level says
         # nothing about it, so nothing is charged: not cheaply, not as an emergency.
         if self._settings.battery_capacities and ctx.main_battery_missing:
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": (
-                    "Main battery level unavailable - no grid charging"
-                ),
-                "strategy_trace": [],
-            }
+            return self._no_charging(
+                "Main battery level unavailable - no grid charging"
+            )
 
         # A level that is clearly wrong is as bad as none.
         if wrong := getattr(ctx, "main_battery_wrong", None):
-            self._strategy_manager.reset_solar_priority()
-            against = (
-                f" against {wrong['second']:.0f}% of the second reading"
-                if wrong["second"] is not None
-                else ""
+            level = "unknown" if wrong["level"] is None else f"{wrong['level']:.0f}%"
+            if wrong["second"] is not None:
+                level += f" against {wrong['second']:.0f}% of the second reading"
+            return self._no_charging(
+                f"Main battery level is clearly wrong ({level}) - no grid charging"
             )
-            level = (
-                f"{wrong['level']:.0f}%" if wrong["level"] is not None else "unknown"
-            )
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": (
-                    f"Main battery level is clearly wrong ({level}{against}) - "
-                    "no grid charging"
-                ),
-                "strategy_trace": [],
-            }
 
         if battery_analysis.get("batteries_count", 0) == 0:
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": "No battery entities configured",
-                "strategy_trace": [],
-            }
+            return self._no_charging("No battery entities configured")
 
         if not battery_analysis.get("batteries_available", True):
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": battery_analysis.get(
+            return self._no_charging(
+                battery_analysis.get(
                     "validation_status",
                     "Battery data unavailable",
-                ),
-                "strategy_trace": [],
-            }
+                )
+            )
 
         emergency = self._emergency_limit(battery_analysis.get("average_soc"), ctx)
         smart = self._decide_smart(battery_analysis, power_allocation, ctx, emergency)
@@ -196,22 +167,12 @@ class BatteryChargingDecisionCalculator:
         if battery_analysis.get("batteries_full"):
             max_threshold = battery_analysis.get("max_soc_threshold", DEFAULT_MAX_SOC)
             average_soc = battery_analysis.get("average_soc", 0)
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": (
-                    f"Battery average SOC {average_soc:.0f}% ≥ {max_threshold}% threshold"
-                ),
-                "strategy_trace": [],
-            }
+            return self._no_charging(
+                f"Battery average SOC {average_soc:.0f}% ≥ {max_threshold}% threshold"
+            )
 
         if not ctx.has_price_data:
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": "No price data available",
-                "strategy_trace": [],
-            }
+            return self._no_charging("No price data available")
 
         significant_solar = power_analysis.get("significant_solar_surplus", False)
         solar_surplus = power_analysis.get("solar_surplus", 0)
@@ -223,16 +184,11 @@ class BatteryChargingDecisionCalculator:
             and average_soc is not None
             and average_soc >= surplus_block_soc
         ):
-            self._strategy_manager.reset_solar_priority()
-            return {
-                "battery_grid_charging": False,
-                "battery_grid_charging_reason": (
-                    f"Significant solar surplus ({solar_surplus:.0f}W) available - "
-                    f"SOC {average_soc:.0f}% ≥ {surplus_block_soc}% so waiting for free solar "
-                    f"(also at a low price)"
-                ),
-                "strategy_trace": [],
-            }
+            return self._no_charging(
+                f"Significant solar surplus ({solar_surplus:.0f}W) available - "
+                f"SOC {average_soc:.0f}% ≥ {surplus_block_soc}% so waiting for free solar "
+                f"(also at a low price)"
+            )
 
         context = {
             "price_analysis": price_analysis,
@@ -333,12 +289,8 @@ class BatteryChargingDecisionCalculator:
         at or below the **current** effective battery price threshold
         (base × SOC multiplier).
 
-        The effective threshold is re-evaluated every cycle rather than frozen
-        at hold-entry.  This prevents the hold from keeping charging ON when
-        the underlying floor has changed (e.g. a ``battery_stable_threshold``
-        relaxation deactivates mid-hold).  SOC drift during a 5-minute hold is
-        negligible in practice, so the former locked-threshold guard against it
-        is removed in favour of correctness under changing floors.
+        The threshold is the present one, not the one of the start: the hold must
+        end when the limit under it changes.
         """
         if decision.get("battery_grid_charging"):
             return decision
@@ -361,11 +313,6 @@ class BatteryChargingDecisionCalculator:
         if current_price is None:
             return decision
 
-        # Use the current effective threshold (base × SOC multiplier,
-        # including any active battery_stable_threshold) as the ceiling.
-        # The locked threshold captured at OFF→ON is stale when the floor
-        # changes (e.g. stable-threshold relaxation deactivates), and SOC
-        # drift during a 5-minute hold is too small to matter.
         hold_threshold = ctx.effective_battery_price_threshold
 
         if current_price > hold_threshold:

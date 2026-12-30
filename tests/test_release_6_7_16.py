@@ -280,7 +280,9 @@ def _replay_charge(coordinator, clock, record, *, power_w, minutes, period_s, st
     soc = 50.0
     for _ in range(int(minutes * 60 / period_s) + 1):
         shown = int(soc / step + 1e-9) * step
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(shown)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(shown)}
+        )
         record()
         clock["value"] += timedelta(seconds=period_s)
         soc += power_w / 1000 * period_s / 3600 / 20 * 100
@@ -303,7 +305,7 @@ def test_ledger_credits_a_command_repeated_every_refresh(monkeypatch, period_s):
         step=1,
     )
 
-    lots = coordinator.energy_ledger.lots
+    lots = coordinator.ledger_keeper.energy_ledger.lots
     assert lots[-1].origin is EnergyOrigin.GRID
     assert lots[-1].buy_cost_eur_per_kwh == pytest.approx(_all_in(0.05))
     grid = sum(lot.energy_kwh for lot in lots if lot.origin is EnergyOrigin.GRID)
@@ -314,16 +316,20 @@ def test_ledger_prices_a_step_spanning_two_prices_at_the_dearer_one(monkeypatch)
     """The split inside one SOC step is unknown, so never understate its cost."""
     clock = _movable_time(monkeypatch, NOW)
     coordinator = _ledger_coordinator(FakeHass(), monkeypatch)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     for price in (0.20, 0.20, 0.05, 0.05):
         _grid_intent(coordinator, price)
         clock["value"] += timedelta(seconds=30)
-        coordinator._reconcile_energy_ledger(
+        coordinator.ledger_keeper._reconcile_energy_ledger(
             {"battery_details": _full_fleet(50 if price > 0.1 else 50.2)}
         )
 
     lots = [
-        lot for lot in coordinator.energy_ledger.lots if lot.origin is EnergyOrigin.GRID
+        lot
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
+        if lot.origin is EnergyOrigin.GRID
     ]
     assert lots
     assert lots[0].buy_cost_eur_per_kwh == pytest.approx(_all_in(0.20))
@@ -335,20 +341,26 @@ def test_ledger_does_not_credit_solar_for_time_under_a_grid_command(monkeypatch)
     config = _base_config()
     config["max_battery_power"] = 3000
     coordinator = _ledger_coordinator(FakeHass(), monkeypatch, config)
-    coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+    coordinator.ledger_keeper._reconcile_energy_ledger(
+        {"battery_details": _full_fleet(50)}
+    )
     for _ in range(4):
         _grid_intent(coordinator, 0.05)
         clock["value"] += timedelta(seconds=30)
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(50)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(50)}
+        )
     for _ in range(2):
         _solar_intent(coordinator, 3000)
         clock["value"] += timedelta(seconds=30)
         soc = 50 if _ == 0 else 51
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(soc)})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(soc)}
+        )
 
     solar = sum(
         lot.energy_kwh
-        for lot in coordinator.energy_ledger.lots
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
         if lot.origin is EnergyOrigin.SOLAR
     )
     # One minute of 3 kW solar with the 25% tolerance, not three minutes.
@@ -363,7 +375,9 @@ def test_ledger_prices_later_steps_at_their_own_price(monkeypatch):
     coordinator = _ledger_coordinator(FakeHass(), monkeypatch, config)
     soc = 50.0
     for tick in range(80):
-        coordinator._reconcile_energy_ledger({"battery_details": _full_fleet(int(soc))})
+        coordinator.ledger_keeper._reconcile_energy_ledger(
+            {"battery_details": _full_fleet(int(soc))}
+        )
         # The decision is recorded slightly after the observation.
         clock["value"] += timedelta(milliseconds=5)
         _grid_intent(coordinator, 0.20 if tick < 20 else 0.05)
@@ -372,7 +386,7 @@ def test_ledger_prices_later_steps_at_their_own_price(monkeypatch):
 
     costs = [
         lot.buy_cost_eur_per_kwh
-        for lot in coordinator.energy_ledger.lots
+        for lot in coordinator.ledger_keeper.energy_ledger.lots
         if lot.origin is EnergyOrigin.GRID
     ]
     assert costs == [pytest.approx(_all_in(0.20)), pytest.approx(_all_in(0.05))]

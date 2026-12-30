@@ -141,7 +141,7 @@ class NegativeBuyPlanner:
             return dt_util.as_local(dt_obj).isoformat()
 
         now = dt_util.utcnow()
-        timeline = coordinator._build_price_timeline(
+        timeline = coordinator.price_lists.purchase(
             data.get("nordpool_prices_today"),
             data.get("nordpool_prices_tomorrow"),
             data.get("transport_cost_lookup"),

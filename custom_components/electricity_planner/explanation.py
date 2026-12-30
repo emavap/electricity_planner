@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
 
+from .batteries import main_battery, main_battery_level
 from .const import (
     CONF_BATTERY_CAPACITIES,
     CONF_BATTERY_SOC_ENTITIES,
@@ -27,6 +27,8 @@ from .const import (
     DEFAULT_MAX_INVERTER_POWER,
     DEFAULT_MIN_CAR_CHARGING_DURATION,
 )
+from .convert import finite_number
+from .force_charge import FULL_SOC
 from .helpers import device_name
 
 if TYPE_CHECKING:
@@ -38,8 +40,9 @@ _LOGGER = logging.getLogger(__name__)
 # at the same second: a smaller value counts as rest.
 _BATTERY_W = 250.0
 _CAR_W = 100.0
-# From this level a battery takes little or nothing, and that is normal.
-_FULL_SOC = 97.0
+# From this level a battery takes little or nothing, and that is normal. It is not
+# full yet: that is FULL_SOC, the level at which a charge without a limit ends.
+_ALMOST_FULL_SOC = 97.0
 _SUN_W = 50.0
 # Loose quarters with less time in between belong to one charge.
 _SAME_CHARGE = timedelta(hours=3)
@@ -96,16 +99,6 @@ _NO_PLAN = (
     ("solar forecast", "the sun forecast is missing"),
     ("statistics", "the history could not be read"),
 )
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if isfinite(number) else None
 
 
 def cents(price: float) -> str:
@@ -193,7 +186,7 @@ class PlanExplainer:
 
     @staticmethod
     def _price(data: dict[str, Any]) -> float | None:
-        return _number((data.get("price_analysis") or {}).get("current_price"))
+        return finite_number((data.get("price_analysis") or {}).get("current_price"))
 
     def _mode(self, data: dict[str, Any]) -> str:
         """Return what decides about the battery now."""
@@ -214,26 +207,30 @@ class PlanExplainer:
     def _battery_power(data: dict[str, Any]) -> float | None:
         """Return the measured power into the batteries (W): all other flows."""
         values = [
-            _number(data.get(key))
+            finite_number(data.get(key))
             for key in ("grid_power", "solar_production", "house_consumption")
         ]
         if any(value is None for value in values):
             return None
         grid, sun, house = values
         # The grid sensor counts export as positive.
-        return -grid + sun - house - (_number(data.get("car_charging_power")) or 0.0)
+        return (
+            -grid + sun - house - (finite_number(data.get("car_charging_power")) or 0.0)
+        )
 
-    def _full(self, data: dict[str, Any]) -> bool:
-        """Return whether the battery that the grid charges is (almost) full."""
-        config = self._coordinator.config
-        batteries = config.get(CONF_BATTERY_SOC_ENTITIES) or []
-        capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
-        main = max(batteries, key=lambda item: capacities.get(item) or 0, default=None)
-        soc = _number((data.get("smart_charge_plan") or {}).get("battery_soc"))
-        for item in data.get("battery_details") or []:
-            if item.get("entity_id") == main:
-                soc = _number(item.get("soc"))
-        return soc is not None and soc >= _FULL_SOC
+    def _level(self, data: dict[str, Any]) -> float | None:
+        """Return the level of the battery that the grid charges."""
+        level = main_battery_level(
+            self._coordinator.config, data.get("battery_details")
+        )
+        if level is not None:
+            return level
+        return finite_number((data.get("smart_charge_plan") or {}).get("battery_soc"))
+
+    def _almost_full(self, data: dict[str, Any]) -> bool:
+        """Return whether it is normal that this battery takes little power."""
+        level = self._level(data)
+        return level is not None and level >= _ALMOST_FULL_SOC
 
     def _by_hand(self, override: dict[str, Any], now: datetime) -> str:
         until = override.get("expires_at")
@@ -274,9 +271,9 @@ class PlanExplainer:
         allowed = bool(data.get("battery_grid_charging"))
         plan = data.get("smart_charge_plan") or {}
         resting = bool(data.get("battery_reserve_hold"))
-        sun = _number(data.get("solar_production")) or 0.0
-        house = _number(data.get("house_consumption")) or 0.0
-        imported = max(0.0, -(_number(data.get("grid_power")) or 0.0))
+        sun = finite_number(data.get("solar_production")) or 0.0
+        house = finite_number(data.get("house_consumption")) or 0.0
+        imported = max(0.0, -(finite_number(data.get("grid_power")) or 0.0))
         asked = True
         if power is None:
             state = "unknown"
@@ -300,8 +297,17 @@ class PlanExplainer:
         elif allowed:
             state = "may_charge"
             text = "The battery may charge, but takes no power now"
-            if self._full(data):
-                text = "The battery is full"
+            level = self._level(data)
+            # A level that is clearly wrong says nothing about full.
+            if level is not None and not data.get("main_battery_wrong"):
+                if level >= FULL_SOC:
+                    text = "The battery is full"
+                elif level >= _ALMOST_FULL_SOC:
+                    # Rounded down: 99.6 % is not 100 %.
+                    text = (
+                        f"The battery is at {int(level)}% and takes little or no "
+                        "power now"
+                    )
         else:
             state, text = "resting", "The battery rests"
         why = self._battery_why(data, now, mode, plan, allowed)
@@ -350,8 +356,8 @@ class PlanExplainer:
             return "The price for selling is high now."
         if data.get("main_battery_wrong") and not allowed:
             return f"The level of the {self._main_battery()} is clearly wrong."
-        level = _number((data.get("battery_analysis") or {}).get("average_soc"))
-        emergency = _number(
+        level = finite_number((data.get("battery_analysis") or {}).get("average_soc"))
+        emergency = finite_number(
             self._coordinator.config.get(
                 CONF_EMERGENCY_SOC_THRESHOLD, DEFAULT_EMERGENCY_SOC
             )
@@ -366,7 +372,7 @@ class PlanExplainer:
                 decides = "Smart charging is off, the simple rules decide."
             return f"{costs} {decides}".strip()
 
-        usual = _number(plan.get("usual_price"))
+        usual = finite_number(plan.get("usual_price"))
         if allowed:
             if usual is not None:
                 return f"{costs} The usual price is {cents(usual)}."
@@ -376,7 +382,7 @@ class PlanExplainer:
         rows = self._rows(data)
         if not rows:
             maximum = self._coordinator.smart_charge_setting("smart_charge_max_soc")
-            soc = _number(plan.get("battery_soc"))
+            soc = finite_number(plan.get("battery_soc"))
             if soc is not None and soc >= maximum - 3:
                 if self._together() and level is not None and level >= maximum - 5:
                     return "The batteries are full enough."
@@ -456,7 +462,7 @@ class PlanExplainer:
                 "is back.",
             }
         if mode in ("simple_rules", "smart_off"):
-            maximum = _number(
+            maximum = finite_number(
                 (data.get("battery_analysis") or {}).get("max_soc_threshold")
             )
             detail = "The simple rules only look at the price now, not ahead."
@@ -516,7 +522,9 @@ class PlanExplainer:
         running = start <= now
         if running:
             title = f"Charging until {self._end(end, now)}"
-            soc = _number((data.get("smart_charge_plan") or {}).get("battery_soc"))
+            soc = finite_number(
+                (data.get("smart_charge_plan") or {}).get("battery_soc")
+            )
             low = low if soc is None else soc
             if self._battery_power(data) is None or (
                 (self._battery_power(data) or 0) <= _BATTERY_W
@@ -542,7 +550,7 @@ class PlanExplainer:
             word = _lower_day(day_word(later, now))
             detail += f" After that again {word} from {clock(later)}."
 
-        benefit = _number(
+        benefit = finite_number(
             (self._coordinator._smart_charging_planner.schedule or {}).get(
                 "benefit_eur"
             )
@@ -553,7 +561,7 @@ class PlanExplainer:
             "start_soc": round(low),
             "target_soc": round(max(low, high)),
         }
-        car = _number(data.get("car_charging_power")) or 0.0
+        car = finite_number(data.get("car_charging_power")) or 0.0
         power = self._battery_power(data)
         if running and power is not None and power <= _BATTERY_W:
             # Something outside the planner may have stopped it: promise nothing.
@@ -637,24 +645,21 @@ class PlanExplainer:
     def _main_battery(self) -> str:
         """Return the name of the battery that the grid can charge."""
         config = self._coordinator.config
-        batteries = config.get(CONF_BATTERY_SOC_ENTITIES) or []
-        if len(batteries) < 2:
+        if len(config.get(CONF_BATTERY_SOC_ENTITIES) or []) < 2:
             return "battery"
-        capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
-        largest = max(batteries, key=lambda item: capacities.get(item) or 0)
         hass = getattr(self._coordinator, "hass", None)
-        return device_name(hass, largest, "main battery")
+        return device_name(hass, main_battery(config), "main battery")
 
     # -- sun --------------------------------------------------------------
     def _sun(self, data: dict[str, Any], now: datetime) -> dict[str, Any]:
         """Return where extra sun goes; empty when there is nothing to say."""
         nothing = {"sun_now": None, "sun_why": None}
-        sun = _number(data.get("solar_production"))
-        price = _number(data.get("feedin_effective_price"))
+        sun = finite_number(data.get("solar_production"))
+        price = finite_number(data.get("feedin_effective_price"))
         if sun is None or sun < _SUN_W or not self._has_prices(data):
             return nothing
         if data.get("feedin_solar"):
-            sold = _number(data.get("grid_power")) or 0.0
+            sold = finite_number(data.get("grid_power")) or 0.0
             if sold <= _BATTERY_W or data.get("arbitrage_mode_active"):
                 return nothing
             why = "The house and the batteries do not need it now."
@@ -669,15 +674,15 @@ class PlanExplainer:
             why = f"Selling sun would cost {cents(-price)} per kWh now"
         elif price is not None:
             why = f"Selling sun pays only {cents(price)} per kWh now"
-        out = _number(data.get("grid_power")) or 0.0
+        out = finite_number(data.get("grid_power")) or 0.0
         if out > _BATTERY_W:
             # Slow, stuck or still free: whatever the reason, it flows out now.
             return {
                 "sun_now": f"Extra sun flows out: {out / 1000:.1f} kW",
                 "sun_why": f"{why}.",
             }
-        target = _number(data.get("inverter_derating_target"))
-        maximum = _number(
+        target = finite_number(data.get("inverter_derating_target"))
+        maximum = finite_number(
             self._coordinator.config.get(
                 CONF_MAX_INVERTER_POWER, DEFAULT_MAX_INVERTER_POWER
             )
@@ -700,11 +705,11 @@ class PlanExplainer:
         ready = self._coordinator.car_ready
         cable = ready._state(CONF_CAR_READY_CONNECTED_ENTITY)
         connected = {"on": True, "off": False}.get(cable.state) if cable else None
-        power = _number(data.get("car_charging_power"))
+        power = finite_number(data.get("car_charging_power"))
         override = (data.get("manual_overrides") or {}).get("car_grid_charging")
         allowed = bool(data.get("car_grid_charging"))
         sun_only = bool(data.get("car_solar_only")) and override is None
-        limit = _number(data.get("car_price_limit"))
+        limit = finite_number(data.get("car_price_limit"))
         plan = data.get("car_ready_plan") or {}
         charging = power is not None and power > _CAR_W
 
@@ -737,7 +742,7 @@ class PlanExplainer:
         elif state == "no_cable" and not ready.enabled and why:
             verb = "it may charge" if allowed else "it waits"
             why = f"If you plug it in now, {verb}: {why[0].lower()}{why[1:]}"
-        if allowed and not charging and _number(data.get("charger_limit")) == 0:
+        if allowed and not charging and finite_number(data.get("charger_limit")) == 0:
             why += " There is no room for it on the grid connection now."
         return {
             "car_state": state,
@@ -792,7 +797,7 @@ class PlanExplainer:
             if now_price == top:
                 return f"{now_price} is just within {self._limit_text(data, limit)}."
             return f"{now_price} is below {self._limit_text(data, limit)}."
-        hours = _number(
+        hours = finite_number(
             self._coordinator.config.get(
                 CONF_MIN_CAR_CHARGING_DURATION, DEFAULT_MIN_CAR_CHARGING_DURATION
             )
@@ -803,7 +808,7 @@ class PlanExplainer:
     @staticmethod
     def _limit_text(data: dict[str, Any], limit: float) -> str:
         """Return the car's limit and where it comes from."""
-        average = _number(data.get("average_threshold"))
+        average = finite_number(data.get("average_threshold"))
         if average is None:
             return f"its fixed limit of {cents(limit)} (the day's average is not known)"
         if abs(limit - average) < 0.0005:
@@ -816,7 +821,7 @@ class PlanExplainer:
     @staticmethod
     def _ready_text(plan: dict[str, Any]) -> str:
         """Return the plan of Ready by; it says nothing about power."""
-        state, soc = plan.get("state"), _number(plan.get("expected_soc_at_ready"))
+        state, soc = plan.get("state"), finite_number(plan.get("expected_soc_at_ready"))
         if state not in ("charging", "waiting") or soc is None:
             reason = str(plan.get("reason") or "")
             return f"{reason}." if reason and reason[-1] != "." else reason
@@ -824,7 +829,7 @@ class PlanExplainer:
         start = dt_util.parse_datetime(str(plan.get("next_start") or ""))
         if state == "waiting" and start is not None:
             text = f"It is cheaper from {clock(start)}. {text}"
-        cost = _number(plan.get("estimated_cost_eur"))
+        cost = finite_number(plan.get("estimated_cost_eur"))
         if cost is not None and cost > 0:
             text += f" Costs about {euro(cost)}."
         return text
@@ -908,9 +913,9 @@ class PlanExplainer:
             bool(data.get("battery_grid_charging"))
             and power is not None
             and power <= _BATTERY_W
-            and not self._full(data)
-            and (_number(data.get("car_charging_power")) or 0.0) <= _CAR_W
-            and (_number(data.get("grid_setpoint")) or 0.0) > 0
+            and not self._almost_full(data)
+            and (finite_number(data.get("car_charging_power")) or 0.0) <= _CAR_W
+            and (finite_number(data.get("grid_setpoint")) or 0.0) > 0
         )
         if after("no_power", idle, _WARN_NO_POWER):
             found.append(

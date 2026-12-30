@@ -128,7 +128,7 @@ async def test_car_permissive_switch_restores_last_on_state(fake_hass, monkeypat
 
     await entity.async_added_to_hass()
 
-    assert coordinator._car_permissive_mode_active is True
+    assert coordinator._runtime_mode_manager.car_permissive_active is True
     coordinator.async_request_refresh.assert_awaited_once()
 
 
@@ -150,7 +150,7 @@ async def test_car_permissive_switch_skips_restore_when_no_last_state(
 
     await entity.async_added_to_hass()
 
-    assert coordinator._car_permissive_mode_active is False
+    assert coordinator._runtime_mode_manager.car_permissive_active is False
     coordinator.async_request_refresh.assert_not_awaited()
 
 
@@ -160,8 +160,8 @@ async def test_car_permissive_switch_prefers_coordinator_persisted_state(
 ):
     """Entity restore should not overwrite the coordinator's persisted setting."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._car_permissive_mode_active = False
-    coordinator._car_permissive_mode_has_persisted_state = True
+    coordinator._runtime_mode_manager.car_permissive_active = False
+    coordinator._runtime_mode_manager.car_permissive_was_stored = True
     entry = MockConfigEntry(
         domain=DOMAIN, title="Planner", data=_base_config(), options={}
     )
@@ -178,7 +178,7 @@ async def test_car_permissive_switch_prefers_coordinator_persisted_state(
 
     await entity.async_added_to_hass()
 
-    assert coordinator._car_permissive_mode_active is False
+    assert coordinator._runtime_mode_manager.car_permissive_active is False
     entity.async_get_last_state.assert_not_awaited()
     coordinator.async_request_refresh.assert_not_awaited()
 
@@ -189,7 +189,7 @@ async def test_car_permissive_switch_persists_state_before_refresh(
 ):
     """Toggling permissive mode should persist via the coordinator store immediately."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._car_permissive_mode_store = _MemoryStore()
+    coordinator._runtime_mode_manager.car_permissive_store = _MemoryStore()
     entry = MockConfigEntry(
         domain=DOMAIN, title="Planner", data=_base_config(), options={}
     )
@@ -198,16 +198,20 @@ async def test_car_permissive_switch_persists_state_before_refresh(
 
     await entity.async_turn_on()
 
-    assert coordinator._car_permissive_mode_active is True
-    assert coordinator._car_permissive_mode_store.data["enabled"] is True
+    assert coordinator._runtime_mode_manager.car_permissive_active is True
+    assert (
+        coordinator._runtime_mode_manager.car_permissive_store.data["enabled"] is True
+    )
     coordinator.async_request_refresh.assert_awaited_once()
 
     coordinator.async_request_refresh.reset_mock()
 
     await entity.async_turn_off()
 
-    assert coordinator._car_permissive_mode_active is False
-    assert coordinator._car_permissive_mode_store.data["enabled"] is False
+    assert coordinator._runtime_mode_manager.car_permissive_active is False
+    assert (
+        coordinator._runtime_mode_manager.car_permissive_store.data["enabled"] is False
+    )
     coordinator.async_request_refresh.assert_awaited_once()
 
 
@@ -244,13 +248,15 @@ async def test_arbitrage_mode_switch_reflects_persisted_override_after_restart(
 ):
     """Arbitrage switch should prefer the live plan reason after restart refresh."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._runtime_mode_store = _MemoryStore()
+    coordinator._runtime_mode_manager.store = _MemoryStore()
 
     await coordinator.async_set_arbitrage_mode(reason="persisted dump")
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._runtime_mode_store = _MemoryStore(coordinator._runtime_mode_store.data)
-    await restored._async_load_runtime_modes()
+    restored._runtime_mode_manager.store = _MemoryStore(
+        coordinator._runtime_mode_manager.store.data
+    )
+    await restored._runtime_mode_manager.load_runtime_modes()
     restored.data = {
         "arbitrage_mode_plan": {
             "enabled": True,
@@ -282,13 +288,15 @@ async def test_arbitrage_mode_switch_uses_override_reason_before_first_refresh(
 ):
     """Arbitrage switch should fall back to the persisted runtime-mode reason before plan data exists."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._runtime_mode_store = _MemoryStore()
+    coordinator._runtime_mode_manager.store = _MemoryStore()
 
     await coordinator.async_set_arbitrage_mode(reason="persisted dump")
 
     restored = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    restored._runtime_mode_store = _MemoryStore(coordinator._runtime_mode_store.data)
-    await restored._async_load_runtime_modes()
+    restored._runtime_mode_manager.store = _MemoryStore(
+        coordinator._runtime_mode_manager.store.data
+    )
+    await restored._runtime_mode_manager.load_runtime_modes()
 
     entry = MockConfigEntry(
         domain=DOMAIN, title="Planner", data=_base_config(), options={}
@@ -319,7 +327,7 @@ def test_arbitrage_mode_switch_ignores_stale_plan_when_override_is_cleared(
             "available_energy_kwh": 5.0,
         }
     }
-    coordinator._arbitrage_mode_state = None
+    coordinator._runtime_mode_manager.arbitrage_state = None
 
     entry = MockConfigEntry(
         domain=DOMAIN, title="Planner", data=_base_config(), options={}
@@ -348,7 +356,7 @@ def test_battery_disable_switch_ignores_expired_override(fake_hass, monkeypatch)
     )
 
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._manual_overrides["battery_grid_charging"] = {
+    coordinator._manual_override_manager.slots["battery_grid_charging"] = {
         "value": False,
         "reason": "temporary disable",
         "expires_at": base_time - timedelta(minutes=1),
@@ -361,7 +369,7 @@ def test_battery_disable_switch_ignores_expired_override(fake_hass, monkeypatch)
     entity = BatteryChargingDisableSwitch(coordinator, entry)
 
     assert entity.is_on is False
-    assert coordinator._manual_overrides["battery_grid_charging"] is None
+    assert coordinator._manual_override_manager.slots["battery_grid_charging"] is None
 
 
 @pytest.mark.asyncio
@@ -396,7 +404,7 @@ def test_negative_buy_switch_reports_attributes_from_active_plan(
     """When armed, the switch should expose plan threshold, slots, and active flags."""
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
     base_time = coordinator_module.dt_util.utcnow()
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Manual Negative Arbitrage Buy",
         "expires_at": None,
@@ -456,7 +464,7 @@ def test_negative_buy_switch_ignores_stale_plan_when_override_is_cleared(
             "import_power": 4000,
         }
     }
-    coordinator._negative_buy_mode_state = None
+    coordinator._runtime_mode_manager.negative_buy_state = None
 
     entry = MockConfigEntry(
         domain=DOMAIN, title="Planner", data=_base_config(), options={}

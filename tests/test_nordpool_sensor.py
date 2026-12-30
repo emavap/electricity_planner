@@ -95,8 +95,8 @@ def test_extract_price_value_returns_none_for_invalid():
     assert extract_price_from_interval({}) is None
 
 
-def test_normalize_price_interval_adds_price_key(fake_coordinator, fake_entry):
-    """Test that _normalize_price_interval adds 'price' key and converts to €/kWh."""
+def test_price_entry_adds_price_key(fake_coordinator, fake_entry):
+    """Test that _price_entry adds 'price' key and converts to €/kWh."""
     sensor = NordPoolPricesSensor(fake_coordinator, fake_entry, "_diagnostic")
 
     interval = {
@@ -106,38 +106,30 @@ def test_normalize_price_interval_adds_price_key(fake_coordinator, fake_entry):
     }
 
     # No transport cost lookup provided
-    result = sensor._normalize_price_interval(interval, transport_cost_lookup=None)
+    result = sensor._price_entry(interval, None)
 
     assert result is not None
     assert result["price"] == 0.10485  # Converted to €/kWh (divided by 1000)
     assert result["transport_cost"] == 0.0  # No transport cost
     assert result["raw_price"] == 0.10485
-    assert result["adjusted_energy_price"] == 0.10485
-    assert result["contract_adjustment"] == 0.0
     assert result["start"] == "2025-10-14T00:00:00+00:00"
-    assert result["end"] == "2025-10-14T00:15:00+00:00"
-    assert "value" in result  # Original key preserved
 
 
-def test_normalize_price_interval_returns_none_for_invalid(
-    fake_coordinator, fake_entry
-):
-    """Test that _normalize_price_interval returns None for invalid data."""
+def test_price_entry_returns_none_for_invalid(fake_coordinator, fake_entry):
+    """Test that _price_entry returns None for invalid data."""
     sensor = NordPoolPricesSensor(fake_coordinator, fake_entry, "_diagnostic")
 
     # Not a dict
-    assert sensor._normalize_price_interval("not a dict") is None
-    assert sensor._normalize_price_interval(None) is None
-    assert sensor._normalize_price_interval([]) is None
+    assert sensor._price_entry("not a dict", None) is None
+    assert sensor._price_entry(None, None) is None
+    assert sensor._price_entry([], None) is None
 
     # Missing price data
-    assert (
-        sensor._normalize_price_interval({"start": "2025-10-14T00:00:00+00:00"}) is None
-    )
+    assert sensor._price_entry({"start": "2025-10-14T00:00:00+00:00"}, None) is None
 
 
-def test_normalize_price_interval_applies_adjustments(fake_coordinator, fake_entry):
-    """Test that _normalize_price_interval applies multiplier and offset."""
+def test_price_entry_applies_adjustments(fake_coordinator, fake_entry):
+    """Test that _price_entry applies multiplier and offset."""
     # Configure adjustment: price × 1.21 + 0.05 (e.g., VAT + surcharge)
     fake_coordinator.config = {
         "buy_vat_multiplier": 1.0,
@@ -152,21 +144,17 @@ def test_normalize_price_interval_applies_adjustments(fake_coordinator, fake_ent
         "value": 100.0,  # 100 €/MWh = 0.1 €/kWh
     }
 
-    result = sensor._normalize_price_interval(interval, transport_cost_lookup=None)
+    result = sensor._price_entry(interval, None)
 
     assert result is not None
     # Expected: (100/1000 × 1.21) + 0.05 ≈ 0.171
     assert result["price"] == pytest.approx(0.171, rel=1e-6)
     assert result["transport_cost"] == 0.0
     assert result["raw_price"] == pytest.approx(0.1, rel=1e-6)
-    assert result["adjusted_energy_price"] == pytest.approx(0.171, rel=1e-6)
-    assert result["contract_adjustment"] == pytest.approx(0.071, rel=1e-6)
 
 
-def test_normalize_price_interval_applies_transport_cost(
-    fake_coordinator, fake_entry, monkeypatch
-):
-    """Test that _normalize_price_interval applies week-old transport costs for future times."""
+def test_price_entry_applies_transport_cost(fake_coordinator, fake_entry, monkeypatch):
+    """Test that _price_entry applies week-old transport costs for future times."""
     from datetime import datetime, timezone
 
     # Freeze time to 2025-10-13 12:00 UTC so that 2025-10-14 intervals are in the future
@@ -195,7 +183,7 @@ def test_normalize_price_interval_applies_transport_cost(
         "value": 100.0,  # 100 €/MWh = 0.1 €/kWh
     }
 
-    result_night = sensor._normalize_price_interval(night_interval, transport_lookup)
+    result_night = sensor._price_entry(night_interval, transport_lookup)
     assert result_night is not None
     assert result_night["price"] == pytest.approx(0.13, rel=1e-6)  # 0.1 + 0.03
     assert result_night["transport_cost"] == 0.03
@@ -207,15 +195,13 @@ def test_normalize_price_interval_applies_transport_cost(
         "value": 100.0,  # 100 €/MWh = 0.1 €/kWh
     }
 
-    result_day = sensor._normalize_price_interval(day_interval, transport_lookup)
+    result_day = sensor._price_entry(day_interval, transport_lookup)
     assert result_day is not None
     assert result_day["price"] == pytest.approx(0.15, rel=1e-6)  # 0.1 + 0.05
     assert result_day["transport_cost"] == 0.05
 
 
-def test_normalize_price_interval_uses_local_time_zone(
-    fake_coordinator, fake_entry, monkeypatch
-):
+def test_price_entry_uses_local_time_zone(fake_coordinator, fake_entry, monkeypatch):
     """Transport cost lookup should work correctly regardless of timezone."""
     from datetime import datetime, timezone
 
@@ -249,7 +235,7 @@ def test_normalize_price_interval_uses_local_time_zone(
             }
         ]
 
-        result = sensor._normalize_price_interval(interval, transport_lookup)
+        result = sensor._price_entry(interval, transport_lookup)
 
         assert result is not None
         assert result["transport_cost"] == pytest.approx(0.04, rel=1e-6)
@@ -259,7 +245,7 @@ def test_normalize_price_interval_uses_local_time_zone(
         dt_util.set_default_time_zone(original_tz)
 
 
-def test_normalize_price_interval_matches_future_transport_by_local_week(
+def test_price_entry_matches_future_transport_by_local_week(
     fake_coordinator, fake_entry, monkeypatch
 ):
     """DST transitions should reuse the same local tariff slot, not the same UTC instant."""
@@ -289,7 +275,7 @@ def test_normalize_price_interval_matches_future_transport_by_local_week(
             {"start": "2026-03-29T01:00:00+00:00", "cost": 0.07},
         ]
 
-        result = sensor._normalize_price_interval(interval, transport_lookup)
+        result = sensor._price_entry(interval, transport_lookup)
 
         assert result is not None
         assert result["transport_cost"] == pytest.approx(0.07, rel=1e-6)
@@ -653,7 +639,7 @@ def test_extra_state_attributes_stays_under_recorder_limit(
     payload = json.dumps(attrs)
     assert len(payload) < 16384, (
         f"Attribute payload is {len(payload)} bytes - exceeds the 16 KB "
-        "recorder limit. Trim per-interval fields in _compact_price_interval."
+        "recorder limit. Trim per-interval fields in _price_entry."
     )
     # Sanity: the dashboard-critical fields are still present so the chart
     # keeps working.
@@ -791,7 +777,7 @@ def test_parse_datetime_cached_skips_redundant_parses(monkeypatch):
     assert parse_calls["count"] == 1
 
 
-def test_normalize_price_interval_applies_buy_vat(fake_coordinator, fake_entry):
+def test_price_entry_applies_buy_vat(fake_coordinator, fake_entry):
     """Timeline prices must include buy VAT like the current price does."""
     fake_coordinator.config = {
         "price_adjustment_multiplier": 1.04,
@@ -801,7 +787,6 @@ def test_normalize_price_interval_applies_buy_vat(fake_coordinator, fake_entry):
     sensor = NordPoolPricesSensor(fake_coordinator, fake_entry, "_diagnostic")
     interval = {"start": "2025-10-14T00:00:00+00:00", "value": 107.5}
 
-    result = sensor._normalize_price_interval(interval, transport_cost_lookup=None)
+    result = sensor._price_entry(interval, None)
 
-    assert result["price"] == pytest.approx((0.1075 * 1.04 + 0.005) * 1.06)
-    assert result["adjusted_energy_price"] == pytest.approx(0.1075 * 1.04 + 0.005)
+    assert result["price"] == pytest.approx((0.1075 * 1.04 + 0.005) * 1.06, abs=1e-6)

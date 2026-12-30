@@ -1,9 +1,4 @@
-"""Entity state value + status reporting collaborator.
-
-Extracted from ``coordinator.py``. Provides safe numeric reads of HA
-entity states and a structured status report (per entity + summary) used
-by diagnostic sensors.
-"""
+"""Read the configured entities, and report which ones are missing."""
 
 from __future__ import annotations
 
@@ -207,7 +202,7 @@ class EntityStatusReporter:
                 config.get(CONF_GRID_POWER_ENTITY), is_required=False
             ),
         }
-        if coordinator._has_builtin_transport_cost():
+        if coordinator._transport_cost_resolver.has_builtin():
             optional_entities["p1_tariff"] = self.get_entity_status(
                 config.get(CONF_P1_TARIFF_ENTITY), is_required=False
             )

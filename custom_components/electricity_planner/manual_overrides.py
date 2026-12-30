@@ -13,6 +13,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .force_charge import (
@@ -53,6 +54,13 @@ class ManualOverrideManager:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        self.store: Store[dict[str, Any]] | None = None
+        self.slots: dict[str, dict[str, Any] | None] = {
+            "battery_grid_charging": None,
+            "car_grid_charging": None,
+            "charger_limit": None,
+            "grid_setpoint": None,
+        }
         self.force = ForceCharge(coordinator)
 
     @staticmethod
@@ -76,8 +84,7 @@ class ManualOverrideManager:
 
     def get(self, key: str) -> dict[str, Any] | None:
         """Get the active manual override for ``key``, or ``None`` if expired/missing."""
-        coordinator = self._coordinator
-        override = coordinator._manual_overrides.get(key)
+        override = self.slots.get(key)
         if not override:
             return None
 
@@ -86,30 +93,28 @@ class ManualOverrideManager:
             self._expire(key)
             _LOGGER.debug("Removed expired manual override on read: %s", key)
             self.schedule_persist()
-            return coordinator._manual_overrides.get(key)
+            return self.slots.get(key)
 
         return override
 
     def _expire(self, key: str) -> None:
         """Remove an expired override; the end of a force restores what waited."""
-        if is_force(self._coordinator._manual_overrides.get(key)):
+        if is_force(self.slots.get(key)):
             target = next(name for name, slot in SLOTS.items() if slot == key)
             self.force.end(target, "time", dt_util.utcnow())
         else:
-            slots = self._coordinator._manual_overrides
+            slots = self.slots
             slots[key] = living(slots[key], dt_util.utcnow())
 
     async def load(self) -> None:
         """Load persisted manual overrides from storage."""
         coordinator = self._coordinator
-        if coordinator._manual_override_store is None:
+        if self.store is None:
             return
 
         try:
-            stored = await coordinator._manual_override_store.async_load()
+            stored = await self.store.async_load()
         except Exception as err:
-            if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                raise
             _LOGGER.warning(
                 "Unable to load manual overrides for %s: %s",
                 coordinator.entry.entry_id,
@@ -126,7 +131,7 @@ class ManualOverrideManager:
 
         overrides_changed = False
         loaded_overrides: dict[str, dict[str, Any] | None] = {
-            key: None for key in coordinator._manual_overrides
+            key: None for key in self.slots
         }
 
         for key, payload in serialized_overrides.items():
@@ -175,7 +180,7 @@ class ManualOverrideManager:
             loaded_overrides = before
             self.force.choice, self.force.last = None, {}
             overrides_changed = True
-        coordinator._manual_overrides.update(loaded_overrides)
+        self.slots.update(loaded_overrides)
 
         if overrides_changed:
             await self.persist()
@@ -299,13 +304,12 @@ class ManualOverrideManager:
         A running force is stored apart. An older version then only sees the
         choice that waits behind it, such as "never charge".
         """
-        coordinator = self._coordinator
-        if coordinator._manual_override_store is None:
+        if self.store is None:
             return
 
         overrides_to_save: dict[str, dict[str, Any]] = {}
         waits: dict[str, dict[str, Any]] = {}
-        for key, override in coordinator._manual_overrides.items():
+        for key, override in self.slots.items():
             if is_force(override):
                 override = override.get("suspended")
             if not override:
@@ -336,12 +340,12 @@ class ManualOverrideManager:
             payload["waits"] = waits
         if force := self._force_to_save():
             payload["force"] = force
-        await coordinator._manual_override_store.async_save(payload)
+        await self.store.async_save(payload)
 
     def schedule_persist(self) -> None:
         """Persist manual overrides without blocking sync callers."""
         coordinator = self._coordinator
-        if coordinator._manual_override_store is None:
+        if self.store is None:
             return
         coordinator.hass.async_create_task(self.persist())
 
@@ -360,7 +364,6 @@ class ManualOverrideManager:
         Charging the battery ends at ``target_soc`` (full when not given) and after
         12 hours at the latest. A "never charge" waits behind it and comes back.
         """
-        coordinator = self._coordinator
         now = dt_util.utcnow()
         expires_at = now + duration if duration is not None else None
         resolved_targets = set(self.resolve_targets(target))
@@ -387,7 +390,7 @@ class ManualOverrideManager:
                         if expires_at is not None and never:
                             # It counts again when the wait is over.
                             record["suspended"] = never
-                    coordinator._manual_overrides[coordinator_key] = record
+                    self.slots[coordinator_key] = record
                     _LOGGER.info(
                         "Manual override set for %s → %s (expires %s)",
                         coordinator_key,
@@ -405,7 +408,7 @@ class ManualOverrideManager:
         if duration is None:
             expires_at = now + MAX_NUMBER_OVERRIDE
         if charger_limit is not None:
-            coordinator._manual_overrides["charger_limit"] = {
+            self.slots["charger_limit"] = {
                 "value": charger_limit,
                 "reason": reason or "Manual charger limit override",
                 "expires_at": expires_at,
@@ -419,7 +422,7 @@ class ManualOverrideManager:
             )
 
         if grid_setpoint is not None:
-            coordinator._manual_overrides["grid_setpoint"] = {
+            self.slots["grid_setpoint"] = {
                 "value": grid_setpoint,
                 "reason": reason or "Manual grid setpoint override",
                 "expires_at": expires_at,
@@ -436,12 +439,11 @@ class ManualOverrideManager:
 
     async def clear(self, target: str | None = None) -> None:
         """Clear manual overrides for the given target (or all)."""
-        coordinator = self._coordinator
         effective_target = target or "all"
         for coordinator_key in self.resolve_targets(effective_target):
-            if coordinator._manual_overrides.get(coordinator_key):
+            if self.slots.get(coordinator_key):
                 _LOGGER.info("Manual override cleared for %s", coordinator_key)
-            coordinator._manual_overrides[coordinator_key] = None
+            self.slots[coordinator_key] = None
         await self.persist()
 
     async def start_force(
@@ -457,9 +459,9 @@ class ManualOverrideManager:
             self.force.check_start(target_soc)
         for key in NUMBERS:
             # Starting again also replaces the numbers typed with the old force.
-            typed = self._coordinator._manual_overrides.get(key)
+            typed = self.slots.get(key)
             if typed and typed.get("with") == target:
-                self._coordinator._manual_overrides[key] = None
+                self.slots[key] = None
         await self.set_override(
             target, True, duration, reason or "Forced by you", target_soc=target_soc
         )
@@ -472,14 +474,14 @@ class ManualOverrideManager:
                 self.force.end(kind, "stopped", now)
         if target in (None, "all"):
             for key in NUMBERS:
-                self._coordinator._manual_overrides[key] = None
+                self.slots[key] = None
         await self.persist()
 
     async def end_never_charge(self) -> None:
         """Switch "never charge" off; a running force goes on."""
         never = self._never_charge(BATTERY)
         if never is not None:
-            slots = self._coordinator._manual_overrides
+            slots = self.slots
             if slots[BATTERY] is never:
                 slots[BATTERY] = None
             record = slots[BATTERY]
@@ -491,7 +493,7 @@ class ManualOverrideManager:
 
     def _never_charge(self, slot: str) -> dict[str, Any] | None:
         """Return the choice "never charge" without an end, also while it waits."""
-        record = self._coordinator._manual_overrides.get(slot)
+        record = self.slots.get(slot)
         while record:
             if record.get("value") is False and record.get("expires_at") is None:
                 return record
@@ -510,7 +512,6 @@ class ManualOverrideManager:
 
     def apply(self, decision: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
         """Apply active manual overrides to the decision payload."""
-        coordinator = self._coordinator
         now = dt_util.utcnow()
         overrides_info: dict[str, Any] = {}
         base_trace = decision.get("strategy_trace") or []
@@ -519,7 +520,7 @@ class ManualOverrideManager:
 
         expired_keys = [
             key
-            for key, override in coordinator._manual_overrides.items()
+            for key, override in self.slots.items()
             if override and override.get("expires_at") and override["expires_at"] <= now
         ]
         for key in expired_keys:
@@ -528,7 +529,7 @@ class ManualOverrideManager:
         if expired_keys:
             self.schedule_persist()
 
-        for coordinator_key in coordinator._manual_overrides:
+        for coordinator_key in self.slots:
             override = self.force.effective(coordinator_key)
             if not override:
                 continue

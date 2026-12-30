@@ -1,10 +1,4 @@
-"""Arbitrage mode deadline computation and plan building.
-
-Extracted from ``coordinator.py`` as a standalone collaborator. Responsible
-for resolving the local deadline after which no more arbitrage export should
-occur, and for constructing the arbitrage plan dict used by sensors and the
-decision engine.
-"""
+"""Plan selling from the battery: the deadline, the hours and the price limit."""
 
 from __future__ import annotations
 
@@ -191,7 +185,7 @@ class ArbitrageModePlanner:
             "selected_slots": [],
             "selected_slots_count": 0,
             "export_power": 0,
-            "ledger_status": coordinator.energy_ledger_status,
+            "ledger_status": coordinator.ledger_keeper.energy_ledger_status,
             "ledger_total_kwh": 0.0,
             "ledger_reserve_kwh": 0.0,
             "ledger_eligible_stored_kwh": 0.0,
@@ -205,7 +199,7 @@ class ArbitrageModePlanner:
         # battery that is missing or unusable, because a partial fleet would
         # compute a smaller reserve while the lots still account for all of it,
         # and that difference is exactly the protected energy.
-        inventory = coordinator.resolve_battery_energy_inventory(data)
+        inventory = coordinator.ledger_keeper.resolve_battery_energy_inventory(data)
         if inventory is None:
             plan["reason"] = (
                 "Arbitrage mode enabled but battery data is incomplete for the "
@@ -226,21 +220,21 @@ class ArbitrageModePlanner:
         # A SOC reading alone cannot establish origin.  Until the ledger holds a
         # trusted observation there is nothing whose origin can be proven, so
         # this mode stays closed rather than selling unknown energy.
-        ledger = coordinator.energy_ledger
-        if not coordinator.energy_ledger_initialized or not ledger.lots:
+        ledger = coordinator.ledger_keeper.energy_ledger
+        if not coordinator.ledger_keeper.energy_ledger_initialized or not ledger.lots:
             plan["reason"] = (
                 "Arbitrage export blocked: the battery-energy ledger has no trusted "
-                f"battery observation yet (status: {coordinator.energy_ledger_status})"
+                f"battery observation yet (status: {coordinator.ledger_keeper.energy_ledger_status})"
                 + self._reserve_soc_description(reserve_soc, reserve_soc_source)
             )
             return plan
-        if coordinator.energy_ledger_inventory != fingerprint:
+        if coordinator.ledger_keeper.energy_ledger_inventory != fingerprint:
             # The lots were accounted against different batteries, so they say
             # nothing about the energy this reserve is protecting.
             plan["reason"] = (
                 "Arbitrage export blocked: the battery-energy ledger was accounted "
                 "against a different battery fleet "
-                f"(status: {coordinator.energy_ledger_status})"
+                f"(status: {coordinator.ledger_keeper.energy_ledger_status})"
                 + self._reserve_soc_description(reserve_soc, reserve_soc_source)
             )
             return plan
@@ -317,7 +311,7 @@ class ArbitrageModePlanner:
             return dt_util.as_local(dt_obj).isoformat()
 
         now = dt_util.utcnow()
-        timeline = coordinator._build_feedin_price_timeline(
+        timeline = coordinator.price_lists.feed_in(
             data.get("nordpool_prices_today"),
             data.get("nordpool_prices_tomorrow"),
             now,
@@ -338,7 +332,7 @@ class ArbitrageModePlanner:
         )
         deadline = self.deadline(now)
         plan["deadline"] = _iso_local(deadline)
-        slot_selection = coordinator._select_export_slots(
+        slot_selection = coordinator.price_lists.select_export_slots(
             timeline,
             now,
             required_duration,
@@ -394,13 +388,15 @@ class ArbitrageModePlanner:
                 return plan
             round_trip_efficiency, degradation_cost, minimum_profit = export_settings
 
-            eligible_stored_kwh = coordinator.energy_ledger.exportable_stored_kwh(
-                plan["available_energy_kwh"],
-                reserve_energy_kwh,
-                float(current_slot_price),
-                round_trip_efficiency,
-                degradation_cost,
-                minimum_profit,
+            eligible_stored_kwh = (
+                coordinator.ledger_keeper.energy_ledger.exportable_stored_kwh(
+                    plan["available_energy_kwh"],
+                    reserve_energy_kwh,
+                    float(current_slot_price),
+                    round_trip_efficiency,
+                    degradation_cost,
+                    minimum_profit,
+                )
             )
             # Lots are stored kWh.  Only the round-trip-adjusted share is
             # guaranteed to reach the grid, so budget the export against that.

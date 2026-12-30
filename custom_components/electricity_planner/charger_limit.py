@@ -1,8 +1,7 @@
-"""Charger limit calculation.
+"""How much power the car may take.
 
-Extracted from ``decision_engine.py``. Advises the EV charger power cap
-each cycle based on available solar, arbitrage discharge, grid
-allowance, and peak-import protection.
+From the sun, the grid and the battery, below the import limit, and lower after a
+high import.
 """
 
 from __future__ import annotations
@@ -29,6 +28,10 @@ _GRID_TRACKING_SETTLE_WINDOW = 180
 _GRID_TRACKING_APPLICATION_TOLERANCE_W = 250
 _LEAST_CHARGER_W = 1400
 _SHARING_MARGIN_SOC = 3.0
+
+
+def _nothing(reason: str) -> dict[str, Any]:
+    return {"charger_limit": 0, "charger_limit_reason": reason}
 
 
 class ChargerLimitCalculator:
@@ -116,20 +119,29 @@ class ChargerLimitCalculator:
         )
         return result
 
+    def _limited(
+        self, ctx: "CycleContext", limit: float, reason: str, non_grid: float
+    ) -> dict[str, Any]:
+        """Return a limit, lower while the import is above the month peak."""
+        return self.apply_peak_import_limit(
+            {"charger_limit": int(limit), "charger_limit_reason": reason},
+            ctx,
+            non_grid_floor=non_grid,
+        )
+
     def apply_negative_import_feedback(
         self, result: dict[str, Any], ctx: "CycleContext"
     ) -> dict[str, Any]:
         """Reduce the EV cap when a negative-is-import P1 exceeds its target."""
-        if not self._settings.grid_import_negative_feedback:
-            result["grid_tracking_charger_limit"] = None
-            result["grid_tracking_last_adjustment"] = None
-            return result
-
         limit = int(result.get("charger_limit", 0))
         base_limit = limit
         target = int(result.get("grid_setpoint", 0))
         previous_cap = ctx.grid_tracking_charger_limit
-        if not ctx.car_grid_charging or limit <= 0:
+        if (
+            not self._settings.grid_import_negative_feedback
+            or not ctx.car_grid_charging
+            or limit <= 0
+        ):
             result["grid_tracking_charger_limit"] = None
             result["grid_tracking_last_adjustment"] = None
             return result
@@ -152,20 +164,15 @@ class ChargerLimitCalculator:
         # Charger limits are applied asynchronously by Home Assistant.  Hold
         # this cap until measured EV power confirms it took effect.
         if ctx.grid_tracking_waiting_for_application and previous_cap is not None:
-            if (
+            waiting = (
                 ctx.car_charging_power
                 > previous_cap + _GRID_TRACKING_APPLICATION_TOLERANCE_W
-            ):
-                result["grid_tracking_charger_limit"] = previous_cap
-                result["grid_tracking_last_adjustment"] = (
-                    ctx.grid_tracking_last_adjustment
-                )
-                result["grid_tracking_waiting_for_application"] = True
-                return result
+            )
             result["grid_tracking_charger_limit"] = previous_cap
             result["grid_tracking_last_adjustment"] = ctx.grid_tracking_last_adjustment
-            result["grid_tracking_limit_acknowledged"] = True
-            result["grid_tracking_waiting_for_application"] = False
+            if not waiting:
+                result["grid_tracking_limit_acknowledged"] = True
+            result["grid_tracking_waiting_for_application"] = waiting
             return result
 
         now = dt_util.utcnow()
@@ -250,26 +257,18 @@ class ChargerLimitCalculator:
         if car_charging_power <= min_threshold and not (
             car_charging_allowed or car_solar_only or car_arbitrage_power > 0
         ):
-            return {
-                "charger_limit": 0,
-                "charger_limit_reason": "Car not currently charging",
-            }
+            return _nothing("Car not currently charging")
 
         if car_solar_only:
             if allocated_solar > 0:
                 limit = min(allocated_solar, car_limit_cap)
-                return self.apply_peak_import_limit(
-                    {
-                        "charger_limit": int(limit),
-                        "charger_limit_reason": f"Solar-only car charging - limited to allocated solar power ({int(limit)}W), no grid usage",
-                    },
+                return self._limited(
                     ctx,
-                    non_grid_floor=allocated_solar,
+                    limit,
+                    f"Solar-only car charging - limited to allocated solar power ({int(limit)}W), no grid usage",
+                    allocated_solar,
                 )
-            return {
-                "charger_limit": 0,
-                "charger_limit_reason": "Solar-only mode but no solar available",
-            }
+            return _nothing("Solar-only mode but no solar available")
 
         average_soc = battery_analysis.get("average_soc")
         max_soc_threshold = battery_analysis.get("max_soc_threshold", DEFAULT_MAX_SOC)
@@ -281,17 +280,13 @@ class ChargerLimitCalculator:
                 and average_soc is not None
                 and average_soc < arbitrage_reserve_soc
             ):
-                return {
-                    "charger_limit": 0,
-                    "charger_limit_reason": (
+                return _nothing(
+                    (
                         f"Battery {average_soc:.0f}% < arbitrage reserve {arbitrage_reserve_soc:.0f}% - "
                         "keeping arbitrage energy in the battery"
-                    ),
-                }
-            return {
-                "charger_limit": 0,
-                "charger_limit_reason": "Car grid charging not allowed",
-            }
+                    )
+                )
+            return _nothing("Car grid charging not allowed")
 
         if average_soc is None:
             grid_allowance = self._car_allowance(ctx) if car_grid_import_allowed else 0
@@ -302,16 +297,14 @@ class ChargerLimitCalculator:
                     (grid_allowance, "grid"),
                 ]
             )
-            return self.apply_peak_import_limit(
-                {
-                    "charger_limit": int(limit),
-                    "charger_limit_reason": (
-                        "Battery data unavailable - conservative limit using "
-                        f"{sources} ({int(limit)}W total)"
-                    ),
-                },
+            return self._limited(
                 ctx,
-                non_grid_floor=solar_headroom,
+                limit,
+                (
+                    "Battery data unavailable - conservative limit using "
+                    f"{sources} ({int(limit)}W total)"
+                ),
+                solar_headroom,
             )
 
         extra = getattr(ctx, "forced_share_extra_w", None)
@@ -322,16 +315,14 @@ class ChargerLimitCalculator:
             free = max(0.0, self._get_grid_allowance(ctx.monthly_grid_peak) - house)
             share = min(free, free / 2 + extra)
             limit = min(solar_headroom + share, car_limit_cap)
-            return self.apply_peak_import_limit(
-                {
-                    "charger_limit": int(limit),
-                    "charger_limit_reason": (
-                        f"Battery forced, car charges too - half each of {int(free)}W "
-                        f"grid power left by the house ({int(limit)}W for the car)"
-                    ),
-                },
+            return self._limited(
                 ctx,
-                non_grid_floor=solar_headroom,
+                limit,
+                (
+                    f"Battery forced, car charges too - half each of {int(free)}W "
+                    f"grid power left by the house ({int(limit)}W for the car)"
+                ),
+                solar_headroom,
             )
 
         max_setpoint = self._car_allowance(ctx)
@@ -373,17 +364,15 @@ class ChargerLimitCalculator:
                     (shared_grid_allowance, "shared grid"),
                 ]
             )
-            return self.apply_peak_import_limit(
-                {
-                    "charger_limit": int(limit),
-                    "charger_limit_reason": (
-                        f"Low battery SOC ({average_soc:.0f}% < {share_below}%) - "
-                        f"sharing grid power with batteries using {sources} "
-                        f"({int(limit)}W total)"
-                    ),
-                },
+            return self._limited(
                 ctx,
-                non_grid_floor=solar_headroom,
+                limit,
+                (
+                    f"Low battery SOC ({average_soc:.0f}% < {share_below}%) - "
+                    f"sharing grid power with batteries using {sources} "
+                    f"({int(limit)}W total)"
+                ),
+                solar_headroom,
             )
 
         if average_soc < max_soc_threshold and car_arbitrage_power <= 0:
@@ -395,17 +384,15 @@ class ChargerLimitCalculator:
                     (battery_help, "house battery"),
                 ]
             )
-            return self.apply_peak_import_limit(
-                {
-                    "charger_limit": int(limit),
-                    "charger_limit_reason": (
-                        f"Battery {average_soc:.0f}% < {max_soc_threshold}% - "
-                        f"car can use {sources} ({int(limit)}W total), "
-                        "surplus for batteries"
-                    ),
-                },
+            return self._limited(
                 ctx,
-                non_grid_floor=solar_headroom,
+                limit,
+                (
+                    f"Battery {average_soc:.0f}% < {max_soc_threshold}% - "
+                    f"car can use {sources} ({int(limit)}W total), "
+                    "surplus for batteries"
+                ),
+                solar_headroom,
             )
 
         available_power = (
@@ -427,14 +414,9 @@ class ChargerLimitCalculator:
             else f"Battery {average_soc:.0f}% ≥ {max_soc_threshold}%"
         )
 
-        return self.apply_peak_import_limit(
-            {
-                "charger_limit": int(limit),
-                "charger_limit_reason": (
-                    f"{threshold_context} - "
-                    f"car can use {sources} ({int(limit)}W total)"
-                ),
-            },
+        return self._limited(
             ctx,
-            non_grid_floor=solar_headroom + car_arbitrage_power,
+            limit,
+            (f"{threshold_context} - " f"car can use {sources} ({int(limit)}W total)"),
+            solar_headroom + car_arbitrage_power,
         )

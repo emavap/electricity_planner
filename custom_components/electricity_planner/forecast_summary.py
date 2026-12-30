@@ -1,9 +1,4 @@
-"""Forecast summary: cheapest interval and best charging window computation.
-
-Extracted from ``coordinator.py`` as a standalone collaborator. Operates on
-the coordinator's cached price timeline state, invalidating it when the
-underlying price-data hash changes or when the cache exceeds its max age.
-"""
+"""The cheapest slot and the best charging hours in the known prices."""
 
 from __future__ import annotations
 
@@ -62,6 +57,11 @@ class ForecastSummaryCalculator:
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
 
+    def _forget(self) -> None:
+        self._coordinator._last_price_timeline = None
+        self._coordinator._last_price_timeline_generated_at = None
+        self._coordinator._last_price_timeline_data_hash = None
+
     def calculate(
         self,
         prices_today: dict[str, Any] | None,
@@ -87,9 +87,7 @@ class ForecastSummaryCalculator:
                 (now - coordinator._last_price_timeline_generated_at).total_seconds()
                 / 3600,
             )
-            coordinator._last_price_timeline = None
-            coordinator._last_price_timeline_generated_at = None
-            coordinator._last_price_timeline_data_hash = None
+            self._forget()
 
         # Compute hash of current price data to detect changes
         current_price_hash = price_timeline_cache_key(
@@ -111,23 +109,15 @@ class ForecastSummaryCalculator:
             _LOGGER.debug(
                 "Price data changed (hash mismatch), invalidating timeline cache"
             )
-            coordinator._last_price_timeline = None
-            coordinator._last_price_timeline_generated_at = None
-            coordinator._last_price_timeline_data_hash = None
+            self._forget()
 
         if not prices_today and not prices_tomorrow:
-            if coordinator._last_price_timeline:
-                timeline = coordinator._last_price_timeline
-                stale = True
-            else:
-                coordinator._last_price_timeline = None
-                coordinator._last_price_timeline_generated_at = None
-                coordinator._last_price_timeline_data_hash = None
-                return {"available": False}
+            timeline = coordinator._last_price_timeline
+            stale = True
         else:
             timeline = (
                 coordinator._last_price_timeline
-                or coordinator._build_price_timeline(
+                or coordinator.price_lists.purchase(
                     prices_today,
                     prices_tomorrow,
                     transport_lookup,
@@ -140,20 +130,12 @@ class ForecastSummaryCalculator:
                 coordinator._last_price_timeline_generated_at = now
                 coordinator._last_price_timeline_data_hash = current_price_hash
 
-        if not timeline:
-            coordinator._last_price_timeline = None
-            coordinator._last_price_timeline_generated_at = None
-            coordinator._last_price_timeline_data_hash = None
-            return {"available": False}
-
         # Consider only intervals that are in the future
         future_segments = [
-            (start, end, price) for start, end, price in timeline if end > now
+            (start, end, price) for start, end, price in timeline or () if end > now
         ]
         if not future_segments:
-            coordinator._last_price_timeline = None
-            coordinator._last_price_timeline_generated_at = None
-            coordinator._last_price_timeline_data_hash = None
+            self._forget()
             return {"available": False}
 
         cheapest_segment = min(future_segments, key=lambda segment: segment[2])
@@ -166,9 +148,7 @@ class ForecastSummaryCalculator:
         best_window = self._find_best_window(future_segments, now, required_duration)
 
         def _iso_local(dt_obj: datetime) -> str:
-            """Return ISO string in Home Assistant's local timezone."""
-            localized = dt_util.as_local(dt_obj)
-            return localized.isoformat()
+            return dt_util.as_local(dt_obj).isoformat()
 
         summary: dict[str, Any] = {
             "available": True,
@@ -206,38 +186,26 @@ class ForecastSummaryCalculator:
     ) -> dict[str, Any] | None:
         """Scan future segments for the cheapest contiguous window of required duration."""
         best_window: dict[str, Any] | None = None
-        for idx in range(len(future_segments)):
-            window_start = max(future_segments[idx][0], now)
-            window_end_target = window_start + required_duration
+        for idx, (start, _end, _price) in enumerate(future_segments):
+            window_start = max(start, now)
+            window_end = window_start + required_duration
             window_duration = timedelta(0)
             price_sum = 0.0
             current_time = window_start
 
-            for segment_idx in range(idx, len(future_segments)):
-                segment_start, segment_end, segment_price = future_segments[segment_idx]
-                if segment_end <= current_time:
+            for segment_start, segment_end, price in future_segments[idx:]:
+                begin = max(segment_start, current_time)
+                end = min(segment_end, window_end)
+                if end <= begin:
                     continue
-
-                effective_start = max(segment_start, current_time)
-                effective_end = min(segment_end, window_end_target)
-
-                if effective_end <= effective_start:
-                    continue
-
-                duration = effective_end - effective_start
-                hours = duration.total_seconds() / 3600
-                price_sum += segment_price * hours
-                window_duration += duration
-                current_time = effective_end
-
-                if current_time >= window_end_target:
+                price_sum += price * ((end - begin).total_seconds() / 3600)
+                window_duration += end - begin
+                current_time = end
+                if current_time >= window_end:
                     break
 
-            if window_duration >= required_duration and window_duration > timedelta(0):
-                hours_total = window_duration.total_seconds() / 3600
-                if hours_total <= 0:
-                    continue
-                average_price = price_sum / hours_total
+            if window_duration > timedelta(0) and window_duration >= required_duration:
+                average_price = price_sum / (window_duration.total_seconds() / 3600)
                 if best_window is None or average_price < best_window["average_price"]:
                     best_window = {
                         "start": window_start,

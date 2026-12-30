@@ -536,9 +536,9 @@ def test_feedin_price_sensor_and_nordpool_price_helpers():
     assert attrs["transport_cost_applied"] is True
     assert attrs["data"][0]["price"] == 0.129
     assert nordpool.extra_state_attributes == attrs  # cached copy branch
-    assert nordpool._compact_price_interval({"start": None, "price": 1}) is None
-    assert nordpool._normalize_price_interval("bad") is None
-    assert nordpool._normalize_price_interval({"start": "bad"}) is None
+    assert nordpool._price_entry({"start": None, "price": 1}, []) is None
+    assert nordpool._price_entry("bad", []) is None
+    assert nordpool._price_entry({"start": "bad"}, []) is None
 
 
 def test_decision_diagnostics_exposes_effective_threshold_and_held_soc():

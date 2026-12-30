@@ -1,8 +1,6 @@
-"""Grid setpoint calculation.
+"""How much the site takes from the grid, or sells.
 
-Extracted from ``decision_engine.py``. Computes the grid import/export
-setpoint each cycle, honouring the monthly-peak cap, transition window,
-and safety nets that prevent authorised-only imports/exports.
+Below the month peak and the connection, and never without permission.
 """
 
 from __future__ import annotations
@@ -18,6 +16,7 @@ from .const import (
     DEFAULT_MONTHLY_PEAK_SAFETY_MARGIN,
     MONTH_PEAK_TRANSITION_LEAD_MINUTES,
 )
+from .convert import optional_float
 from .helpers import is_in_month_peak_transition_window
 
 if TYPE_CHECKING:
@@ -49,20 +48,11 @@ class GridSetpointContext:
     month_peak_transition_active: bool
 
 
-def _safe_optional_float(value: Any) -> float | None:
-    try:
-        if value is None:
-            return None
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def reserve_hold_load_w(ctx: "CycleContext") -> float:
     """Return the house load the grid supplies while the battery reserve is held."""
     if not getattr(ctx, "battery_reserve_hold", False):
         return 0.0
-    load = _safe_optional_float(ctx.smart_charge_plan.get("hold_load_w")) or 0.0
+    load = optional_float(ctx.smart_charge_plan.get("hold_load_w")) or 0.0
     return max(0.0, load - ctx.solar_production)
 
 
@@ -109,7 +99,7 @@ class GridSetpointCalculator:
 
     def get_context(self, monthly_peak: float | None) -> GridSetpointContext:
         base_setpoint = self._settings.base_grid_setpoint
-        monthly_peak_value = max(0, int(_safe_optional_float(monthly_peak) or 0))
+        monthly_peak_value = max(0, int(optional_float(monthly_peak) or 0))
         month_peak_transition_active = is_in_month_peak_transition_window(
             now=dt_util.utcnow()
         )
@@ -158,9 +148,6 @@ class GridSetpointCalculator:
             f"(90% of {context.controlling_peak}W)"
         )
 
-    def format_reason_for_peak(self, monthly_peak: float | None) -> str:
-        return self.format_context_reason(self.get_context(monthly_peak))
-
     def calculate(
         self,
         price_analysis: dict[str, Any],
@@ -190,7 +177,6 @@ class GridSetpointCalculator:
         active_or_planned_car_charging = significant_car_charging or planned_car_session
         arbitrage_mode_export_active = ctx.arbitrage_mode_export_active
         car_draws_from_grid = significant_car_charging and car_grid_import_allowed
-        requested_car_power = car_charging_power
         solar_only_note = (
             "Solar-only car charging detected - car grid import blocked"
             if active_or_planned_car_charging and car_solar_only
@@ -202,77 +188,20 @@ class GridSetpointCalculator:
             peak_context.effective_max_setpoint, self.get_max_grid_power()
         )
 
+        # What the car may take: never more than the charger is allowed.
+        car_power = (
+            min(car_charging_power, charger_limit)
+            if charger_limit > 0
+            else car_charging_power
+        )
         if average_soc is None:
-            # A manual battery stop clears battery_grid_charging and must also
-            # win when no SOC is available.
-            if ctx.negative_buy_mode_active and battery_grid_charging:
-                import_budget = min(max_setpoint, self.get_max_grid_power())
-                grid_setpoint_parts: list[str] = []
-                car_grid_need = 0
-                if car_draws_from_grid:
-                    effective_car_power = (
-                        min(requested_car_power, charger_limit)
-                        if charger_limit > 0
-                        else requested_car_power
-                    )
-                    car_grid_need = int(min(effective_car_power, import_budget))
-                    if car_grid_need > 0:
-                        grid_setpoint_parts.append(f"car pulling {car_grid_need}W")
-
-                remaining_capacity = max(0, import_budget - car_grid_need)
-                requested_import = ctx.negative_buy_import_power or max_setpoint
-                battery_grid_need = int(
-                    min(
-                        remaining_capacity,
-                        requested_import,
-                    )
-                )
-                if battery_grid_need > 0:
-                    grid_setpoint_parts.append(
-                        f"negative-buy import budget {battery_grid_need}W"
-                    )
-
-                grid_setpoint = car_grid_need + battery_grid_need
-                components_text = " + ".join(grid_setpoint_parts)
-                reason = (
-                    f"Battery data unavailable - grid import reserved for {components_text}"
-                    f" = {grid_setpoint}W | {peak_context_reason}"
-                    if components_text
-                    else f"Battery data unavailable - no grid power allocated | {peak_context_reason}"
-                )
-                if solar_only_note:
-                    reason = f"{reason} | {solar_only_note}"
-                return {
-                    "grid_setpoint": int(grid_setpoint),
-                    "grid_setpoint_reason": reason,
-                    "grid_components": {
-                        "battery": battery_grid_need,
-                        "car": car_grid_need,
-                    },
-                }
-
-            if car_draws_from_grid:
-                effective_car_power = (
-                    min(requested_car_power, charger_limit)
-                    if charger_limit > 0
-                    else requested_car_power
-                )
-                grid_setpoint = min(effective_car_power, max_setpoint)
-                return {
-                    "grid_setpoint": int(grid_setpoint),
-                    "grid_setpoint_reason": (
-                        f"Battery data unavailable - grid import reserved for car pulling {int(grid_setpoint)}W"
-                        f" | {peak_context_reason}"
-                    ),
-                    "grid_components": {"battery": 0, "car": int(grid_setpoint)},
-                }
-            return {
-                "grid_setpoint": 0,
-                "grid_setpoint_reason": (
-                    f"Battery data unavailable - no grid power allocated | {peak_context_reason}"
-                ),
-                "grid_components": {"battery": 0, "car": 0},
-            }
+            return self._without_battery_level(
+                ctx,
+                car_power if car_draws_from_grid else 0,
+                max_setpoint,
+                peak_context_reason,
+                solar_only_note,
+            )
 
         grid_setpoint_parts: list[str] = []
         car_grid_need = 0
@@ -281,12 +210,7 @@ class GridSetpointCalculator:
 
         if significant_car_charging and car_charging_allowed:
             car_available_solar = ctx.allocated_car_solar
-            effective_car_power = (
-                min(requested_car_power, charger_limit)
-                if charger_limit > 0
-                else requested_car_power
-            )
-            residual_car_need = max(0.0, effective_car_power - car_available_solar)
+            residual_car_need = max(0.0, car_power - car_available_solar)
             car_battery_need = min(residual_car_need, car_arbitrage_power)
             residual_car_need = max(0.0, residual_car_need - car_battery_need)
             if car_solar_only:
@@ -396,36 +320,34 @@ class GridSetpointCalculator:
             battery_grid_need = 0
             grid_setpoint_parts = []
 
+        components_text = " + ".join(grid_setpoint_parts)
+        selling = ctx.arbitrage_mode_reason or "Arbitrage mode active"
         if gate_reason is not None:
             reason = f"{gate_reason} | {peak_context_reason}"
         elif not grid_setpoint_parts:
             reason = f"No grid charging needed | {peak_context_reason}"
         elif arbitrage_mode_export_active and battery_grid_need < 0:
-            components_text = " + ".join(grid_setpoint_parts)
             if grid_setpoint < 0:
                 reason = (
-                    f"Grid export scheduled for {components_text} = {int(abs(grid_setpoint))}W export"
-                    f" | {ctx.arbitrage_mode_reason or 'Arbitrage mode active'}"
+                    f"Grid export scheduled for {components_text} = "
+                    f"{int(abs(grid_setpoint))}W export | {selling}"
                 )
             elif grid_setpoint == 0:
                 reason = (
-                    f"Battery export fully offset by local EV load ({components_text})"
-                    f" | {ctx.arbitrage_mode_reason or 'Arbitrage mode active'}"
+                    "Battery export fully offset by local EV load "
+                    f"({components_text}) | {selling}"
                 )
             else:
                 reason = (
-                    f"Battery export netted against local EV load ({components_text}) = {int(grid_setpoint)}W import"
-                    f" | {peak_context_reason}"
+                    f"Battery export netted against local EV load ({components_text}) = "
+                    f"{int(grid_setpoint)}W import | {peak_context_reason}"
                 )
         else:
-            components_text = " + ".join(grid_setpoint_parts)
-            if len(grid_setpoint_parts) == 1:
-                reason = f"Grid import reserved for {components_text} | {peak_context_reason}"
-            else:
-                reason = (
-                    f"Grid import reserved for {components_text} = {int(grid_setpoint)}W"
-                    f" | {peak_context_reason}"
-                )
+            total = f" = {int(grid_setpoint)}W" if len(grid_setpoint_parts) > 1 else ""
+            reason = (
+                f"Grid import reserved for {components_text}{total}"
+                f" | {peak_context_reason}"
+            )
         if solar_only_note:
             reason = f"{reason} | {solar_only_note}"
 
@@ -436,4 +358,39 @@ class GridSetpointCalculator:
                 "battery": int(battery_grid_need),
                 "car": int(car_grid_need),
             },
+        }
+
+    def _without_battery_level(
+        self,
+        ctx: "CycleContext",
+        car_power: float,
+        max_setpoint: int,
+        peak_reason: str,
+        solar_only_note: str | None,
+    ) -> dict[str, Any]:
+        """Feed the car, and use power that is paid for; buy nothing else."""
+        # A choice by hand clears battery_grid_charging and must also win here.
+        paid = ctx.negative_buy_mode_active and ctx.battery_grid_charging
+        car = int(min(car_power, max_setpoint))
+        battery = 0
+        if paid:
+            budget = ctx.negative_buy_import_power or max_setpoint
+            battery = int(min(max(0, max_setpoint - car), budget))
+
+        parts = [f"car pulling {car}W"] if car > 0 or (car_power and not paid) else []
+        if battery > 0:
+            parts.append(f"negative-buy import budget {battery}W")
+        reason = "Battery data unavailable - "
+        if parts:
+            reason += f"grid import reserved for {' + '.join(parts)}"
+            reason += f" = {car + battery}W" if paid else ""
+        else:
+            reason += "no grid power allocated"
+        reason += f" | {peak_reason}"
+        if paid and solar_only_note:
+            reason += f" | {solar_only_note}"
+        return {
+            "grid_setpoint": car + battery,
+            "grid_setpoint_reason": reason,
+            "grid_components": {"battery": battery, "car": car},
         }

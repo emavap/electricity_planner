@@ -17,7 +17,6 @@ from custom_components.electricity_planner.const import (
     CONF_MAX_CAR_POWER,
     CONF_MAX_GRID_POWER,
     CONF_MIN_CAR_CHARGING_THRESHOLD,
-    CONF_VERY_LOW_PRICE_THRESHOLD,
 )
 from custom_components.electricity_planner.decision_engine import ChargingDecisionEngine
 
@@ -29,7 +28,7 @@ def _engine(config: dict[str, Any] | None = None) -> ChargingDecisionEngine:
         CONF_MAX_CAR_POWER: 7000,
         CONF_BASE_GRID_SETPOINT: 3000,
         CONF_MIN_CAR_CHARGING_THRESHOLD: 100,
-        CONF_VERY_LOW_PRICE_THRESHOLD: 30,
+        "very_low_price_threshold": 30,
         CONF_CAR_USE_BATTERY_ARBITRAGE: True,
         CONF_FEEDIN_PRICE_THRESHOLD: 0.05,
     }
@@ -940,8 +939,8 @@ def test_car_decision_tree_selects_expected_top_level_branch(
 
         return _inner
 
-    engine._car_decision_for_low_price = _stub("low")
-    engine._car_decision_for_high_price = _stub("high")
+    engine._car_charging.decision_for_low_price = _stub("low")
+    engine._car_charging.decision_for_high_price = _stub("high")
 
     result = engine._decide_car_grid_charging(
         price_analysis=price_analysis,

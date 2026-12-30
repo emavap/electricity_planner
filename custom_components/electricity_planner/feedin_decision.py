@@ -1,10 +1,4 @@
-"""Solar feed-in decision calculation.
-
-Extracted from ``decision_engine.py`` as a standalone collaborator. The
-calculator receives a fully-materialized :class:`CycleContext` and the
-current :class:`EngineSettings`, returning the three feed-in decision
-fields used by downstream sensors.
-"""
+"""Decide whether extra sun is sold."""
 
 from __future__ import annotations
 

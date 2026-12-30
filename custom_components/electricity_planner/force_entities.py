@@ -12,11 +12,10 @@ from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfPower
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import slugify
 
-from .const import CONF_MAIN_BREAKER_LIMIT, DEFAULT_MAIN_BREAKER_LIMIT, DOMAIN
+from .const import CONF_MAIN_BREAKER_LIMIT, DEFAULT_MAIN_BREAKER_LIMIT
 from .coordinator import ElectricityPlannerCoordinator
+from .entity_base import ControlEntity
 
 # (key, name, icon)
 _BUTTONS = (
@@ -26,10 +25,8 @@ _BUTTONS = (
 )
 
 
-class _ForceEntity(CoordinatorEntity):
-    """Name, identifier and device of a force charge entity."""
-
-    _domain: str
+class _ForceEntity(ControlEntity):
+    """An entity of the force charge."""
 
     def __init__(
         self,
@@ -39,23 +36,15 @@ class _ForceEntity(CoordinatorEntity):
         name: str,
         icon: str,
     ) -> None:
-        """Initialize the entity."""
-        super().__init__(coordinator)
-        self._attr_name = f"{entry.title} {name}"
-        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        """Initialize the entity; its key is the end of both ids."""
+        self._suffix = self._slug = key
+        self._label = name
         self._attr_icon = icon
-        slug = slugify(entry.title or "electricity_planner")
-        self.entity_id = f"{self._domain}.{slug}_{key}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+        super().__init__(coordinator, entry)
 
     @property
     def _status(self) -> dict[str, Any]:
-        return (self.coordinator.data or {}).get("force_charge") or {}
+        return self._data.get("force_charge") or {}
 
 
 class ForceChargeSensor(_ForceEntity, SensorEntity):
@@ -165,7 +154,6 @@ class MainBreakerLimitNumber(_ForceEntity, NumberEntity):
             "Main Breaker Limit",
             "mdi:fuse",
         )
-        self._entry = entry
 
     @property
     def native_value(self) -> float:

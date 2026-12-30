@@ -165,7 +165,9 @@ def test_never_longer_than_twelve_hours_also_for_the_old_service(minutes):
         )
 
     seen = play(8, [(5, old)])
-    record = seen["run"].coordinator._manual_overrides["battery_grid_charging"]
+    record = seen["run"].coordinator._manual_override_manager.slots[
+        "battery_grid_charging"
+    ]
     assert record["expires_at"] - record["set_at"] == timedelta(hours=12)
 
 
@@ -323,7 +325,9 @@ def test_never_charge_waits_and_comes_back(start, end):
     assert "'Never charge from the grid' waits" in forced(seen[12])["detail"]
     for minute in (31, 48):
         assert seen[minute]["battery_grid_charging"] is False
-    never_record = seen["run"].coordinator._manual_overrides["battery_grid_charging"]
+    never_record = seen["run"].coordinator._manual_override_manager.slots[
+        "battery_grid_charging"
+    ]
     assert never_record["value"] is False
 
 
@@ -382,7 +386,7 @@ def test_a_force_stored_by_an_older_version_gets_a_percentage_and_an_end():
         manager = run.coordinator._manual_override_manager
         name = (
             next((k for k in MemoryStore.files if k.endswith("manual_overrides")), None)
-            or manager._coordinator._manual_override_store.key
+            or manager._coordinator._manual_override_manager.store.key
         )
         MemoryStore.files[name] = json.dumps(
             {"overrides": {"battery_grid_charging": {"value": True, "reason": "old"}}}
@@ -517,7 +521,7 @@ def test_forced_car_that_never_comes_ends_after_twelve_hours(cable):
 
 def test_car_plugged_in_while_home_assistant_was_off_after_the_end_stays_off():
     async def return_late(run):
-        record = run.coordinator._manual_overrides["car_grid_charging"]
+        record = run.coordinator._manual_override_manager.slots["car_grid_charging"]
         record["set_at"] -= timedelta(hours=12)
         await run.coordinator._manual_override_manager.persist()
         await run.restart()
@@ -848,7 +852,9 @@ def test_typed_watts_of_a_force_end_with_it():
         20, [(3, _override("battery", True, 60, grid_setpoint=2000)), (8, stop())]
     )
     assert seen[5]["grid_setpoint"] == 2000
-    assert seen["run"].coordinator._manual_overrides["grid_setpoint"] is None
+    assert (
+        seen["run"].coordinator._manual_override_manager.slots["grid_setpoint"] is None
+    )
 
 
 def test_a_typed_number_without_minutes_ends_after_a_day():
@@ -858,7 +864,7 @@ def test_a_typed_number_without_minutes_ends_after_a_day():
         )
 
     coordinator = play(6, [(3, endless)])["run"].coordinator
-    record = coordinator._manual_overrides["grid_setpoint"]
+    record = coordinator._manual_override_manager.slots["grid_setpoint"]
     assert record["expires_at"] - record["set_at"] == timedelta(hours=24)
 
 

@@ -268,7 +268,7 @@ async def test_car_leaves_room_for_the_house_while_the_reserve_is_held(smart):
     smart.site.set("sensor.house_consumption", 1500)
     smart.site.set("sensor.car_power", 3600)
     coordinator = smart.build()
-    coordinator._manual_overrides["car_grid_charging"] = {
+    coordinator._manual_override_manager.slots["car_grid_charging"] = {
         "value": True,
         "reason": "car",
         "set_at": NOW,
@@ -383,7 +383,7 @@ async def test_manual_stop_keeps_the_reserve_hold(smart):
     smart.prices = lambda start: USUAL
     smart.site.set("sensor.battery_soc_1", 15)
     coordinator = smart.build()
-    coordinator._manual_overrides["battery_grid_charging"] = {
+    coordinator._manual_override_manager.slots["battery_grid_charging"] = {
         "value": False,
         "reason": "stop",
         "set_at": NOW,
@@ -397,7 +397,7 @@ async def test_manual_stop_keeps_the_reserve_hold(smart):
 
 async def test_manual_stop_wins(smart):
     coordinator = smart.build()
-    coordinator._manual_overrides["battery_grid_charging"] = {
+    coordinator._manual_override_manager.slots["battery_grid_charging"] = {
         "value": False,
         "reason": "stop",
         "set_at": NOW,

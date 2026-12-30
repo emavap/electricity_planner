@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
@@ -21,6 +20,7 @@ from .const import (
     FORECAST_DEFERRAL_MIN_CHEAP_HOURS,
     FORECAST_DEFERRAL_MIN_RELATIVE_DROP,
 )
+from .convert import finite_number
 from .defaults import (
     DEFAULT_ALGORITHM_THRESHOLDS,
     calculate_soc_price_multiplier,
@@ -29,6 +29,16 @@ from .defaults import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _setting(
+    context: dict[str, Any], name: str, default: float, key: str | None = None
+) -> float:
+    """Return a checked setting; without one the raw configuration, or the default."""
+    value = getattr(context.get("settings"), name, None)
+    if value is None:
+        value = (context.get("config") or {}).get(key or name, default)
+    return value
 
 
 class ChargingStrategy(ABC):
@@ -41,11 +51,6 @@ class ChargingStrategy(ABC):
     @abstractmethod
     def get_priority(self) -> int:
         """Get strategy priority (lower = higher priority)."""
-
-
-# NOTE: EmergencyChargingStrategy was removed - emergency logic is handled
-# by the PriceThresholdGuard in StrategyManager.evaluate() which can override
-# the price threshold when SOC is critically low.
 
 
 class SolarPriorityStrategy(ChargingStrategy):
@@ -72,25 +77,29 @@ class SolarPriorityStrategy(ChargingStrategy):
         battery = context.get("battery_analysis", {})
         settings = context.get("settings")
         config = context.get("config", {}) or {}
-        threshold = _finite(getattr(settings, "significant_solar_threshold", None))
+        threshold = finite_number(
+            getattr(settings, "significant_solar_threshold", None)
+        )
         if threshold is None:
-            threshold = _finite(config.get("significant_solar_threshold"))
+            threshold = finite_number(config.get("significant_solar_threshold"))
         if threshold is None or threshold <= 0:
             threshold = DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD
         soc = _finite_soc(battery.get("average_soc"))
         # The configured limit: the effective one moves with the charging state,
         # which would restart the timing on every change.
-        max_soc = _finite(getattr(settings, "max_soc_threshold", None))
+        max_soc = finite_number(getattr(settings, "max_soc_threshold", None))
         if max_soc is None:
             max_soc = battery.get("max_soc_threshold", DEFAULT_MAX_SOC)
-        sunny_soc = _finite(getattr(settings, "max_soc_threshold_sunny", None))
+        sunny_soc = finite_number(getattr(settings, "max_soc_threshold_sunny", None))
         if battery.get("sunny_day_grid_limit_active") and sunny_soc is not None:
             max_soc = min(max_soc, sunny_soc)
         near_full = (
             soc is not None and soc >= max_soc - DEFAULT_ALGORITHM_THRESHOLDS.soc_buffer
         )
-        allocated = max(0.0, _finite(allocation.get("solar_for_batteries")) or 0.0)
-        remaining = max(0.0, _finite(allocation.get("remaining_solar")) or 0.0)
+        allocated = max(
+            0.0, finite_number(allocation.get("solar_for_batteries")) or 0.0
+        )
+        remaining = max(0.0, finite_number(allocation.get("remaining_solar")) or 0.0)
         # Count exportable surplus only near full; tiny leftovers cannot veto.
         available = allocated + (remaining if near_full else 0.0)
         now = time.monotonic()
@@ -149,8 +158,6 @@ class PredictiveChargingStrategy(ChargingStrategy):
         """Check if we should wait for better prices."""
         price = context.get("price_analysis", {})
         battery = context.get("battery_analysis", {})
-        config = context.get("config", {}) or {}
-        settings = context.get("settings")
 
         # Only consider waiting if current price is already acceptable for
         # battery decisions. The StrategyManager may supply a stable threshold
@@ -168,15 +175,12 @@ class PredictiveChargingStrategy(ChargingStrategy):
             return False, ""
 
         average_soc = battery.get("average_soc")
-        predictive_min = (
-            getattr(settings, "predictive_min_soc", None)
-            if settings is not None
-            else None
+        predictive_min = _setting(
+            context,
+            "predictive_min_soc",
+            DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
+            "predictive_charging_min_soc",
         )
-        if predictive_min is None:
-            predictive_min = config.get(
-                "predictive_charging_min_soc", DEFAULT_PREDICTIVE_CHARGING_MIN_SOC
-            )
 
         # If battery data unavailable, cannot predict - let other strategies decide
         if average_soc is None:
@@ -258,7 +262,6 @@ class SOCBasedChargingStrategy(ChargingStrategy):
         price = context.get("price_analysis", {})
         battery = context.get("battery_analysis", {})
         power = context.get("power_analysis", {})
-        context.get("config", {})
 
         battery_is_low_price = context.get(
             "battery_is_low_price",
@@ -318,19 +321,8 @@ _FORECAST_DEFERRAL_INTERRUPT_EXTRA_DROP = 0.05
 _FORECAST_DEFERRAL_LOAD_SAFETY_FACTOR = 2.0
 
 
-def _finite(value: Any) -> float | None:
-    """Return ``value`` as a finite float, or ``None`` (NaN/inf/non-numeric)."""
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _finite_soc(value: Any) -> float | None:
-    soc = _finite(value)
+    soc = finite_number(value)
     return soc if soc is not None and 0.0 <= soc <= 100.0 else None
 
 
@@ -354,7 +346,7 @@ def _sanitize_forecast(
             return None
         if start.utcoffset() is None or end.utcoffset() is None:
             return None
-        price = _finite(raw_price)
+        price = finite_number(raw_price)
         if price is None or end <= start:
             return None
         cleaned.append((start, end, price))
@@ -392,9 +384,9 @@ def evaluate_forecast_deferral(
     Target slots must also be at or below the effective battery threshold, so
     waiting cannot trade a charge now for no charge later.
     """
-    price_now = _finite(current_price)
-    threshold = _finite(effective_threshold)
-    emergency = _finite(emergency_threshold)
+    price_now = finite_number(current_price)
+    threshold = finite_number(effective_threshold)
+    emergency = finite_number(emergency_threshold)
     if price_now is None or threshold is None or emergency is None:
         return None
     if price_now <= 0:
@@ -409,16 +401,14 @@ def evaluate_forecast_deferral(
         if min_soc is None or min_soc <= emergency:
             return None
 
-    settings = context.get("settings")
-    config = context.get("config", {}) or {}
-    reserve_soc = (
-        getattr(settings, "predictive_min_soc", None) if settings is not None else None
-    )
-    if reserve_soc is None:
-        reserve_soc = config.get(
-            "predictive_charging_min_soc", DEFAULT_PREDICTIVE_CHARGING_MIN_SOC
+    reserve_soc = _finite_soc(
+        _setting(
+            context,
+            "predictive_min_soc",
+            DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
+            "predictive_charging_min_soc",
         )
-    reserve_soc = _finite_soc(reserve_soc)
+    )
     if reserve_soc is None or average_soc <= max(reserve_soc, emergency):
         return None
 
@@ -489,7 +479,9 @@ def _bridge_energy_check(
     """
     readings = context.get("battery_soc_readings") or ()
     capacities = context.get("battery_capacities") or {}
-    load_w = _finite((context.get("power_analysis", {}) or {}).get("house_consumption"))
+    load_w = finite_number(
+        (context.get("power_analysis", {}) or {}).get("house_consumption")
+    )
     # A 0 W reading is indistinguishable from a missing sensor here.
     if not readings or not isinstance(capacities, dict) or load_w is None:
         return None
@@ -501,7 +493,7 @@ def _bridge_energy_check(
     for reading in readings:
         if not isinstance(reading, dict):
             return None
-        capacity = _finite(capacities.get(reading.get("entity_id")))
+        capacity = finite_number(capacities.get(reading.get("entity_id")))
         soc = _finite_soc(reading.get("soc"))
         if capacity is None or capacity <= 0 or soc is None:
             return None
@@ -520,9 +512,6 @@ class StrategyManager:
         """Initialize strategy manager."""
         self._last_trace: list[dict[str, Any]] = []
         # Core strategies in priority order
-        # NOTE: EmergencyChargingStrategy was removed - emergency logic is handled
-        # by the PriceThresholdGuard in evaluate() which overrides price threshold
-        # when SOC is critically low.
         self.strategies = [
             SolarPriorityStrategy(),  # Priority 1: Prefer solar
             PredictiveChargingStrategy(),  # Priority 2: Delay for better prices
@@ -546,146 +535,93 @@ class StrategyManager:
                 return strategy.should_charge(context)[1]
         return ""
 
+    def _note(
+        self, strategy: str, reason: str, charge: bool = False, priority: int = 0
+    ) -> tuple[bool, str]:
+        """Note who decided, and return the decision."""
+        self._last_trace.append(
+            {
+                "strategy": strategy,
+                "priority": priority,
+                "should_charge": charge,
+                "reason": reason,
+            }
+        )
+        return charge, reason
+
     def evaluate(self, context: dict[str, Any]) -> tuple[bool, str]:
         """Evaluate all strategies and return decision.
 
-        Strategy priority order:
-        1. SolarPriorityStrategy - Prefer solar over grid
-        2. PredictiveChargingStrategy - Delay for better prices (advisory)
-        3. SOCBufferChargingStrategy - Buffer charging at acceptable prices when SOC low
-        4. SOCBasedChargingStrategy - Charge below the price limit, up to the maximum
+        First the price: above the limit nothing is bought, except for a battery that
+        is nearly empty. A low battery raises the limit. Then waiting for cheaper
+        hours, then the strategies by priority:
 
-        Evaluation rules:
         - If a strategy returns True (charge), evaluation stops immediately
-        - If a strategy returns False with a reason, the reason is saved but evaluation continues
-        - This allows lower-priority safety nets (SOCBased) to override advisory decisions
-
-        The PriceThresholdGuard runs BEFORE all strategies and can:
-        - Block charging when price exceeds threshold (with SOC-based relaxation)
-        - Force emergency charging when SOC is critically low (overrides price)
+        - Sustained sun stops it too, unless the battery is nearly empty
+        - Any other reason not to charge is advice: a later strategy may still charge
         """
-        # Hard stop: Price too high (unless emergency or SOC-based relaxation applies)
-        trace: list[dict[str, Any]] = []
         price = context.get("price_analysis", {})
         current_price = price.get("current_price")
-        stable_threshold = context.get("battery_stable_threshold")
-        if stable_threshold is not None:
-            base_threshold = stable_threshold
-            calc_threshold = price.get("price_threshold")
-            if (
-                calc_threshold is not None
-                and abs(calc_threshold - stable_threshold) > 0.001
-            ):
-                _LOGGER.debug(
-                    "PriceThresholdGuard using stable snapshot %.4f€/kWh (current calculated: %.4f€/kWh)",
-                    stable_threshold,
-                    calc_threshold,
-                )
-        else:
+        base_threshold = context.get("battery_stable_threshold")
+        if base_threshold is None:
             base_threshold = price.get("price_threshold", 0.15)
-
-        # Get battery and settings for SOC-based threshold relaxation
-        battery = context.get("battery_analysis", {})
-        config = context.get("config", {}) or {}
-        settings = context.get("settings")
-        average_soc = battery.get("average_soc")
-
-        # Get SOC multiplier settings
-        emergency_threshold = (
-            getattr(settings, "emergency_soc_threshold", None)
-            if settings is not None
-            else None
+        average_soc = context.get("battery_analysis", {}).get("average_soc")
+        emergency_threshold = _setting(
+            context, "emergency_soc_threshold", DEFAULT_EMERGENCY_SOC
         )
-        if emergency_threshold is None:
-            emergency_threshold = config.get(
-                "emergency_soc_threshold", DEFAULT_EMERGENCY_SOC
-            )
-        # Slightly higher while an emergency charge runs.
-        emergency_limit = context.get("emergency_limit", emergency_threshold)
 
-        soc_multiplier_max = (
-            getattr(settings, "soc_price_multiplier_max", None)
-            if settings is not None
-            else None
-        )
-        if soc_multiplier_max is None:
-            soc_multiplier_max = config.get(
-                "soc_price_multiplier_max", DEFAULT_SOC_PRICE_MULTIPLIER_MAX
-            )
-
-        soc_buffer_target = (
-            getattr(settings, "soc_buffer_target", None)
-            if settings is not None
-            else None
-        )
-        if soc_buffer_target is None:
-            soc_buffer_target = config.get(
-                "soc_buffer_target", DEFAULT_SOC_BUFFER_TARGET
-            )
-
-        # Calculate effective threshold with SOC-based relaxation
+        # Without a level the limit is not raised.
+        soc_multiplier = 1.0
         if average_soc is not None:
             soc_multiplier = calculate_soc_price_multiplier(
                 current_soc=soc_for_price_limit(
                     average_soc, bool(context.get("previous_battery_grid_charging"))
                 ),
                 emergency_soc=emergency_threshold,
-                buffer_target_soc=soc_buffer_target,
-                max_multiplier=soc_multiplier_max,
+                buffer_target_soc=_setting(
+                    context, "soc_buffer_target", DEFAULT_SOC_BUFFER_TARGET
+                ),
+                max_multiplier=_setting(
+                    context,
+                    "soc_price_multiplier_max",
+                    DEFAULT_SOC_PRICE_MULTIPLIER_MAX,
+                ),
             )
-            effective_threshold = relax_price_threshold(base_threshold, soc_multiplier)
-        else:
-            # No SOC data - use base threshold without relaxation
-            soc_multiplier = 1.0
-            effective_threshold = base_threshold
+        effective_threshold = (
+            base_threshold
+            if average_soc is None
+            else relax_price_threshold(base_threshold, soc_multiplier)
+        )
 
         if current_price is not None and current_price > effective_threshold:
             self.reset_solar_priority()
-            # Price exceeds even the relaxed threshold
-
-            # If battery SOC is unavailable, we cannot evaluate emergency override
-            # Use conservative approach: block charging at high prices
             if average_soc is None:
-                _LOGGER.debug(
-                    "Price threshold guard: cannot evaluate emergency override without battery SOC, "
-                    "blocking charge at high price %.3f€/kWh > %.3f€/kWh",
-                    current_price,
-                    effective_threshold,
-                )
+                # The trace keeps the last decision that had a level.
                 return (
                     False,
-                    f"Price {current_price:.3f}€/kWh exceeds threshold {effective_threshold:.3f}€/kWh (battery SOC unavailable)",
+                    f"Price {current_price:.3f}€/kWh exceeds threshold "
+                    f"{effective_threshold:.3f}€/kWh (battery SOC unavailable)",
                 )
-
-            guard_entry = {
-                "strategy": "PriceThresholdGuard",
-                "priority": 0,
-                "should_charge": False,
-                "reason": (
-                    f"Price {current_price:.3f}€/kWh exceeds maximum threshold "
-                    f"{effective_threshold:.3f}€/kWh (base {base_threshold:.3f}, SOC multiplier {soc_multiplier:.2f})"
-                ),
-            }
-
+            self._last_trace = []
+            # Slightly higher while an emergency charge runs.
+            emergency_limit = context.get("emergency_limit", emergency_threshold)
             if average_soc <= emergency_limit:
-                guard_entry.update(
-                    {
-                        "should_charge": True,
-                        "reason": (
-                            f"Emergency charge - SOC {average_soc:.0f}% ≤ {emergency_limit}% threshold, "
-                            f"charging regardless of price ({current_price:.3f}€/kWh)"
-                        ),
-                    }
+                return self._note(
+                    "PriceThresholdGuard",
+                    f"Emergency charge - SOC {average_soc:.0f}% ≤ {emergency_limit}% "
+                    f"threshold, charging regardless of price ({current_price:.3f}€/kWh)",
+                    charge=True,
                 )
-                trace.append(guard_entry)
-                self._last_trace = trace
-                return True, guard_entry["reason"]
+            return self._note(
+                "PriceThresholdGuard",
+                f"Price {current_price:.3f}€/kWh exceeds maximum threshold "
+                f"{effective_threshold:.3f}€/kWh (base {base_threshold:.3f}, "
+                f"SOC multiplier {soc_multiplier:.2f})",
+            )
 
-            trace.append(guard_entry)
-            self._last_trace = trace
-            return False, guard_entry["reason"]
-
-        if average_soc is not None and average_soc <= emergency_threshold:
+        self._last_trace = []
+        emergency = average_soc is not None and average_soc <= emergency_threshold
+        if emergency:
             self.reset_solar_priority()
 
         # Store effective threshold info in context for strategies to use
@@ -704,116 +640,46 @@ class StrategyManager:
         )
         if deferral_reason:
             self.reset_solar_priority()
-            trace.append(
-                {
-                    "strategy": "ForecastDeferralGuard",
-                    "priority": 0,
-                    "should_charge": False,
-                    "reason": deferral_reason,
-                }
-            )
-            self._last_trace = trace
-            return False, deferral_reason
+            return self._note("ForecastDeferralGuard", deferral_reason)
 
-        last_reason = ""
-
+        advice = ""
         for strategy in self.strategies:
             should_charge, reason = strategy.should_charge(context)
-            entry = {
-                "strategy": strategy.__class__.__name__,
-                "priority": strategy.get_priority(),
-                "should_charge": bool(should_charge),
-                "reason": reason or "",
-            }
-            trace.append(entry)
-
-            if should_charge:
-                _LOGGER.debug(
-                    "Strategy %s decided to charge: %s",
-                    strategy.__class__.__name__,
-                    reason,
-                )
-                self._last_trace = trace
-                return True, reason
-            elif isinstance(strategy, SolarPriorityStrategy) and reason:
-                # At emergency SOC levels grid supplementation is still needed even
-                # when solar is being allocated to the batteries.  Downgrade to an
-                # advisory so that SOCBasedChargingStrategy (and other safety-net
-                # strategies) can still run and override the solar preference.
-                if average_soc is not None and average_soc <= emergency_threshold:
-                    _LOGGER.debug(
-                        "Strategy %s would block grid charging, but SOC %.0f%% ≤ "
-                        "emergency %.0f%% - allowing safety strategies to continue: %s",
-                        strategy.__class__.__name__,
-                        average_soc,
-                        emergency_threshold,
-                        reason,
-                    )
-                    strategy.reset()
-                    last_reason = reason
-                else:
-                    _LOGGER.debug(
-                        "Strategy %s blocked grid charging: %s",
-                        strategy.__class__.__name__,
-                        reason,
-                    )
-                    self._last_trace = trace
-                    return False, reason
-            elif (
-                reason
-            ):  # Strategy made a decision not to charge, but continue checking
-                _LOGGER.debug(
-                    "Strategy %s suggests not charging: %s (continuing evaluation)",
-                    strategy.__class__.__name__,
-                    reason,
-                )
-                last_reason = reason
-
-        # If we got here, no strategy said to charge
-        # Use the last reason provided, or generate default
-        if last_reason:
-            trace.append(
-                {
-                    "strategy": "AdvisoryReason",
-                    "priority": 998,
-                    "should_charge": False,
-                    "reason": last_reason,
-                }
+            self._note(
+                type(strategy).__name__,
+                reason or "",
+                bool(should_charge),
+                strategy.get_priority(),
             )
-            self._last_trace = trace
-            return False, last_reason
+            if should_charge:
+                return True, reason
+            if isinstance(strategy, SolarPriorityStrategy) and reason:
+                if not emergency:
+                    return False, reason
+                # A nearly empty battery needs the grid besides the sun.
+                strategy.reset()
+            advice = reason or advice
 
-        # Default decision if no strategy provided a reason
-        battery = context.get("battery_analysis", {})
+        if advice:
+            return self._note("AdvisoryReason", advice, priority=998)
+
         position = price.get("price_position")
-        average_soc = battery.get("average_soc")
-
-        # Default to 0 for display purposes if None
-        if average_soc is None:
-            average_soc = 0
-
-        price_fragment = (
+        price_words = (
             f"{current_price:.3f}€/kWh"
             if current_price is not None
             else "unknown price"
         )
-        position_fragment = (
+        position_words = (
             f"{position:.0%} of daily range"
             if position is not None
             else "unknown price position"
         )
-
-        default_reason = f"Price not favorable ({price_fragment}, {position_fragment}) for SOC {average_soc:.0f}%"
-        trace.append(
-            {
-                "strategy": "DefaultDecision",
-                "priority": 999,
-                "should_charge": False,
-                "reason": default_reason,
-            }
+        return self._note(
+            "DefaultDecision",
+            f"Price not favorable ({price_words}, {position_words}) for SOC "
+            f"{average_soc or 0:.0f}%",
+            priority=999,
         )
-        self._last_trace = trace
-        return False, default_reason
 
     def get_last_trace(self) -> list[dict[str, Any]]:
         """Return a copy of the most recent strategy evaluation trace."""

@@ -231,7 +231,11 @@ def test_full_battery_is_no_fault(world, paid):
         world.data["negative_buy_mode_active"] = True
         world.data["smart_charge_plan"] = {"enabled": False, "available": False}
         world.data["price_analysis"]["current_price"] = -0.03
-    assert world.text()["now"] == "The battery is full"
+    assert world.text()["now"] == (
+        "The battery is full"
+        if paid
+        else "The battery is at 99% and takes little or no power now"
+    )
     world.now += timedelta(minutes=20)
     assert world.text()["warning"] is None
     # Below 97 % it is a fault, also when the small battery is full.
@@ -240,6 +244,40 @@ def test_full_battery_is_no_fault(world, paid):
     assert world.text()["warning"] is None  # the 15 minutes start now
     world.now += timedelta(minutes=16)
     assert world.text()["warning"] == "The battery should charge, but takes no power"
+
+
+@pytest.mark.parametrize("watts", [0, 200])
+@pytest.mark.parametrize("soc", [97, 98.4, 99.9])
+def test_forced_charge_that_starts_is_not_called_full(world, soc, watts):
+    """A force goes on to its own percentage: while it starts nothing is full yet."""
+    world.charge(watts=watts)
+    world.data["battery_details"] = [{"entity_id": "sensor.big", "soc": soc}]
+    until = world.now + timedelta(hours=12)
+    world.data["manual_overrides"] = {
+        "battery_grid_charging": {"value": True, "expires_at": until.isoformat()}
+    }
+    world.data["force_charge"] = {
+        "battery_active": True,
+        "battery_target": 100.0,
+        "battery_until": until,
+    }
+    out = world.text()
+    assert out["now"] == (
+        f"The battery is at {int(soc)}% and takes little or no power now"
+    )
+    assert "full" not in " ".join(str(out[key]) for key in ("now", "why", "next"))
+    # Once it takes power, only that is said.
+    world.data["grid_power"] = -600 - 3000
+    assert world.text()["now"] == "The battery charges from the grid with 3.0 kW"
+
+
+def test_a_wrong_level_is_never_called_full(world):
+    world.charge(watts=0)
+    world.data["negative_buy_mode_active"] = True
+    world.data["battery_details"] = [{"entity_id": "sensor.big", "soc": 100}]
+    assert world.text()["now"] == "The battery is full"
+    world.data["main_battery_wrong"] = True
+    assert world.text()["now"] == "The battery may charge, but takes no power now"
 
 
 @pytest.mark.parametrize("target", [1600, 4400])

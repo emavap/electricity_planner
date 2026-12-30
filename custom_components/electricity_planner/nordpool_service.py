@@ -1,16 +1,10 @@
-"""Nord Pool service integration and cache management.
-
-Extracted from ``coordinator.py`` as a standalone collaborator. Responsible
-for calling the Nord Pool ``get_prices_for_date`` service with retry logic
-and maintaining a TTL/LRU-bounded cache keyed on ``config_entry_id`` and
-target date.
-"""
+"""Ask Nord Pool for the prices of a day, and keep them for a while."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.exceptions import ServiceValidationError
@@ -30,6 +24,9 @@ class NordpoolService:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        # {cache_key: (data, timestamp)}; prices only change once a day
+        self._cache: dict[str, tuple[dict[str, Any], datetime]] = {}
+        self._cache_max_size = NORDPOOL_CACHE_MAX_SIZE
         self._unready_logged: set[str] = set()
         # Last prices received per cache key. Published day-ahead prices are
         # final, so they stay usable when a later refresh fails.
@@ -37,31 +34,26 @@ class NordpoolService:
 
     def clean_expired_cache(self) -> None:
         """Remove expired entries from Nord Pool cache based on TTL and size limit."""
-        coordinator = self._coordinator
         now = dt_util.utcnow()
         ttl = timedelta(minutes=NORDPOOL_CACHE_TTL_MINUTES)
 
         # First, remove expired entries
         expired_keys = [
-            key
-            for key, (_, timestamp) in coordinator._nordpool_cache.items()
-            if now - timestamp > ttl
+            key for key, (_, timestamp) in self._cache.items() if now - timestamp > ttl
         ]
         for key in expired_keys:
-            del coordinator._nordpool_cache[key]
+            del self._cache[key]
             _LOGGER.debug("Evicted expired Nord Pool cache entry: %s", key)
 
         # Then, enforce size limit using LRU (oldest timestamp first)
-        if len(coordinator._nordpool_cache) > NORDPOOL_CACHE_MAX_SIZE:
+        if len(self._cache) > NORDPOOL_CACHE_MAX_SIZE:
             sorted_items = sorted(
-                coordinator._nordpool_cache.items(),
+                self._cache.items(),
                 key=lambda x: x[1][1],  # Sort by timestamp
             )
-            entries_to_remove = (
-                len(coordinator._nordpool_cache) - NORDPOOL_CACHE_MAX_SIZE
-            )
+            entries_to_remove = len(self._cache) - NORDPOOL_CACHE_MAX_SIZE
             for key, _ in sorted_items[:entries_to_remove]:
-                del coordinator._nordpool_cache[key]
+                del self._cache[key]
                 _LOGGER.debug("Evicted old Nord Pool cache entry (size limit): %s", key)
 
     async def fetch_prices(
@@ -91,7 +83,7 @@ class NordpoolService:
             return prices
         _LOGGER.debug("Nord Pool refresh failed for %s; keeping the known prices", day)
         # Try again after the normal cache time instead of on every update.
-        self._coordinator._nordpool_cache[key] = (known, dt_util.utcnow())
+        self._cache[key] = (known, dt_util.utcnow())
         return known
 
     @staticmethod
@@ -144,8 +136,8 @@ class NordpoolService:
             # Check cache after resolving the concrete date to avoid midnight rollover bleed.
             now = dt_util.utcnow()
             cache_key = f"{config_entry_id}_{target_date.isoformat()}"
-            if cache_key in coordinator._nordpool_cache:
-                cached_data, cached_time = coordinator._nordpool_cache[cache_key]
+            if cache_key in self._cache:
+                cached_data, cached_time = self._cache[cache_key]
                 cache_age = now - cached_time
                 if cache_age < timedelta(minutes=NORDPOOL_CACHE_TTL_MINUTES):
                     _LOGGER.debug(
@@ -219,8 +211,6 @@ class NordpoolService:
                         )
                         return None
                 except Exception as err:
-                    if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                        raise
                     if attempt < max_retries - 1:
                         wait_time = 2**attempt  # 1s, 2s, 4s
                         _LOGGER.warning(
@@ -256,23 +246,20 @@ class NordpoolService:
                 )
 
                 # Evict oldest cache entry if cache is full
-                if (
-                    len(coordinator._nordpool_cache)
-                    >= coordinator._nordpool_cache_max_size
-                ):
+                if len(self._cache) >= self._cache_max_size:
                     # Defensive check: ensure cache is not empty before finding min
-                    if coordinator._nordpool_cache:
+                    if self._cache:
                         oldest_key = min(
-                            coordinator._nordpool_cache.keys(),
-                            key=lambda k: coordinator._nordpool_cache[k][1],
+                            self._cache.keys(),
+                            key=lambda k: self._cache[k][1],
                         )
-                        del coordinator._nordpool_cache[oldest_key]
+                        del self._cache[oldest_key]
                         _LOGGER.debug(
                             "Evicted oldest Nord Pool cache entry: %s", oldest_key
                         )
 
                 # Cache the response with timestamp
-                coordinator._nordpool_cache[cache_key] = (response, dt_util.utcnow())
+                self._cache[cache_key] = (response, dt_util.utcnow())
 
                 return response
             else:
@@ -282,8 +269,6 @@ class NordpoolService:
                 return None
 
         except Exception as err:
-            if isinstance(err, (KeyboardInterrupt, SystemExit)):
-                raise
             _LOGGER.error(
                 "Unexpected error fetching Nord Pool prices for %s: %s",
                 day,

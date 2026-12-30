@@ -21,8 +21,9 @@ class _Coordinator(SimpleNamespace):
             config=config or {},
             data=data or {},
             async_add_listener=lambda update_callback, context=None: lambda: None,
-            _car_permissive_mode_active=False,
-            _car_permissive_mode_has_persisted_state=False,
+            _runtime_mode_manager=SimpleNamespace(
+                car_permissive_active=False, car_permissive_was_stored=False
+            ),
         )
         self.refreshes = 0
         self.calls = []
@@ -35,11 +36,11 @@ class _Coordinator(SimpleNamespace):
 
     async def async_set_car_permissive_mode(self, **kwargs):
         self.calls.append(("set_car", kwargs))
-        self._car_permissive_mode_active = True
+        self._runtime_mode_manager.car_permissive_active = True
 
     async def async_clear_car_permissive_mode(self, **kwargs):
         self.calls.append(("clear_car", kwargs))
-        self._car_permissive_mode_active = False
+        self._runtime_mode_manager.car_permissive_active = False
 
     def get_manual_override(self, target):
         return self.manual_override if target == "battery_grid_charging" else None

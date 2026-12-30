@@ -12,8 +12,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import slugify
 
 from .const import (
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
@@ -22,6 +20,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import ElectricityPlannerCoordinator
+from .entity_base import ControlEntity
 from .number import _build_updated_number_options
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,7 +47,13 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class SmartChargingSwitch(CoordinatorEntity, SwitchEntity):
+class _Switch(ControlEntity, SwitchEntity):
+    """A switch of the planner."""
+
+    _domain = "switch"
+
+
+class SmartChargingSwitch(_Switch):
     """Switch between smart grid charging and the ordinary strategies."""
 
     _unrecorded_attributes = frozenset(
@@ -57,23 +62,10 @@ class SmartChargingSwitch(CoordinatorEntity, SwitchEntity):
         }
     )
 
-    def __init__(
-        self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry
-    ) -> None:
-        """Initialize the smart charging switch."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_name = f"{entry.title} Smart Grid Charging"
-        self._attr_unique_id = f"{entry.entry_id}_smart_charging"
-        slug = slugify(entry.title or "electricity_planner")
-        self.entity_id = f"switch.{slug}_smart_grid_charging"
-        self._attr_icon = "mdi:battery-clock"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+    _suffix = "smart_charging"
+    _label = "Smart Grid Charging"
+    _slug = "smart_grid_charging"
+    _attr_icon = "mdi:battery-clock"
 
     @property
     def is_on(self) -> bool:
@@ -103,27 +95,8 @@ class SmartChargingSwitch(CoordinatorEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
 
-class _CarReadySwitch(CoordinatorEntity, SwitchEntity):
+class _CarReadySwitch(_Switch):
     """A switch for one charging session; the planner turns it off again."""
-
-    _label = ""
-    _key = ""
-
-    def __init__(
-        self, coordinator: ElectricityPlannerCoordinator, entry: ConfigEntry
-    ) -> None:
-        """Initialize the switch."""
-        super().__init__(coordinator)
-        self._attr_name = f"{entry.title} {self._label}"
-        self._attr_unique_id = f"{entry.entry_id}_{self._key}"
-        slug = slugify(entry.title or "electricity_planner")
-        self.entity_id = f"switch.{slug}_{self._key}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
 
     async def _async_set(self, enabled: bool) -> None:
         raise NotImplementedError
@@ -145,7 +118,7 @@ class CarReadyBySwitch(_CarReadySwitch):
     """Charge the car at the cheapest hours before the chosen time."""
 
     _label = "Car Ready By"
-    _key = "car_ready_by"
+    _suffix = _slug = "car_ready_by"
     _attr_icon = "mdi:car-clock"
 
     @property
@@ -161,7 +134,7 @@ class CarReadyUseBatterySwitch(_CarReadySwitch):
     """Let the house battery add power to the car plan."""
 
     _label = "Car Ready Use Battery"
-    _key = "car_ready_use_battery"
+    _suffix = _slug = "car_ready_use_battery"
     _attr_icon = "mdi:home-battery-outline"
 
     @property
@@ -175,36 +148,23 @@ class CarReadyUseBatterySwitch(_CarReadySwitch):
         await self.coordinator.car_ready.async_set_use_battery(enabled)
 
 
-class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
+class CarPermissiveModeSwitch(_Switch, RestoreEntity):
     """Switch to enable permissive car charging mode (higher price threshold)."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the permissive mode switch."""
-        super().__init__(coordinator)
-        self._attr_name = f"{entry.title} Car Permissive Mode"
-        self._attr_unique_id = f"{entry.entry_id}_car_permissive_mode"
-        self._attr_icon = "mdi:car-electric-outline"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+    _suffix = "car_permissive_mode"
+    _label = "Car Permissive Mode"
+    _attr_icon = "mdi:car-electric-outline"
 
     @property
     def is_on(self) -> bool:
         """Return true if permissive mode is enabled."""
-        return self.coordinator._car_permissive_mode_active
+        return self.coordinator._runtime_mode_manager.car_permissive_active
 
     async def async_added_to_hass(self) -> None:
         """Restore the last switch state after Home Assistant restarts."""
         await super().async_added_to_hass()
 
-        if self.coordinator._car_permissive_mode_has_persisted_state:
+        if self.coordinator._runtime_mode_manager.car_permissive_was_stored:
             return
 
         last_state = await self.async_get_last_state()
@@ -212,7 +172,10 @@ class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
             return
 
         restored_state = last_state.state == STATE_ON
-        if self.coordinator._car_permissive_mode_active == restored_state:
+        if (
+            self.coordinator._runtime_mode_manager.car_permissive_active
+            == restored_state
+        ):
             return
 
         _LOGGER.info(
@@ -248,11 +211,7 @@ class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn on permissive mode.
-
-        Args:
-            **kwargs: Additional keyword arguments (unused)
-        """
+        """Turn on permissive mode."""
         _LOGGER.info("Enabling car permissive charging mode")
         await self.coordinator.async_set_car_permissive_mode(
             reason="Manual permissive mode via dashboard switch"
@@ -260,11 +219,7 @@ class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn off permissive mode.
-
-        Args:
-            **kwargs: Additional keyword arguments (unused)
-        """
+        """Turn off permissive mode."""
         _LOGGER.info("Disabling car permissive charging mode")
         await self.coordinator.async_clear_car_permissive_mode(
             reason="Manual permissive mode via dashboard switch"
@@ -272,29 +227,16 @@ class CarPermissiveModeSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
 
-class BatteryChargingDisableSwitch(CoordinatorEntity, SwitchEntity):
+class BatteryChargingDisableSwitch(_Switch):
     """Switch to manually disable battery grid charging.
 
     When ON, battery charging from grid is forcibly disabled regardless of
     price conditions. Works for both single-phase and three-phase configurations.
     """
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the battery charging disable switch."""
-        super().__init__(coordinator)
-        self._attr_name = f"{entry.title} Disable Battery Charging"
-        self._attr_unique_id = f"{entry.entry_id}_disable_battery_charging"
-        self._attr_icon = "mdi:battery-off"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+    _suffix = "disable_battery_charging"
+    _label = "Disable Battery Charging"
+    _attr_icon = "mdi:battery-off"
 
     @property
     def is_on(self) -> bool:
@@ -329,11 +271,7 @@ class BatteryChargingDisableSwitch(CoordinatorEntity, SwitchEntity):
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn on to disable battery charging.
-
-        Args:
-            **kwargs: Additional keyword arguments (unused)
-        """
+        """Turn on to disable battery charging."""
         _LOGGER.info("Manually disabling battery grid charging")
         await self.coordinator.async_set_manual_override(
             target="battery",
@@ -344,11 +282,7 @@ class BatteryChargingDisableSwitch(CoordinatorEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn off to resume automatic charging decisions.
-
-        Args:
-            **kwargs: Additional keyword arguments (unused)
-        """
+        """Turn off to resume automatic charging decisions."""
         _LOGGER.info(
             "Clearing manual battery charging disable - resuming automatic mode"
         )
@@ -356,25 +290,12 @@ class BatteryChargingDisableSwitch(CoordinatorEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
 
-class ArbitrageModeSwitch(CoordinatorEntity, SwitchEntity):
+class ArbitrageModeSwitch(_Switch):
     """Switch to enable persistent arbitrage mode."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the arbitrage mode switch."""
-        super().__init__(coordinator)
-        self._attr_name = f"{entry.title} Arbitrage Mode"
-        self._attr_unique_id = f"{entry.entry_id}_arbitrage_mode"
-        self._attr_icon = "mdi:battery-arrow-down-outline"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+    _suffix = "arbitrage_mode"
+    _label = "Arbitrage Mode"
+    _attr_icon = "mdi:battery-arrow-down-outline"
 
     @property
     def is_on(self) -> bool:
@@ -384,11 +305,7 @@ class ArbitrageModeSwitch(CoordinatorEntity, SwitchEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        arbitrage_plan = (
-            self.coordinator.data.get("arbitrage_mode_plan", {})
-            if self.coordinator.data
-            else {}
-        )
+        arbitrage_plan = self._part("arbitrage_mode_plan")
         runtime_state = self.coordinator.get_arbitrage_mode_state()
         mode_enabled = runtime_state is not None
         set_at = runtime_state.get("set_at") if runtime_state else None
@@ -441,25 +358,12 @@ class ArbitrageModeSwitch(CoordinatorEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
 
-class NegativeArbitrageBuyModeSwitch(CoordinatorEntity, SwitchEntity):
+class NegativeArbitrageBuyModeSwitch(_Switch):
     """Switch to enable persistent Negative Arbitrage Buy mode."""
 
-    def __init__(
-        self,
-        coordinator: ElectricityPlannerCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the negative arbitrage buy mode switch."""
-        super().__init__(coordinator)
-        self._attr_name = f"{entry.title} Negative Arbitrage Buy Mode"
-        self._attr_unique_id = f"{entry.entry_id}_negative_buy_mode"
-        self._attr_icon = "mdi:battery-arrow-up-outline"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": entry.title,
-            "manufacturer": "Electricity Planner",
-            "model": "Smart Charging Controller",
-        }
+    _suffix = "negative_buy_mode"
+    _label = "Negative Arbitrage Buy Mode"
+    _attr_icon = "mdi:battery-arrow-up-outline"
 
     @property
     def is_on(self) -> bool:
@@ -469,11 +373,7 @@ class NegativeArbitrageBuyModeSwitch(CoordinatorEntity, SwitchEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        buy_plan = (
-            self.coordinator.data.get("negative_buy_plan", {})
-            if self.coordinator.data
-            else {}
-        )
+        buy_plan = self._part("negative_buy_plan")
         runtime_state = self.coordinator.get_negative_buy_mode_state()
         mode_enabled = runtime_state is not None
         set_at = runtime_state.get("set_at") if runtime_state else None

@@ -55,12 +55,9 @@ CONF_ARBITRAGE_MINIMUM_PROFIT = "arbitrage_minimum_profit"
 CONF_NEGATIVE_BUY_THRESHOLD = "negative_buy_threshold"
 CONF_PRICE_THRESHOLD = "price_threshold"
 CONF_EMERGENCY_SOC_THRESHOLD = "emergency_soc_threshold"
-CONF_VERY_LOW_PRICE_THRESHOLD = "very_low_price_threshold"
 CONF_SIGNIFICANT_SOLAR_THRESHOLD = "significant_solar_threshold"
 CONF_FEEDIN_PRICE_THRESHOLD = "feedin_price_threshold"
 CONF_SOLAR_FORECAST_ENTITY_TOMORROW = "solar_forecast_entity"
-# Backward-compatible alias (deprecated name)
-CONF_SOLAR_FORECAST_ENTITY = CONF_SOLAR_FORECAST_ENTITY_TOMORROW
 CONF_SOLAR_FORECAST_TODAY_ENTITY = "solar_forecast_today_entity"
 CONF_SOLAR_FORECAST_START_HOUR = "solar_forecast_start_hour"
 CONF_SUNNY_FORECAST_THRESHOLD_KWH = "sunny_forecast_threshold_kwh"
@@ -176,7 +173,6 @@ DEFAULT_NEGATIVE_BUY_THRESHOLD = (
 )  # €/kWh - only buy when net price ≤ this (truly paid-to-consume)
 DEFAULT_PRICE_THRESHOLD = 0.15
 DEFAULT_EMERGENCY_SOC = 15
-DEFAULT_VERY_LOW_PRICE_THRESHOLD = 30  # Bottom 30% of daily range
 DEFAULT_BUY_VAT_MULTIPLIER = 1.06  # 6% Belgian VAT on electricity buy price
 DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD = 1000  # 1kW
 DEFAULT_FEEDIN_PRICE_THRESHOLD = 0.05  # €0.05/kWh - export only above this price
@@ -353,4 +349,7 @@ MAX_POWER_VALIDATION_W = (
 )
 MAX_CAR_POWER_VALIDATION_W = 22000  # Maximum reasonable car charging power
 
-INTEGRATION_VERSION = "6.10.1"
+INTEGRATION_VERSION = "6.10.2"
+
+# The price limit at which the running car charge started, in the update data.
+CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"

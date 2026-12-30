@@ -9,7 +9,6 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
-from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 
 from .const import (
     CAR_READY_ENTITIES,
@@ -142,7 +141,7 @@ from .const import (
     PHASE_MODE_THREE,
 )
 from .helpers import coerce_integral_range
-from .migrations import CURRENT_VERSION
+from .migrations import CURRENT_VERSION, derive_sunny_forecast_threshold_kwh
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -174,32 +173,6 @@ def normalize_entity_values(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _optional_entity_schema(key: str, default_value: Any) -> vol.Optional:
-    """Create vol.Optional schema, avoiding None defaults for entity selectors.
-
-    Entity selectors in Home Assistant don't handle None defaults well,
-    so we only set default if there's an actual value.
-    """
-    if default_value:
-        return vol.Optional(key, default=default_value)
-    return vol.Optional(key)
-
-
-def _resolve_optional_entity_value(
-    submitted_data: dict[str, Any],
-    field_key: str,
-    existing_value: Any = None,
-    *,
-    preserve_when_missing: bool,
-) -> Any:
-    """Resolve an optional entity selector while allowing explicit clearing."""
-    if field_key in submitted_data:
-        return submitted_data.get(field_key) or None
-    if preserve_when_missing:
-        return existing_value
-    return None
-
-
 def _default_sunny_forecast_threshold_kwh(config: dict[str, Any]) -> float:
     """Derive default sunny-day forecast threshold from configured capacities."""
     if CONF_SUNNY_FORECAST_THRESHOLD_KWH in config:
@@ -208,44 +181,284 @@ def _default_sunny_forecast_threshold_kwh(config: dict[str, Any]) -> float:
         except (TypeError, ValueError):
             return DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH
 
-    capacities = config.get(CONF_BATTERY_CAPACITIES, {}) or {}
-    total_capacity = 0.0
-    for value in capacities.values():
-        try:
-            capacity = float(value)
-        except (TypeError, ValueError):
-            continue
-        if capacity > 0:
-            total_capacity += capacity
-
-    if total_capacity > 0:
-        return round(total_capacity / 2.0, 1)
-    return DEFAULT_SUNNY_FORECAST_THRESHOLD_KWH
+    return derive_sunny_forecast_threshold_kwh(config)
 
 
-class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Electricity Planner."""
+def _number(
+    low: float,
+    high: float,
+    step: float | str = 1,
+    *,
+    unit: str | None = None,
+    mode: str = "slider",
+) -> selector.NumberSelector:
+    config: dict[str, Any] = {"min": low, "max": high, "step": step, "mode": mode}
+    if unit is not None:
+        config["unit_of_measurement"] = unit
+    return selector.NumberSelector(selector.NumberSelectorConfig(**config))
 
-    VERSION = CURRENT_VERSION
 
-    def __init__(self):
-        """Initialize the config flow."""
-        self.data = {}
+def _sensor(**config: Any) -> selector.EntitySelector:
+    return selector.EntitySelector(
+        selector.EntitySelectorConfig(**{"domain": "sensor", **config})
+    )
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the initial step - topology selection."""
-        if user_input is not None:
-            phase_mode = user_input.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE)
-            self.data[CONF_PHASE_MODE] = phase_mode
-            return await self.async_step_entities()
 
-        default_mode = self.data.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE)
-        schema = vol.Schema(
+_SWITCH = selector.BooleanSelector()
+_COST = _number(0, 1, "any", unit="€/kWh", mode="box")
+
+# Every field: key, default, selector. A function as default gets the settings.
+_COST_FIELDS = (
+    (CONF_TRANSPORT_COST_DAY, DEFAULT_TRANSPORT_COST_DAY, _COST),
+    (CONF_TRANSPORT_COST_NIGHT, DEFAULT_TRANSPORT_COST_NIGHT, _COST),
+    (CONF_ENERGY_TAX_ACCIJNS, DEFAULT_ENERGY_TAX_ACCIJNS, _COST),
+    (CONF_ENERGY_TAX_BIJDRAGE, DEFAULT_ENERGY_TAX_BIJDRAGE, _COST),
+    (CONF_ENERGY_COST_GSC, DEFAULT_ENERGY_COST_GSC, _COST),
+    (CONF_ENERGY_COST_WKK, DEFAULT_ENERGY_COST_WKK, _COST),
+)
+_SETTINGS_FIELDS = (
+    (CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC, _number(0, 100, unit="%")),
+    (CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC, _number(0, 100, unit="%")),
+    (
+        CONF_ARBITRAGE_MODE_RESERVE_SOC,
+        DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
+        _number(0, 100, unit="%"),
+    ),
+    (
+        CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
+        DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
+        _number(0, 100, unit="%"),
+    ),
+    (
+        CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
+        DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
+        _number(0, 23, 1, unit="hour", mode="slider"),
+    ),
+    (
+        CONF_NEGATIVE_BUY_THRESHOLD,
+        DEFAULT_NEGATIVE_BUY_THRESHOLD,
+        _number(-1, 1, 0.01, unit="€/kWh"),
+    ),
+    (
+        CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
+        DEFAULT_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
+        _number(0.01, 1, 0.01),
+    ),
+    (
+        CONF_ARBITRAGE_DEGRADATION_COST,
+        DEFAULT_ARBITRAGE_DEGRADATION_COST,
+        _number(0, 1, 0.01, unit="€/kWh"),
+    ),
+    (
+        CONF_ARBITRAGE_MINIMUM_PROFIT,
+        DEFAULT_ARBITRAGE_MINIMUM_PROFIT,
+        _number(0, 1, 0.01, unit="€/kWh"),
+    ),
+    (
+        CONF_SOLAR_FORECAST_START_HOUR,
+        DEFAULT_SOLAR_FORECAST_START_HOUR,
+        _number(12, 23, 1, mode="slider"),
+    ),
+    (CONF_MAX_SOC_THRESHOLD_SUNNY, DEFAULT_MAX_SOC_SUNNY, _number(0, 100, unit="%")),
+    (CONF_MAX_SOC_THRESHOLD_SOLAR, DEFAULT_MAX_SOC_SOLAR, _number(0, 100, unit="%")),
+    (
+        CONF_SUNNY_FORECAST_THRESHOLD_KWH,
+        _default_sunny_forecast_threshold_kwh,
+        _number(0, 100, 0.5, unit="kWh", mode="slider"),
+    ),
+    (CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD, _number(0, 1, 0.01, unit="€/kWh")),
+    (
+        CONF_PRICE_ADJUSTMENT_MULTIPLIER,
+        DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
+        _number(0, 5, 0.01),
+    ),
+    (
+        CONF_PRICE_ADJUSTMENT_OFFSET,
+        DEFAULT_PRICE_ADJUSTMENT_OFFSET,
+        _number(-0.5, 0.5, 0.001, unit="€/kWh"),
+    ),
+    (CONF_EMERGENCY_SOC_THRESHOLD, DEFAULT_EMERGENCY_SOC, _number(5, 50, unit="%")),
+    (CONF_SOC_BUFFER_TARGET, DEFAULT_SOC_BUFFER_TARGET, _number(30, 80, unit="%")),
+    (
+        CONF_SOC_PRICE_MULTIPLIER_MAX,
+        DEFAULT_SOC_PRICE_MULTIPLIER_MAX,
+        _number(1.0, 2.0, 0.05),
+    ),
+    (
+        CONF_SIGNIFICANT_SOLAR_THRESHOLD,
+        DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
+        _number(500, 5000, 100, unit="W"),
+    ),
+    (
+        CONF_FEEDIN_PRICE_THRESHOLD,
+        DEFAULT_FEEDIN_PRICE_THRESHOLD,
+        _number(0.0, 1.0, 0.01, unit="€/kWh"),
+    ),
+    (
+        CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
+        DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER,
+        _number(-1, 5, 0.01),
+    ),
+    (
+        CONF_FEEDIN_ADJUSTMENT_OFFSET,
+        DEFAULT_FEEDIN_ADJUSTMENT_OFFSET,
+        _number(-0.5, 0.5, 0.001, unit="€/kWh"),
+    ),
+    (CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER, _number(1.0, 2.0, 0.01)),
+    (CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD, _SWITCH),
+    (
+        CONF_MIN_CAR_CHARGING_DURATION,
+        DEFAULT_MIN_CAR_CHARGING_DURATION,
+        _number(1, 6, 1, unit="hours"),
+    ),
+    (
+        CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+        DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+        _number(1.1, 1.5, 0.1, mode="slider"),
+    ),
+    (CONF_CAR_USE_BATTERY_ARBITRAGE, DEFAULT_CAR_USE_BATTERY_ARBITRAGE, _SWITCH),
+    (
+        CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
+        DEFAULT_GRID_IMPORT_NEGATIVE_FEEDBACK,
+        _SWITCH,
+    ),
+    (
+        CONF_MAX_INVERTER_POWER,
+        DEFAULT_MAX_INVERTER_POWER,
+        _number(500, 50000, 100, unit="W"),
+    ),
+    (
+        CONF_INVERTER_EXPORT_LIMIT,
+        DEFAULT_INVERTER_EXPORT_LIMIT,
+        _number(0, 5000, 10, unit="W"),
+    ),
+    (
+        CONF_INVERTER_EXPORT_DEADBAND,
+        DEFAULT_INVERTER_EXPORT_DEADBAND,
+        _number(0, 500, 5, unit="W"),
+    ),
+    (
+        CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
+        DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
+        _number(0, 120, 1, unit="minutes"),
+    ),
+    (
+        CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
+        DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
+        _number(0, 100, 1, unit="%"),
+    ),
+)
+_SAFETY_FIELDS = (
+    (
+        CONF_MAX_BATTERY_POWER,
+        DEFAULT_MAX_BATTERY_POWER,
+        _number(1000, 10000, 500, unit="W"),
+    ),
+    (CONF_MAX_CAR_POWER, DEFAULT_MAX_CAR_POWER, _number(1000, 22000, 1000, unit="W")),
+    (CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER, _number(3000, 30000, 100, unit="W")),
+    (
+        CONF_ARBITRAGE_MODE_MAX_EXPORT_POWER,
+        DEFAULT_ARBITRAGE_MODE_MAX_EXPORT_POWER,
+        _number(0, 50000, 100, unit="W"),
+    ),
+    (
+        CONF_MIN_CAR_CHARGING_THRESHOLD,
+        DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
+        _number(50, 500, 50, unit="W"),
+    ),
+    (
+        CONF_PREDICTIVE_CHARGING_MIN_SOC,
+        DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
+        _number(20, 60, unit="%"),
+    ),
+    (
+        CONF_BASE_GRID_SETPOINT,
+        DEFAULT_BASE_GRID_SETPOINT,
+        _number(1000, 10000, 100, unit="W"),
+    ),
+)
+_REQUIRED_PRICES = (
+    CONF_CURRENT_PRICE_ENTITY,
+    CONF_HIGHEST_PRICE_ENTITY,
+    CONF_LOWEST_PRICE_ENTITY,
+    CONF_NEXT_PRICE_ENTITY,
+)
+_POWER_ENTITIES = (
+    CONF_SOLAR_PRODUCTION_ENTITY,
+    CONF_HOUSE_CONSUMPTION_ENTITY,
+    CONF_CAR_CHARGING_POWER_ENTITY,
+)
+_PHASE_ENTITIES = (
+    CONF_PHASE_SOLAR_ENTITY,
+    CONF_PHASE_CONSUMPTION_ENTITY,
+    CONF_PHASE_CAR_ENTITY,
+    CONF_PHASE_GRID_POWER_ENTITY,
+    CONF_PHASE_BATTERY_POWER_ENTITY,
+)
+
+
+def _value_fields(
+    config: dict[str, Any], rows: tuple[tuple[str, Any, Any], ...]
+) -> dict[Any, Any]:
+    """Return the form fields of a table, with the present values filled in."""
+    return {
+        vol.Optional(
+            key,
+            default=(
+                default(config) if callable(default) else config.get(key, default)
+            ),
+        ): field
+        for key, default, field in rows
+    }
+
+
+def _entity_fields(values: dict[str, Any]) -> dict[Any, Any]:
+    """Return optional sensor fields; without a value there is no default at all.
+
+    Entity selectors do not handle a default of None.
+    """
+    return {
+        vol.Optional(key, default=value) if value else vol.Optional(key): _sensor()
+        for key, value in values.items()
+    }
+
+
+def _battery_key(prefix: str, entity_id: str) -> str:
+    return f"{prefix}_{entity_id.replace('.', '_')}"
+
+
+def _phases_from_input(
+    submitted: dict[str, Any], existing: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """Take the sensors per phase out of the input.
+
+    An empty field clears the sensor; a field that is missing keeps it.
+    """
+    phases: dict[str, dict[str, Any]] = {}
+    for phase_id in PHASE_IDS:
+        before = existing.get(phase_id, {})
+        entities = {
+            key: submitted.pop(f"{phase_id}_{key}", before.get(key)) or None
+            for key in _PHASE_ENTITIES
+        }
+        entities = {key: value for key, value in entities.items() if value is not None}
+        if entities:
+            name = before.get(CONF_PHASE_NAME, DEFAULT_PHASE_NAMES[phase_id])
+            phases[phase_id] = {CONF_PHASE_NAME: name, **entities}
+    return phases
+
+
+class _PlannerSteps:
+    """The screens that first setup and changing the settings have in common."""
+
+    data: dict[str, Any]
+
+    def _phase_mode_schema(self) -> vol.Schema:
+        return vol.Schema(
             {
                 vol.Required(
-                    CONF_PHASE_MODE, default=default_mode
+                    CONF_PHASE_MODE,
+                    default=self.data.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE),
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=[
@@ -264,406 +477,107 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
         )
 
-        return self.async_show_form(
-            step_id="user",
-            data_schema=schema,
-            description_placeholders={
-                "phase_mode": "Select single-phase or three-phase operation. Three-phase enables per-phase inputs."
-            },
-        )
-
     async def async_step_entities(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Collect entity configuration based on phase topology."""
-        phase_mode: str = self.data.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE)
-        existing_phases: dict[str, Any] = self.data.get(CONF_PHASES, {})
+        """Collect the sensors, per phase with three phases."""
+        phase_mode = self.data.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE)
+        phases = self.data.get(CONF_PHASES, {})
 
         if user_input is not None:
-            processed_input = dict(user_input)
-
+            submitted = dict(user_input)
             if phase_mode == PHASE_MODE_THREE:
-                phases_config: dict[str, dict[str, Any]] = {}
-
-                for phase_id in PHASE_IDS:
-                    solar_key = f"{phase_id}_{CONF_PHASE_SOLAR_ENTITY}"
-                    consumption_key = f"{phase_id}_{CONF_PHASE_CONSUMPTION_ENTITY}"
-                    car_key = f"{phase_id}_{CONF_PHASE_CAR_ENTITY}"
-                    grid_power_key = f"{phase_id}_{CONF_PHASE_GRID_POWER_ENTITY}"
-                    battery_power_key = f"{phase_id}_{CONF_PHASE_BATTERY_POWER_ENTITY}"
-
-                    existing_phase = existing_phases.get(phase_id, {})
-                    resolved_solar = _resolve_optional_entity_value(
-                        processed_input,
-                        solar_key,
-                        existing_phase.get(CONF_PHASE_SOLAR_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(solar_key, None)
-                    resolved_consumption = _resolve_optional_entity_value(
-                        processed_input,
-                        consumption_key,
-                        existing_phase.get(CONF_PHASE_CONSUMPTION_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(consumption_key, None)
-                    resolved_car = _resolve_optional_entity_value(
-                        processed_input,
-                        car_key,
-                        existing_phase.get(CONF_PHASE_CAR_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(car_key, None)
-                    resolved_grid_power = _resolve_optional_entity_value(
-                        processed_input,
-                        grid_power_key,
-                        existing_phase.get(CONF_PHASE_GRID_POWER_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(grid_power_key, None)
-                    resolved_battery_power = _resolve_optional_entity_value(
-                        processed_input,
-                        battery_power_key,
-                        existing_phase.get(CONF_PHASE_BATTERY_POWER_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(battery_power_key, None)
-
-                    if any(
-                        value is not None
-                        for value in (
-                            resolved_solar,
-                            resolved_consumption,
-                            resolved_car,
-                            resolved_grid_power,
-                            resolved_battery_power,
-                        )
-                    ):
-                        phase_entry = {
-                            CONF_PHASE_NAME: existing_phase.get(
-                                CONF_PHASE_NAME, DEFAULT_PHASE_NAMES[phase_id]
-                            ),
-                        }
-                        if resolved_solar is not None:
-                            phase_entry[CONF_PHASE_SOLAR_ENTITY] = resolved_solar
-                        if resolved_consumption is not None:
-                            phase_entry[CONF_PHASE_CONSUMPTION_ENTITY] = (
-                                resolved_consumption
-                            )
-                        if resolved_car is not None:
-                            phase_entry[CONF_PHASE_CAR_ENTITY] = resolved_car
-                        if resolved_grid_power is not None:
-                            phase_entry[CONF_PHASE_GRID_POWER_ENTITY] = (
-                                resolved_grid_power
-                            )
-                        if resolved_battery_power is not None:
-                            phase_entry[CONF_PHASE_BATTERY_POWER_ENTITY] = (
-                                resolved_battery_power
-                            )
-
-                        phases_config[phase_id] = phase_entry
-
-                self.data[CONF_PHASES] = phases_config
+                self.data[CONF_PHASES] = _phases_from_input(submitted, phases)
             else:
-                # Ensure phase-specific configuration is cleared when returning to single-phase mode
                 self.data.pop(CONF_PHASES, None)
                 self.data.pop(CONF_BATTERY_PHASE_ASSIGNMENTS, None)
-
-            self.data.update(normalize_entity_values(processed_input))
+            self.data.update(normalize_entity_values(submitted))
             return await self.async_step_battery_capacities()
 
-        schema_dict: dict[Any, Any] = {
-            _optional_entity_schema(
-                CONF_NORDPOOL_CONFIG_ENTRY,
-                self.data.get(CONF_NORDPOOL_CONFIG_ENTRY),
+        nordpool = self.data.get(CONF_NORDPOOL_CONFIG_ENTRY)
+        fields: dict[Any, Any] = {
+            (
+                vol.Optional(CONF_NORDPOOL_CONFIG_ENTRY, default=nordpool)
+                if nordpool
+                else vol.Optional(CONF_NORDPOOL_CONFIG_ENTRY)
             ): selector.ConfigEntrySelector(
                 selector.ConfigEntrySelectorConfig(integration="nordpool")
-            ),
-            vol.Required(
-                CONF_CURRENT_PRICE_ENTITY,
-                default=self.data.get(CONF_CURRENT_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_HIGHEST_PRICE_ENTITY,
-                default=self.data.get(CONF_HIGHEST_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_LOWEST_PRICE_ENTITY,
-                default=self.data.get(CONF_LOWEST_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_NEXT_PRICE_ENTITY,
-                default=self.data.get(CONF_NEXT_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+            )
+        }
+        for key in _REQUIRED_PRICES:
+            fields[vol.Required(key, default=self.data.get(key))] = _sensor()
+        fields[
             vol.Required(
                 CONF_BATTERY_SOC_ENTITIES,
                 default=self.data.get(CONF_BATTERY_SOC_ENTITIES, []),
-            ): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="sensor", multiple=True)
-            ),
-        }
+            )
+        ] = _sensor(multiple=True)
 
         if phase_mode == PHASE_MODE_SINGLE:
-            schema_dict.update(
-                {
-                    _optional_entity_schema(
-                        CONF_SOLAR_PRODUCTION_ENTITY,
-                        self.data.get(CONF_SOLAR_PRODUCTION_ENTITY),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    _optional_entity_schema(
-                        CONF_HOUSE_CONSUMPTION_ENTITY,
-                        self.data.get(CONF_HOUSE_CONSUMPTION_ENTITY),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    _optional_entity_schema(
-                        CONF_CAR_CHARGING_POWER_ENTITY,
-                        self.data.get(CONF_CAR_CHARGING_POWER_ENTITY),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                }
-            )
+            power = {key: self.data.get(key) for key in _POWER_ENTITIES}
         else:
-            phases_config = self.data.get(CONF_PHASES, {})
-            for phase_id in PHASE_IDS:
-                existing = phases_config.get(phase_id, {})
-                solar_key = f"{phase_id}_{CONF_PHASE_SOLAR_ENTITY}"
-                consumption_key = f"{phase_id}_{CONF_PHASE_CONSUMPTION_ENTITY}"
-                car_key = f"{phase_id}_{CONF_PHASE_CAR_ENTITY}"
-                grid_power_key = f"{phase_id}_{CONF_PHASE_GRID_POWER_ENTITY}"
-                battery_power_key = f"{phase_id}_{CONF_PHASE_BATTERY_POWER_ENTITY}"
-
-                schema_dict[
-                    _optional_entity_schema(
-                        solar_key, existing.get(CONF_PHASE_SOLAR_ENTITY)
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        consumption_key, existing.get(CONF_PHASE_CONSUMPTION_ENTITY)
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        car_key, existing.get(CONF_PHASE_CAR_ENTITY)
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        grid_power_key, existing.get(CONF_PHASE_GRID_POWER_ENTITY)
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        battery_power_key, existing.get(CONF_PHASE_BATTERY_POWER_ENTITY)
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-
-        schema_dict.update(
-            {
-                _optional_entity_schema(
-                    CONF_MONTHLY_GRID_PEAK_ENTITY,
-                    self.data.get(CONF_MONTHLY_GRID_PEAK_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                _optional_entity_schema(
-                    CONF_P1_TARIFF_ENTITY,
-                    self.data.get(CONF_P1_TARIFF_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                vol.Optional(
-                    CONF_TRANSPORT_COST_DAY,
-                    default=self.data.get(
-                        CONF_TRANSPORT_COST_DAY, DEFAULT_TRANSPORT_COST_DAY
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_TRANSPORT_COST_NIGHT,
-                    default=self.data.get(
-                        CONF_TRANSPORT_COST_NIGHT, DEFAULT_TRANSPORT_COST_NIGHT
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_TAX_ACCIJNS,
-                    default=self.data.get(
-                        CONF_ENERGY_TAX_ACCIJNS, DEFAULT_ENERGY_TAX_ACCIJNS
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_TAX_BIJDRAGE,
-                    default=self.data.get(
-                        CONF_ENERGY_TAX_BIJDRAGE, DEFAULT_ENERGY_TAX_BIJDRAGE
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_COST_GSC,
-                    default=self.data.get(
-                        CONF_ENERGY_COST_GSC, DEFAULT_ENERGY_COST_GSC
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_COST_WKK,
-                    default=self.data.get(
-                        CONF_ENERGY_COST_WKK, DEFAULT_ENERGY_COST_WKK
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                _optional_entity_schema(
-                    CONF_GRID_POWER_ENTITY,
-                    self.data.get(CONF_GRID_POWER_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                _optional_entity_schema(
-                    CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
-                    self.data.get(CONF_SOLAR_FORECAST_ENTITY_TOMORROW),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                _optional_entity_schema(
-                    CONF_SOLAR_FORECAST_TODAY_ENTITY,
-                    self.data.get(CONF_SOLAR_FORECAST_TODAY_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
+            power = {
+                f"{phase_id}_{key}": phases.get(phase_id, {}).get(key)
+                for phase_id in PHASE_IDS
+                for key in _PHASE_ENTITIES
             }
+        before_costs = (CONF_MONTHLY_GRID_PEAK_ENTITY, CONF_P1_TARIFF_ENTITY)
+        after_costs = (
+            CONF_GRID_POWER_ENTITY,
+            CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
+            CONF_SOLAR_FORECAST_TODAY_ENTITY,
         )
+        fields.update(_entity_fields(power))
+        fields.update(_entity_fields({key: self.data.get(key) for key in before_costs}))
+        fields.update(_value_fields(self.data, _COST_FIELDS))
+        fields.update(_entity_fields({key: self.data.get(key) for key in after_costs}))
+        return self.async_show_form(step_id="entities", data_schema=vol.Schema(fields))
 
-        schema = vol.Schema(schema_dict)
+    def _more_battery_fields(self) -> dict[Any, Any]:
+        """Return the fields below the capacities."""
+        return {}
 
-        return self.async_show_form(
-            step_id="entities",
-            data_schema=schema,
-        )
+    def _take_battery_input(self, user_input: dict[str, Any]) -> None:
+        """Keep the input of ``_more_battery_fields``."""
 
     async def async_step_battery_capacities(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle the battery capacities step - Configure capacity for each battery."""
+        """Ask the capacity of each battery."""
+        batteries = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
+        present = self.data.get(CONF_BATTERY_CAPACITIES, {}) or {}
         if user_input is not None:
-            battery_entities = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
-            battery_capacities = {}
-
-            for entity_id in battery_entities:
-                entity_key = f"capacity_{entity_id.replace('.', '_')}"
-                if entity_key in user_input:
-                    battery_capacities[entity_id] = user_input[entity_key]
-
-            self.data[CONF_BATTERY_CAPACITIES] = battery_capacities
-            if self.data.get(CONF_PHASE_MODE) == PHASE_MODE_THREE and battery_entities:
+            submitted = {
+                entity_id: user_input.get(
+                    _battery_key("capacity", entity_id), present.get(entity_id)
+                )
+                for entity_id in batteries
+            }
+            self.data[CONF_BATTERY_CAPACITIES] = {
+                entity_id: capacity
+                for entity_id, capacity in submitted.items()
+                if capacity is not None
+            }
+            self._take_battery_input(user_input)
+            if self.data.get(CONF_PHASE_MODE) == PHASE_MODE_THREE and batteries:
                 return await self.async_step_battery_phase_assignment()
             return await self.async_step_settings()
 
-        battery_entities = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
-
-        if not battery_entities:
+        if not batteries:
             self.data[CONF_BATTERY_CAPACITIES] = {}
             return await self.async_step_settings()
 
-        current_capacities = self.data.get(CONF_BATTERY_CAPACITIES, {}) or {}
-        battery_capacities = {}
-        for entity_id in battery_entities:
-            entity_key = f"capacity_{entity_id.replace('.', '_')}"
-            default_capacity = current_capacities.get(entity_id, 10.0)
-            battery_capacities[vol.Optional(entity_key, default=default_capacity)] = (
-                selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1.0,
-                        max=200.0,
-                        step=0.5,
-                        unit_of_measurement="kWh",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                )
-            )
-
-        if not battery_capacities:
-            self.data[CONF_BATTERY_CAPACITIES] = {}
-            return await self.async_step_settings()
-
-        schema = vol.Schema(battery_capacities)
-
-        entity_registry = async_get_entity_registry(self.hass)
-        description_placeholders = {}
-
-        for entity_id in battery_entities:
-            entity_entry = entity_registry.async_get(entity_id)
-            friendly_name = (
-                entity_entry.name
-                if entity_entry and entity_entry.name
-                else entity_id.split(".")[-1]
-            )
-            entity_key = f"capacity_{entity_id.replace('.', '_')}"
-            description_placeholders[entity_key] = (
-                f"Nominal capacity for {friendly_name}"
-            )
-
+        capacity = _number(1.0, 200.0, 0.5, unit="kWh", mode="box")
+        fields: dict[Any, Any] = {
+            vol.Optional(
+                _battery_key("capacity", entity_id),
+                default=present.get(entity_id, 10.0),
+            ): capacity
+            for entity_id in batteries
+        }
+        fields.update(self._more_battery_fields())
         return self.async_show_form(
-            step_id="battery_capacities",
-            data_schema=schema,
-            description_placeholders=description_placeholders,
+            step_id="battery_capacities", data_schema=vol.Schema(fields)
         )
 
     async def async_step_battery_phase_assignment(
@@ -673,515 +587,113 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self.data.get(CONF_PHASE_MODE) != PHASE_MODE_THREE:
             return await self.async_step_settings()
 
-        battery_entities = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
-        if not battery_entities:
+        batteries = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
+        if not batteries:
             self.data[CONF_BATTERY_PHASE_ASSIGNMENTS] = {}
             return await self.async_step_settings()
 
-        existing_assignments = self.data.get(CONF_BATTERY_PHASE_ASSIGNMENTS, {})
-
+        present = self.data.get(CONF_BATTERY_PHASE_ASSIGNMENTS, {})
+        first = [PHASE_IDS[0]]
         if user_input is not None:
-            assignments: dict[str, list[str]] = {}
-            for entity_id in battery_entities:
-                key = f"phase_assignment_{entity_id.replace('.', '_')}"
-                selected = user_input.get(key) or existing_assignments.get(entity_id)
-                if not selected:
-                    selected = [PHASE_IDS[0]]
-                assignments[entity_id] = list(selected)
-
-            self.data[CONF_BATTERY_PHASE_ASSIGNMENTS] = assignments
+            self.data[CONF_BATTERY_PHASE_ASSIGNMENTS] = {
+                entity_id: list(
+                    user_input.get(_battery_key("phase_assignment", entity_id))
+                    or present.get(entity_id)
+                    or first
+                )
+                for entity_id in batteries
+            }
             return await self.async_step_settings()
 
-        options = [
-            {"value": phase_id, "label": DEFAULT_PHASE_NAMES[phase_id]}
-            for phase_id in PHASE_IDS
-        ]
-
-        schema_fields: dict[Any, Any] = {}
-        entity_registry = async_get_entity_registry(self.hass)
-        description_placeholders: dict[str, str] = {}
-
-        for entity_id in battery_entities:
-            key = f"phase_assignment_{entity_id.replace('.', '_')}"
-            default_assignment = existing_assignments.get(entity_id, [PHASE_IDS[0]])
-
-            schema_fields[vol.Optional(key, default=default_assignment)] = (
-                selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=options,
-                        multiple=True,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                )
+        phases = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=[
+                    {"value": phase_id, "label": DEFAULT_PHASE_NAMES[phase_id]}
+                    for phase_id in PHASE_IDS
+                ],
+                multiple=True,
+                mode=selector.SelectSelectorMode.DROPDOWN,
             )
-
-            entity_entry = entity_registry.async_get(entity_id)
-            friendly_name = (
-                entity_entry.name
-                if entity_entry and entity_entry.name
-                else entity_id.split(".")[-1]
-            )
-            description_placeholders[key] = (
-                f"Select the phases that can control {friendly_name}"
-            )
-
-        schema = vol.Schema(schema_fields)
-
+        )
+        fields = {
+            vol.Optional(
+                _battery_key("phase_assignment", entity_id),
+                default=present.get(entity_id, first),
+            ): phases
+            for entity_id in batteries
+        }
         return self.async_show_form(
-            step_id="battery_phase_assignment",
-            data_schema=schema,
-            description_placeholders=description_placeholders,
+            step_id="battery_phase_assignment", data_schema=vol.Schema(fields)
         )
 
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle the settings step - Thresholds and Preferences."""
+        """Ask the thresholds and the strategy values."""
         if user_input is not None:
             self.data.update(user_input)
             return await self.async_step_safety_limits()
-
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_MIN_SOC_THRESHOLD,
-                    default=self.data.get(CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_SOC_THRESHOLD,
-                    default=self.data.get(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_RESERVE_SOC,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_RESERVE_SOC,
-                        DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-                        DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-                        DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=23, step=1, unit_of_measurement="hour", mode="slider"
-                    )
-                ),
-                vol.Optional(
-                    CONF_NEGATIVE_BUY_THRESHOLD,
-                    default=self.data.get(
-                        CONF_NEGATIVE_BUY_THRESHOLD,
-                        DEFAULT_NEGATIVE_BUY_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-1, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-                        DEFAULT_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=0.01, max=1, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_DEGRADATION_COST,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_DEGRADATION_COST,
-                        DEFAULT_ARBITRAGE_DEGRADATION_COST,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MINIMUM_PROFIT,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MINIMUM_PROFIT,
-                        DEFAULT_ARBITRAGE_MINIMUM_PROFIT,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOLAR_FORECAST_START_HOUR,
-                    default=self.data.get(
-                        CONF_SOLAR_FORECAST_START_HOUR,
-                        DEFAULT_SOLAR_FORECAST_START_HOUR,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=12, max=23, step=1, mode="slider")
-                ),
-                vol.Optional(
-                    CONF_MAX_SOC_THRESHOLD_SUNNY,
-                    default=self.data.get(
-                        CONF_MAX_SOC_THRESHOLD_SUNNY, DEFAULT_MAX_SOC_SUNNY
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_SOC_THRESHOLD_SOLAR,
-                    default=self.data.get(
-                        CONF_MAX_SOC_THRESHOLD_SOLAR, DEFAULT_MAX_SOC_SOLAR
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-                    default=_default_sunny_forecast_threshold_kwh(self.data),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=100,
-                        step=0.5,
-                        unit_of_measurement="kWh",
-                        mode="slider",
-                    )
-                ),
-                vol.Optional(
-                    CONF_PRICE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-                        DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=0, max=5, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_PRICE_ADJUSTMENT_OFFSET,
-                    default=self.data.get(
-                        CONF_PRICE_ADJUSTMENT_OFFSET, DEFAULT_PRICE_ADJUSTMENT_OFFSET
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-0.5, max=0.5, step=0.001, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_EMERGENCY_SOC_THRESHOLD,
-                    default=self.data.get(
-                        CONF_EMERGENCY_SOC_THRESHOLD, DEFAULT_EMERGENCY_SOC
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5, max=50, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOC_BUFFER_TARGET,
-                    default=self.data.get(
-                        CONF_SOC_BUFFER_TARGET, DEFAULT_SOC_BUFFER_TARGET
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=30, max=80, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOC_PRICE_MULTIPLIER_MAX,
-                    default=self.data.get(
-                        CONF_SOC_PRICE_MULTIPLIER_MAX, DEFAULT_SOC_PRICE_MULTIPLIER_MAX
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.05)
-                ),
-                vol.Optional(
-                    CONF_SIGNIFICANT_SOLAR_THRESHOLD,
-                    default=self.data.get(
-                        CONF_SIGNIFICANT_SOLAR_THRESHOLD,
-                        DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=500, max=5000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_FEEDIN_PRICE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_FEEDIN_PRICE_THRESHOLD, DEFAULT_FEEDIN_PRICE_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.0, max=1.0, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
-                        DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=-1, max=5, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_FEEDIN_ADJUSTMENT_OFFSET,
-                    default=self.data.get(
-                        CONF_FEEDIN_ADJUSTMENT_OFFSET, DEFAULT_FEEDIN_ADJUSTMENT_OFFSET
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-0.5, max=0.5, step=0.001, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_BUY_VAT_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_USE_AVERAGE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_MIN_CAR_CHARGING_DURATION,
-                    default=self.data.get(
-                        CONF_MIN_CAR_CHARGING_DURATION,
-                        DEFAULT_MIN_CAR_CHARGING_DURATION,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1, max=6, step=1, unit_of_measurement="hours"
-                    )
-                ),
-                vol.Optional(
-                    CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-                        DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1.1, max=1.5, step=0.1, mode="slider"
-                    )
-                ),
-                vol.Optional(
-                    CONF_CAR_USE_BATTERY_ARBITRAGE,
-                    default=self.data.get(
-                        CONF_CAR_USE_BATTERY_ARBITRAGE,
-                        DEFAULT_CAR_USE_BATTERY_ARBITRAGE,
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
-                    default=self.data.get(
-                        CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
-                        DEFAULT_GRID_IMPORT_NEGATIVE_FEEDBACK,
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_MAX_INVERTER_POWER,
-                    default=self.data.get(
-                        CONF_MAX_INVERTER_POWER, DEFAULT_MAX_INVERTER_POWER
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=500, max=50000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_EXPORT_LIMIT,
-                    default=self.data.get(
-                        CONF_INVERTER_EXPORT_LIMIT, DEFAULT_INVERTER_EXPORT_LIMIT
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=5000, step=10, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_EXPORT_DEADBAND,
-                    default=self.data.get(
-                        CONF_INVERTER_EXPORT_DEADBAND, DEFAULT_INVERTER_EXPORT_DEADBAND
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=500, step=5, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                    default=self.data.get(
-                        CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                        DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=120, step=1, unit_of_measurement="minutes"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                    default=self.data.get(
-                        CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                        DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, step=1, unit_of_measurement="%"
-                    )
-                ),
-            }
-        )
-
         return self.async_show_form(
             step_id="settings",
-            data_schema=schema,
+            data_schema=vol.Schema(_value_fields(self.data, _SETTINGS_FIELDS)),
         )
+
+    # The export limit is not asked during first setup.
+    _safety_fields = tuple(
+        row for row in _SAFETY_FIELDS if row[0] != CONF_ARBITRAGE_MODE_MAX_EXPORT_POWER
+    )
+
+    async def _finish(self) -> FlowResult:
+        raise NotImplementedError
 
     async def async_step_safety_limits(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle the safety limits step - Power and SOC Safety Limits."""
-        errors = {}
-        validation_error_text = ""
+        """Ask the limits, and check that all settings fit together."""
+        problems: list[str] = []
         if user_input is not None:
-            self.data.update(user_input)
-
-            # Normalize empty strings to None for optional entity fields
-            self.data = normalize_entity_values(self.data)
-
-            # Validate configuration consistency
-            validation_errors = validate_config_consistency(self.data)
-            if validation_errors:
-                errors["base"] = "invalid_config"
-                validation_error_text = "; ".join(validation_errors)
-                _LOGGER.warning(
-                    "Configuration validation errors: %s", validation_errors
-                )
-            else:
-                return self.async_create_entry(
-                    title="Electricity Planner", data=self.data
-                )
-
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_MAX_BATTERY_POWER,
-                    default=self.data.get(
-                        CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1000, max=10000, step=500, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_CAR_POWER,
-                    default=self.data.get(CONF_MAX_CAR_POWER, DEFAULT_MAX_CAR_POWER),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1000, max=22000, step=1000, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_GRID_POWER,
-                    default=self.data.get(CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=3000, max=30000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MIN_CAR_CHARGING_THRESHOLD,
-                    default=self.data.get(
-                        CONF_MIN_CAR_CHARGING_THRESHOLD,
-                        DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=50, max=500, step=50, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_PREDICTIVE_CHARGING_MIN_SOC,
-                    default=self.data.get(
-                        CONF_PREDICTIVE_CHARGING_MIN_SOC,
-                        DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=20, max=60, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_BASE_GRID_SETPOINT,
-                    default=self.data.get(
-                        CONF_BASE_GRID_SETPOINT, DEFAULT_BASE_GRID_SETPOINT
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1000, max=10000, step=100, unit_of_measurement="W"
-                    )
-                ),
-            }
-        )
+            self.data = normalize_entity_values({**self.data, **user_input})
+            problems = validate_config_consistency(self.data)
+            if not problems:
+                return await self._finish()
+            _LOGGER.warning("Configuration validation errors: %s", problems)
 
         return self.async_show_form(
             step_id="safety_limits",
-            data_schema=schema,
-            errors=errors,
+            data_schema=vol.Schema(_value_fields(self.data, self._safety_fields)),
+            errors={"base": "invalid_config"} if problems else {},
             description_placeholders={
                 "validation_errors": (
-                    f"Validation error: {validation_error_text}"
-                    if validation_error_text
-                    else ""
+                    f"Validation error: {'; '.join(problems)}" if problems else ""
                 ),
             },
         )
+
+
+class ConfigFlow(_PlannerSteps, config_entries.ConfigFlow, domain=DOMAIN):
+    """Handle a config flow for Electricity Planner."""
+
+    VERSION = CURRENT_VERSION
+
+    def __init__(self) -> None:
+        """Initialize the config flow."""
+        self.data: dict[str, Any] = {}
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Handle the initial step - topology selection."""
+        if user_input is not None:
+            self.data[CONF_PHASE_MODE] = user_input.get(
+                CONF_PHASE_MODE, PHASE_MODE_SINGLE
+            )
+            return await self.async_step_entities()
+        return self.async_show_form(
+            step_id="user", data_schema=self._phase_mode_schema()
+        )
+
+    async def _finish(self) -> FlowResult:
+        return self.async_create_entry(title="Electricity Planner", data=self.data)
 
     @staticmethod
     def async_get_options_flow(config_entry):
@@ -1273,939 +785,51 @@ def validate_config_consistency(config: dict[str, Any]) -> list[str]:
     return errors
 
 
-class OptionsFlowHandler(config_entries.OptionsFlow):
+class OptionsFlowHandler(_PlannerSteps, config_entries.OptionsFlow):
     """Handle options flow for Electricity Planner."""
+
+    _safety_fields = _SAFETY_FIELDS
 
     def __init__(self) -> None:
         """Initialize the options flow."""
         self.data: dict[str, Any] = {}
 
-    def _ensure_loaded(self) -> None:
-        """Load the effective config once for this flow."""
-        if not self.data:
-            self.data = {
-                **self.config_entry.data,
-                **self.config_entry.options,
-            }
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Handle topology selection for options flow."""
-        self._ensure_loaded()
+        if not self.data:
+            self.data = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
             self.data[CONF_PHASE_MODE] = user_input.get(
                 CONF_PHASE_MODE, PHASE_MODE_SINGLE
             )
             return await self.async_step_entities()
-
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_PHASE_MODE,
-                    default=self.data.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=[
-                            {
-                                "label": "Single-phase system",
-                                "value": PHASE_MODE_SINGLE,
-                            },
-                            {
-                                "label": "Three-phase system (L1/L2/L3)",
-                                "value": PHASE_MODE_THREE,
-                            },
-                        ],
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                )
-            }
+        return self.async_show_form(
+            step_id="init", data_schema=self._phase_mode_schema()
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
 
-    async def async_step_entities(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Collect entity configuration during options flow."""
-        self._ensure_loaded()
-        phase_mode: str = self.data.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE)
-        existing_phases: dict[str, Any] = self.data.get(CONF_PHASES, {})
-
-        if user_input is not None:
-            processed_input = dict(user_input)
-
-            if phase_mode == PHASE_MODE_THREE:
-                phases_config: dict[str, dict[str, Any]] = {}
-                for phase_id in PHASE_IDS:
-                    solar_key = f"{phase_id}_{CONF_PHASE_SOLAR_ENTITY}"
-                    consumption_key = f"{phase_id}_{CONF_PHASE_CONSUMPTION_ENTITY}"
-                    car_key = f"{phase_id}_{CONF_PHASE_CAR_ENTITY}"
-                    grid_power_key = f"{phase_id}_{CONF_PHASE_GRID_POWER_ENTITY}"
-                    battery_power_key = f"{phase_id}_{CONF_PHASE_BATTERY_POWER_ENTITY}"
-
-                    existing_phase = existing_phases.get(phase_id, {})
-                    resolved_solar = _resolve_optional_entity_value(
-                        processed_input,
-                        solar_key,
-                        existing_phase.get(CONF_PHASE_SOLAR_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(solar_key, None)
-                    resolved_consumption = _resolve_optional_entity_value(
-                        processed_input,
-                        consumption_key,
-                        existing_phase.get(CONF_PHASE_CONSUMPTION_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(consumption_key, None)
-                    resolved_car = _resolve_optional_entity_value(
-                        processed_input,
-                        car_key,
-                        existing_phase.get(CONF_PHASE_CAR_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(car_key, None)
-                    resolved_grid_power = _resolve_optional_entity_value(
-                        processed_input,
-                        grid_power_key,
-                        existing_phase.get(CONF_PHASE_GRID_POWER_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(grid_power_key, None)
-                    resolved_battery_power = _resolve_optional_entity_value(
-                        processed_input,
-                        battery_power_key,
-                        existing_phase.get(CONF_PHASE_BATTERY_POWER_ENTITY),
-                        preserve_when_missing=True,
-                    )
-                    processed_input.pop(battery_power_key, None)
-
-                    if any(
-                        value is not None
-                        for value in (
-                            resolved_solar,
-                            resolved_consumption,
-                            resolved_car,
-                            resolved_grid_power,
-                            resolved_battery_power,
-                        )
-                    ):
-                        phase_entry = {
-                            CONF_PHASE_NAME: existing_phase.get(
-                                CONF_PHASE_NAME, DEFAULT_PHASE_NAMES[phase_id]
-                            ),
-                        }
-                        if resolved_solar is not None:
-                            phase_entry[CONF_PHASE_SOLAR_ENTITY] = resolved_solar
-                        if resolved_consumption is not None:
-                            phase_entry[CONF_PHASE_CONSUMPTION_ENTITY] = (
-                                resolved_consumption
-                            )
-                        if resolved_car is not None:
-                            phase_entry[CONF_PHASE_CAR_ENTITY] = resolved_car
-                        if resolved_grid_power is not None:
-                            phase_entry[CONF_PHASE_GRID_POWER_ENTITY] = (
-                                resolved_grid_power
-                            )
-                        if resolved_battery_power is not None:
-                            phase_entry[CONF_PHASE_BATTERY_POWER_ENTITY] = (
-                                resolved_battery_power
-                            )
-                        phases_config[phase_id] = phase_entry
-
-                self.data[CONF_PHASES] = phases_config
-            else:
-                self.data.pop(CONF_PHASES, None)
-                self.data.pop(CONF_BATTERY_PHASE_ASSIGNMENTS, None)
-
-            self.data.update(normalize_entity_values(processed_input))
-            return await self.async_step_battery_capacities()
-
-        schema_dict: dict[Any, Any] = {
-            _optional_entity_schema(
-                CONF_NORDPOOL_CONFIG_ENTRY,
-                self.data.get(CONF_NORDPOOL_CONFIG_ENTRY),
-            ): selector.ConfigEntrySelector(
-                selector.ConfigEntrySelectorConfig(integration="nordpool")
-            ),
-            vol.Required(
-                CONF_CURRENT_PRICE_ENTITY,
-                default=self.data.get(CONF_CURRENT_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_HIGHEST_PRICE_ENTITY,
-                default=self.data.get(CONF_HIGHEST_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_LOWEST_PRICE_ENTITY,
-                default=self.data.get(CONF_LOWEST_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_NEXT_PRICE_ENTITY,
-                default=self.data.get(CONF_NEXT_PRICE_ENTITY),
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
-            vol.Required(
-                CONF_BATTERY_SOC_ENTITIES,
-                default=self.data.get(CONF_BATTERY_SOC_ENTITIES, []),
-            ): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="sensor", multiple=True)
-            ),
+    def _more_battery_fields(self) -> dict[Any, Any]:
+        suggested = {"suggested_value": self.data.get(CONF_BATTERY_LEVEL_CHECK_ENTITY)}
+        return {
+            vol.Optional(
+                CONF_BATTERY_LEVEL_CHECK_ENTITY, description=suggested
+            ): _sensor()
         }
 
-        if phase_mode == PHASE_MODE_SINGLE:
-            schema_dict.update(
-                {
-                    _optional_entity_schema(
-                        CONF_SOLAR_PRODUCTION_ENTITY,
-                        self.data.get(CONF_SOLAR_PRODUCTION_ENTITY),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    _optional_entity_schema(
-                        CONF_HOUSE_CONSUMPTION_ENTITY,
-                        self.data.get(CONF_HOUSE_CONSUMPTION_ENTITY),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    _optional_entity_schema(
-                        CONF_CAR_CHARGING_POWER_ENTITY,
-                        self.data.get(CONF_CAR_CHARGING_POWER_ENTITY),
-                    ): selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                }
-            )
-        else:
-            phases_config = self.data.get(CONF_PHASES, {})
-            for phase_id in PHASE_IDS:
-                existing = phases_config.get(phase_id, {})
-                schema_dict[
-                    _optional_entity_schema(
-                        f"{phase_id}_{CONF_PHASE_SOLAR_ENTITY}",
-                        existing.get(CONF_PHASE_SOLAR_ENTITY),
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        f"{phase_id}_{CONF_PHASE_CONSUMPTION_ENTITY}",
-                        existing.get(CONF_PHASE_CONSUMPTION_ENTITY),
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        f"{phase_id}_{CONF_PHASE_CAR_ENTITY}",
-                        existing.get(CONF_PHASE_CAR_ENTITY),
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        f"{phase_id}_{CONF_PHASE_GRID_POWER_ENTITY}",
-                        existing.get(CONF_PHASE_GRID_POWER_ENTITY),
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-                schema_dict[
-                    _optional_entity_schema(
-                        f"{phase_id}_{CONF_PHASE_BATTERY_POWER_ENTITY}",
-                        existing.get(CONF_PHASE_BATTERY_POWER_ENTITY),
-                    )
-                ] = selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                )
-
-        schema_dict.update(
-            {
-                _optional_entity_schema(
-                    CONF_MONTHLY_GRID_PEAK_ENTITY,
-                    self.data.get(CONF_MONTHLY_GRID_PEAK_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                _optional_entity_schema(
-                    CONF_P1_TARIFF_ENTITY,
-                    self.data.get(CONF_P1_TARIFF_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                vol.Optional(
-                    CONF_TRANSPORT_COST_DAY,
-                    default=self.data.get(
-                        CONF_TRANSPORT_COST_DAY, DEFAULT_TRANSPORT_COST_DAY
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_TRANSPORT_COST_NIGHT,
-                    default=self.data.get(
-                        CONF_TRANSPORT_COST_NIGHT, DEFAULT_TRANSPORT_COST_NIGHT
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_TAX_ACCIJNS,
-                    default=self.data.get(
-                        CONF_ENERGY_TAX_ACCIJNS, DEFAULT_ENERGY_TAX_ACCIJNS
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_TAX_BIJDRAGE,
-                    default=self.data.get(
-                        CONF_ENERGY_TAX_BIJDRAGE, DEFAULT_ENERGY_TAX_BIJDRAGE
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_COST_GSC,
-                    default=self.data.get(
-                        CONF_ENERGY_COST_GSC, DEFAULT_ENERGY_COST_GSC
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                vol.Optional(
-                    CONF_ENERGY_COST_WKK,
-                    default=self.data.get(
-                        CONF_ENERGY_COST_WKK, DEFAULT_ENERGY_COST_WKK
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=1,
-                        step="any",
-                        mode=selector.NumberSelectorMode.BOX,
-                        unit_of_measurement="€/kWh",
-                    )
-                ),
-                _optional_entity_schema(
-                    CONF_GRID_POWER_ENTITY,
-                    self.data.get(CONF_GRID_POWER_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                _optional_entity_schema(
-                    CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
-                    self.data.get(CONF_SOLAR_FORECAST_ENTITY_TOMORROW),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-                _optional_entity_schema(
-                    CONF_SOLAR_FORECAST_TODAY_ENTITY,
-                    self.data.get(CONF_SOLAR_FORECAST_TODAY_ENTITY),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-            }
-        )
-        return self.async_show_form(
-            step_id="entities", data_schema=vol.Schema(schema_dict)
+    def _take_battery_input(self, user_input: dict[str, Any]) -> None:
+        # A cleared selector is missing from the input.
+        self.data[CONF_BATTERY_LEVEL_CHECK_ENTITY] = (
+            user_input.get(CONF_BATTERY_LEVEL_CHECK_ENTITY) or None
         )
 
-    async def async_step_battery_capacities(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Configure battery capacities in options flow."""
-        self._ensure_loaded()
-        if user_input is not None:
-            battery_entities = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
-            current_capacities = self.data.get(CONF_BATTERY_CAPACITIES, {}) or {}
-            battery_capacities = {}
-            for entity_id in battery_entities:
-                entity_key = f"capacity_{entity_id.replace('.', '_')}"
-                if entity_key in user_input:
-                    battery_capacities[entity_id] = user_input[entity_key]
-                elif entity_id in current_capacities:
-                    battery_capacities[entity_id] = current_capacities[entity_id]
-
-            self.data[CONF_BATTERY_CAPACITIES] = battery_capacities
-            # A cleared selector is missing from the input.
-            self.data[CONF_BATTERY_LEVEL_CHECK_ENTITY] = (
-                user_input.get(CONF_BATTERY_LEVEL_CHECK_ENTITY) or None
-            )
-            if self.data.get(CONF_PHASE_MODE) == PHASE_MODE_THREE and battery_entities:
-                return await self.async_step_battery_phase_assignment()
-            return await self.async_step_settings()
-
-        battery_entities = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
-        if not battery_entities:
-            self.data[CONF_BATTERY_CAPACITIES] = {}
-            return await self.async_step_settings()
-
-        current_capacities = self.data.get(CONF_BATTERY_CAPACITIES, {}) or {}
-        schema_dict: dict[Any, Any] = {}
-        for entity_id in battery_entities:
-            entity_key = f"capacity_{entity_id.replace('.', '_')}"
-            schema_dict[
-                vol.Optional(
-                    entity_key, default=current_capacities.get(entity_id, 10.0)
-                )
-            ] = selector.NumberSelector(
-                selector.NumberSelectorConfig(
-                    min=1.0,
-                    max=200.0,
-                    step=0.5,
-                    unit_of_measurement="kWh",
-                    mode=selector.NumberSelectorMode.BOX,
-                )
-            )
-
-        schema_dict[
-            vol.Optional(
-                CONF_BATTERY_LEVEL_CHECK_ENTITY,
-                description={
-                    "suggested_value": self.data.get(CONF_BATTERY_LEVEL_CHECK_ENTITY)
-                },
-            )
-        ] = selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor"))
-
-        return self.async_show_form(
-            step_id="battery_capacities",
-            data_schema=vol.Schema(schema_dict),
-        )
-
-    async def async_step_battery_phase_assignment(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Assign batteries to phases in options flow."""
-        self._ensure_loaded()
-        if self.data.get(CONF_PHASE_MODE) != PHASE_MODE_THREE:
-            return await self.async_step_settings()
-
-        battery_entities = self.data.get(CONF_BATTERY_SOC_ENTITIES, [])
-        if not battery_entities:
-            self.data[CONF_BATTERY_PHASE_ASSIGNMENTS] = {}
-            return await self.async_step_settings()
-
-        existing_assignments = self.data.get(CONF_BATTERY_PHASE_ASSIGNMENTS, {})
-        if user_input is not None:
-            assignments: dict[str, list[str]] = {}
-            for entity_id in battery_entities:
-                key = f"phase_assignment_{entity_id.replace('.', '_')}"
-                selected = user_input.get(key) or existing_assignments.get(entity_id)
-                if not selected:
-                    selected = [PHASE_IDS[0]]
-                assignments[entity_id] = list(selected)
-            self.data[CONF_BATTERY_PHASE_ASSIGNMENTS] = assignments
-            return await self.async_step_settings()
-
-        options = [
-            {"value": phase_id, "label": DEFAULT_PHASE_NAMES[phase_id]}
-            for phase_id in PHASE_IDS
-        ]
-        schema_dict: dict[Any, Any] = {}
-        for entity_id in battery_entities:
-            key = f"phase_assignment_{entity_id.replace('.', '_')}"
-            schema_dict[
-                vol.Optional(
-                    key, default=existing_assignments.get(entity_id, [PHASE_IDS[0]])
-                )
-            ] = selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=options,
-                    multiple=True,
-                    mode=selector.SelectSelectorMode.DROPDOWN,
-                )
-            )
-
-        return self.async_show_form(
-            step_id="battery_phase_assignment",
-            data_schema=vol.Schema(schema_dict),
-        )
-
-    async def async_step_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Configure thresholds and strategy values."""
-        self._ensure_loaded()
-        if user_input is not None:
-            self.data.update(user_input)
-            return await self.async_step_safety_limits()
-
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_MIN_SOC_THRESHOLD,
-                    default=self.data.get(CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_SOC_THRESHOLD,
-                    default=self.data.get(CONF_MAX_SOC_THRESHOLD, DEFAULT_MAX_SOC),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_RESERVE_SOC,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_RESERVE_SOC,
-                        DEFAULT_ARBITRAGE_MODE_RESERVE_SOC,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-                        DEFAULT_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-                        DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=23, step=1, unit_of_measurement="hour", mode="slider"
-                    )
-                ),
-                vol.Optional(
-                    CONF_NEGATIVE_BUY_THRESHOLD,
-                    default=self.data.get(
-                        CONF_NEGATIVE_BUY_THRESHOLD, DEFAULT_NEGATIVE_BUY_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-1, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-                        DEFAULT_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=0.01, max=1, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_DEGRADATION_COST,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_DEGRADATION_COST,
-                        DEFAULT_ARBITRAGE_DEGRADATION_COST,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MINIMUM_PROFIT,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MINIMUM_PROFIT,
-                        DEFAULT_ARBITRAGE_MINIMUM_PROFIT,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOLAR_FORECAST_START_HOUR,
-                    default=self.data.get(
-                        CONF_SOLAR_FORECAST_START_HOUR,
-                        DEFAULT_SOLAR_FORECAST_START_HOUR,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=12, max=23, step=1, mode="slider")
-                ),
-                vol.Optional(
-                    CONF_MAX_SOC_THRESHOLD_SUNNY,
-                    default=self.data.get(
-                        CONF_MAX_SOC_THRESHOLD_SUNNY, DEFAULT_MAX_SOC_SUNNY
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_SOC_THRESHOLD_SOLAR,
-                    default=self.data.get(
-                        CONF_MAX_SOC_THRESHOLD_SOLAR, DEFAULT_MAX_SOC_SOLAR
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-                    default=_default_sunny_forecast_threshold_kwh(self.data),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=100,
-                        step=0.5,
-                        unit_of_measurement="kWh",
-                        mode="slider",
-                    )
-                ),
-                vol.Optional(
-                    CONF_PRICE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_PRICE_THRESHOLD, DEFAULT_PRICE_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=1, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-                        DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=0, max=5, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_PRICE_ADJUSTMENT_OFFSET,
-                    default=self.data.get(
-                        CONF_PRICE_ADJUSTMENT_OFFSET, DEFAULT_PRICE_ADJUSTMENT_OFFSET
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-0.5, max=0.5, step=0.001, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_EMERGENCY_SOC_THRESHOLD,
-                    default=self.data.get(
-                        CONF_EMERGENCY_SOC_THRESHOLD, DEFAULT_EMERGENCY_SOC
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5, max=50, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOC_BUFFER_TARGET,
-                    default=self.data.get(
-                        CONF_SOC_BUFFER_TARGET, DEFAULT_SOC_BUFFER_TARGET
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=30, max=80, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOC_PRICE_MULTIPLIER_MAX,
-                    default=self.data.get(
-                        CONF_SOC_PRICE_MULTIPLIER_MAX, DEFAULT_SOC_PRICE_MULTIPLIER_MAX
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.05)
-                ),
-                vol.Optional(
-                    CONF_SIGNIFICANT_SOLAR_THRESHOLD,
-                    default=self.data.get(
-                        CONF_SIGNIFICANT_SOLAR_THRESHOLD,
-                        DEFAULT_SIGNIFICANT_SOLAR_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=500, max=5000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_FEEDIN_PRICE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_FEEDIN_PRICE_THRESHOLD, DEFAULT_FEEDIN_PRICE_THRESHOLD
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.0, max=1.0, step=0.01, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
-                        DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=-1, max=5, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_FEEDIN_ADJUSTMENT_OFFSET,
-                    default=self.data.get(
-                        CONF_FEEDIN_ADJUSTMENT_OFFSET, DEFAULT_FEEDIN_ADJUSTMENT_OFFSET
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-0.5, max=0.5, step=0.001, unit_of_measurement="€/kWh"
-                    )
-                ),
-                vol.Optional(
-                    CONF_BUY_VAT_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(min=1.0, max=2.0, step=0.01)
-                ),
-                vol.Optional(
-                    CONF_USE_AVERAGE_THRESHOLD,
-                    default=self.data.get(
-                        CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_MIN_CAR_CHARGING_DURATION,
-                    default=self.data.get(
-                        CONF_MIN_CAR_CHARGING_DURATION,
-                        DEFAULT_MIN_CAR_CHARGING_DURATION,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1, max=6, step=1, unit_of_measurement="hours"
-                    )
-                ),
-                vol.Optional(
-                    CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-                    default=self.data.get(
-                        CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-                        DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1.1, max=1.5, step=0.1, mode="slider"
-                    )
-                ),
-                vol.Optional(
-                    CONF_CAR_USE_BATTERY_ARBITRAGE,
-                    default=self.data.get(
-                        CONF_CAR_USE_BATTERY_ARBITRAGE,
-                        DEFAULT_CAR_USE_BATTERY_ARBITRAGE,
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
-                    default=self.data.get(
-                        CONF_GRID_IMPORT_NEGATIVE_FEEDBACK,
-                        DEFAULT_GRID_IMPORT_NEGATIVE_FEEDBACK,
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_MAX_INVERTER_POWER,
-                    default=self.data.get(
-                        CONF_MAX_INVERTER_POWER, DEFAULT_MAX_INVERTER_POWER
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=500, max=50000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_EXPORT_LIMIT,
-                    default=self.data.get(
-                        CONF_INVERTER_EXPORT_LIMIT, DEFAULT_INVERTER_EXPORT_LIMIT
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=5000, step=10, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_EXPORT_DEADBAND,
-                    default=self.data.get(
-                        CONF_INVERTER_EXPORT_DEADBAND, DEFAULT_INVERTER_EXPORT_DEADBAND
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=500, step=5, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                    default=self.data.get(
-                        CONF_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                        DEFAULT_INVERTER_DERATING_UNUSED_RELEASE_MINUTES,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=120, step=1, unit_of_measurement="minutes"
-                    )
-                ),
-                vol.Optional(
-                    CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                    default=self.data.get(
-                        CONF_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                        DEFAULT_INVERTER_DERATING_SOC_BYPASS_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, step=1, unit_of_measurement="%"
-                    )
-                ),
-            }
-        )
-        return self.async_show_form(step_id="settings", data_schema=schema)
-
-    async def async_step_safety_limits(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Configure safety limits and finish options flow."""
-        self._ensure_loaded()
-        errors: dict[str, str] = {}
-        validation_error_text = ""
-        if user_input is not None:
-            self.data.update(user_input)
-            self.data = normalize_entity_values(self.data)
-            validation_errors = validate_config_consistency(self.data)
-            if validation_errors:
-                errors["base"] = "invalid_config"
-                validation_error_text = "; ".join(validation_errors)
-            else:
-                return await self.async_step_car_ready()
-
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_MAX_BATTERY_POWER,
-                    default=self.data.get(
-                        CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1000, max=10000, step=500, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_CAR_POWER,
-                    default=self.data.get(CONF_MAX_CAR_POWER, DEFAULT_MAX_CAR_POWER),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1000, max=22000, step=1000, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_GRID_POWER,
-                    default=self.data.get(CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=3000, max=30000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_ARBITRAGE_MODE_MAX_EXPORT_POWER,
-                    default=self.data.get(
-                        CONF_ARBITRAGE_MODE_MAX_EXPORT_POWER,
-                        DEFAULT_ARBITRAGE_MODE_MAX_EXPORT_POWER,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=50000, step=100, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_MIN_CAR_CHARGING_THRESHOLD,
-                    default=self.data.get(
-                        CONF_MIN_CAR_CHARGING_THRESHOLD,
-                        DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=50, max=500, step=50, unit_of_measurement="W"
-                    )
-                ),
-                vol.Optional(
-                    CONF_PREDICTIVE_CHARGING_MIN_SOC,
-                    default=self.data.get(
-                        CONF_PREDICTIVE_CHARGING_MIN_SOC,
-                        DEFAULT_PREDICTIVE_CHARGING_MIN_SOC,
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=20, max=60, unit_of_measurement="%"
-                    )
-                ),
-                vol.Optional(
-                    CONF_BASE_GRID_SETPOINT,
-                    default=self.data.get(
-                        CONF_BASE_GRID_SETPOINT, DEFAULT_BASE_GRID_SETPOINT
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1000, max=10000, step=100, unit_of_measurement="W"
-                    )
-                ),
-            }
-        )
-        return self.async_show_form(
-            step_id="safety_limits",
-            data_schema=schema,
-            errors=errors,
-            description_placeholders={
-                "validation_errors": (
-                    f"Validation error: {validation_error_text}"
-                    if validation_error_text
-                    else ""
-                ),
-            },
-        )
+    async def _finish(self) -> FlowResult:
+        return await self.async_step_car_ready()
 
     async def async_step_car_ready(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Choose the sensors of the car that must be ready by a time."""
-        self._ensure_loaded()
         if user_input is not None:
             # A cleared selector is missing from the input.
             for key in CAR_READY_ENTITIES:
@@ -2218,19 +842,13 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         fields: dict[Any, Any] = {
             vol.Optional(
                 key, description={"suggested_value": self.data.get(key)}
-            ): selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))
+            ): _sensor(domain=domains)
             for key, domains in CAR_READY_ENTITIES.items()
         }
-        fields[
-            vol.Optional(
-                CONF_CAR_READY_KWH_PER_PERCENT,
-                default=self.data.get(
-                    CONF_CAR_READY_KWH_PER_PERCENT, DEFAULT_CAR_READY_KWH_PER_PERCENT
-                ),
-            )
-        ] = selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=0.1, max=2, step=0.01, unit_of_measurement="kWh/%"
-            )
+        kwh_per_percent = (
+            CONF_CAR_READY_KWH_PER_PERCENT,
+            DEFAULT_CAR_READY_KWH_PER_PERCENT,
+            _number(0.1, 2, 0.01, unit="kWh/%"),
         )
+        fields.update(_value_fields(self.data, (kwh_per_percent,)))
         return self.async_show_form(step_id="car_ready", data_schema=vol.Schema(fields))

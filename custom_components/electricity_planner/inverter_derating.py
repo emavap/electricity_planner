@@ -1,461 +1,289 @@
-"""Inverter derating target calculation.
+"""Limit the solar inverter when selling sun does not pay.
 
-Extracted from ``decision_engine.py`` as a standalone collaborator so the
-logic can evolve (and be tested) independently of the rest of the
-decision engine. The calculator is a pure function of its inputs: given
-a snapshot of the current decision cycle it returns the recommended
-inverter output cap in Watts plus supporting diagnostic fields.
+The result depends only on the readings and on the limit of the last update.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
 
+from .convert import optional_datetime
+from .convert import optional_float
 from .grid_signs import sensor_grid_export_w, sensor_grid_to_planner_power
 
 if TYPE_CHECKING:
     from .decision_engine import EngineSettings
 
 
-def _safe_optional_float(value: Any) -> float | None:
-    """Best-effort conversion of arbitrary input to float."""
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
+# Raise a limited inverter by this much at a time.
+_RELEASE_STEP_W = 100.0
 
 
-def _safe_optional_datetime(value: Any) -> datetime | None:
-    """Best-effort conversion of arbitrary input to an aware datetime."""
-    if isinstance(value, datetime):
-        if value.tzinfo is not None:
-            return value
-        return value.replace(tzinfo=timezone.utc)
-    if isinstance(value, str):
-        parsed = dt_util.parse_datetime(value)
-        if parsed is None:
-            return None
-        if parsed.tzinfo is not None:
-            return parsed
-        return parsed.replace(tzinfo=timezone.utc)
-    return None
+def _result(
+    target: float | None,
+    reason: str,
+    *,
+    low_export_since: datetime | None = None,
+    alarm: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "inverter_derating_target": None if target is None else int(target),
+        "inverter_derating_reason": reason,
+        "inverter_derating_alarm": alarm is not None,
+        "inverter_derating_alarm_reason": alarm or "No derating alarm",
+        "inverter_derating_unreached_since": low_export_since,
+    }
 
 
 class InverterDeratingCalculator:
     """Compute the recommended inverter derating target in Watts.
 
-    The grid power sensor convention is:
-    negative = import, positive = export.
-    The calculator inverts this internally to use the planner convention
-    (positive = import, negative = export) for its logic.
+    The grid power sensor convention is: negative = import, positive = export.
     """
 
     def __init__(self, settings: "EngineSettings") -> None:
         self._settings = settings
+        self._maximum = float(settings.max_inverter_power)
+
+    def _within_inverter(self, watts: float) -> float:
+        return max(0.0, min(self._maximum, watts))
 
     def calculate(self, data: dict[str, Any]) -> dict[str, Any]:
         """Calculate a recommended inverter derating target in Watts."""
-        max_inverter_power = self._settings.max_inverter_power
-        export_limit_w = self._settings.inverter_export_limit
-        export_deadband_w = float(self._settings.inverter_export_deadband)
-        unused_release_minutes = self._settings.inverter_derating_unused_release_minutes
-        soc_bypass_threshold = self._settings.inverter_derating_soc_bypass_threshold
-        feed_allowed = bool(data.get("feedin_solar", False))
-        no_alarm = {
-            "inverter_derating_alarm": False,
-            "inverter_derating_alarm_reason": "No derating alarm",
-            "inverter_derating_unreached_since": None,
-        }
+        # Derating is only for export that is not wanted. While the site imports,
+        # also when it is paid to, the export band leaves the inverter unrestricted.
+        if data.get("feedin_solar", False):
+            return _result(self._maximum, "Feed-in allowed - set inverter to max power")
 
-        # Note: even when Negative Arbitrage Buy curtailment is flagged, we no
-        # longer force the inverter to 0W here. Derating is reserved for the
-        # exporting case (handled below via the export deadband). When the site
-        # is importing - including paid-to-consume arbitrage-buy slots - the
-        # normal logic leaves the inverter unrestricted instead of derating.
-        if feed_allowed:
-            return {
-                "inverter_derating_target": int(max_inverter_power),
-                "inverter_derating_reason": "Feed-in allowed - set inverter to max power",
-                **no_alarm,
-            }
-
-        battery_analysis = data.get("battery_analysis") or {}
-        average_soc_raw = battery_analysis.get("average_soc")
-        average_soc = _safe_optional_float(average_soc_raw)
-        battery_below_bypass_threshold = (
-            average_soc is not None and average_soc < soc_bypass_threshold
-        )
-
-        house_consumption_w = _safe_optional_float(data.get("house_consumption"))
-        safe_output_w = (
-            max(0.0, house_consumption_w + export_limit_w)
-            if house_consumption_w is not None
+        soc = optional_float((data.get("battery_analysis") or {}).get("average_soc"))
+        bypass_soc = self._settings.inverter_derating_soc_bypass_threshold
+        low_soc = (
+            f"Battery SOC {soc:.0f}% < {bypass_soc:.0f}%"
+            if soc is not None and soc < bypass_soc
             else None
         )
-        solar_production_raw = data.get("solar_production")
-        solar_production_w = _safe_optional_float(solar_production_raw)
-        if solar_production_w is not None:
-            solar_production_w = max(0.0, solar_production_w)
-        previous_target_w = _safe_optional_float(
-            data.get("previous_inverter_derating_target")
-        )
-        if previous_target_w is not None:
-            previous_target_w = max(
-                0.0, min(float(max_inverter_power), previous_target_w)
+        solar = optional_float(data.get("solar_production"))
+        if solar is not None:
+            solar = max(0.0, solar)
+        meter = optional_float(data.get("grid_power"))
+        if solar is None or meter is None:
+            return self._without_readings(data, solar, low_soc)
+        return self._from_operating_point(data, solar, meter, soc, low_soc)
+
+    def _without_readings(
+        self, data: dict[str, Any], solar: float | None, low_soc: str | None
+    ) -> dict[str, Any]:
+        """Return a careful cap from the house load: the meter or the sun is missing."""
+        if low_soc:
+            return _result(
+                self._maximum,
+                f"{low_soc} and grid/solar telemetry is incomplete - "
+                "keep inverter unrestricted",
             )
-        previous_unreached_since = _safe_optional_datetime(
-            data.get("previous_inverter_derating_unreached_since")
-        )
-        evaluated_at = (
-            _safe_optional_datetime(data.get("inverter_derating_evaluated_at"))
+        house = optional_float(data.get("house_consumption"))
+        if house is None:
+            return _result(
+                None,
+                "House consumption unavailable - "
+                "cannot calculate inverter target fallback",
+            )
+        limit = self._settings.inverter_export_limit
+        cap = max(0.0, house + limit)
+        words = f"house {house:.0f}W + export target {limit}W"
+        if solar is not None and solar <= cap:
+            reason = (
+                f"Available solar {solar:.0f}W is already below {words} - "
+                "keep publishing the stable fallback cap"
+            )
+        else:
+            reason = f"Feed-in blocked with incomplete telemetry - fallback to {words}"
+        return _result(min(self._maximum, cap), reason)
+
+    def _from_operating_point(
+        self,
+        data: dict[str, Any],
+        solar: float,
+        meter: float,
+        soc: float | None,
+        low_soc: str | None,
+    ) -> dict[str, Any]:
+        """Hold the export inside a band around the configured export target."""
+        limit = self._settings.inverter_export_limit
+        deadband = float(self._settings.inverter_export_deadband)
+        low, high = max(0.0, limit - deadband), limit + deadband
+        wait = self._settings.inverter_derating_unused_release_minutes
+        now = (
+            optional_datetime(data.get("inverter_derating_evaluated_at"))
             or dt_util.utcnow()
         )
+        cap = optional_float(data.get("previous_inverter_derating_target"))
+        if cap is not None:
+            cap = self._within_inverter(cap)
+        limited = cap is not None and cap < self._maximum
 
-        grid_power_raw = data.get("grid_power")
-        raw_grid_power_w = _safe_optional_float(grid_power_raw)
-        grid_power_w = (
-            sensor_grid_to_planner_power(raw_grid_power_w)
-            if raw_grid_power_w is not None
-            else None
+        # The coordinator provides all grid readings from the last three minutes.
+        # Their average decides, so a short P1 meter fluctuation cannot abruptly
+        # curtail solar. Without them: the average of the last two readings.
+        export = sensor_grid_export_w(meter)
+        history = [
+            sensor_grid_export_w(power)
+            for sample in data.get("inverter_derating_grid_power_history") or []
+            if isinstance(sample, dict)
+            and (power := optional_float(sample.get("grid_power"))) is not None
+        ]
+        if history:
+            average = sum(history) / len(history)
+            above = average > high
+        else:
+            before = optional_float(data.get("previous_grid_power"))
+            before = export if before is None else sensor_grid_export_w(before)
+            average = (export + before) / 2.0
+            above = export > high or average > high
+        below = average < low
+
+        # Raising the cap is allowed at or below the upper edge of the band, so that
+        # the timer survives short visits to the band.
+        low_since = None
+        if limited and not above:
+            low_since = optional_datetime(
+                data.get("previous_inverter_derating_unreached_since")
+            )
+        if limited and below and low_since is None:
+            low_since = now
+        release = (
+            limited
+            and not above
+            and low_since is not None
+            and now - low_since >= timedelta(minutes=wait)
         )
-        previous_grid_power_w = _safe_optional_float(data.get("previous_grid_power"))
-        if previous_grid_power_w is not None:
-            previous_grid_power_w = sensor_grid_to_planner_power(previous_grid_power_w)
+        raised = self._within_inverter(
+            (solar if cap is None else cap) + _RELEASE_STEP_W
+        )
+        raised_since = now if raised < self._maximum else None
 
-        # Preferred control path: use the current operating point and hold a
-        # simple deadband around the configured export target.
-        if solar_production_w is not None and grid_power_w is not None:
-            export_power_w = max(0.0, -grid_power_w)
-            previous_export_power_w = (
-                max(0.0, -previous_grid_power_w)
-                if previous_grid_power_w is not None
-                else export_power_w
+        if low_soc and not above:
+            label = "3-minute average export" if history else "averaged export"
+            return _result(
+                self._maximum,
+                f"{low_soc} and {label} {average:.0f}W is within the low-SOC tolerance"
+                " - keep inverter unrestricted so solar can charge the battery",
             )
-            # The coordinator provides all grid readings from the last three
-            # minutes.  Use their average for the band decision so a short P1
-            # meter fluctuation cannot abruptly curtail solar.  Keep the
-            # two-sample fallback for direct callers and incomplete history.
-            history_exports: list[float] = []
-            for sample in data.get("inverter_derating_grid_power_history") or []:
-                if not isinstance(sample, dict):
-                    continue
-                historical_sensor_grid_power_w = _safe_optional_float(
-                    sample.get("grid_power")
+        if not below:
+            if above:
+                return self._reduce(
+                    solar, meter, soc, low_soc, export, average, bool(history), cap
                 )
-                if historical_sensor_grid_power_w is not None:
-                    # Match the current-reading conversion above: the source
-                    # sensor is negative for import and positive for export.
-                    history_exports.append(
-                        sensor_grid_export_w(historical_sensor_grid_power_w)
-                    )
-            if history_exports:
-                smoothed_export_power_w = sum(history_exports) / len(history_exports)
-                using_rolling_export_average = True
-            else:
-                smoothed_export_power_w = (
-                    export_power_w + previous_export_power_w
-                ) / 2.0
-                using_rolling_export_average = False
-            release_step_w = 100.0
-            lower_export_w = max(0.0, export_limit_w - export_deadband_w)
-            upper_export_w = export_limit_w + export_deadband_w
-            relax_cap_after = timedelta(minutes=unused_release_minutes)
-            previous_derating_active = (
-                previous_target_w is not None
-                and previous_target_w < float(max_inverter_power)
+            if release:
+                return _result(
+                    raised,
+                    "Feed-in blocked and averaged export has stayed at or below the "
+                    f"{low:.0f}-{high:.0f}W control band for {wait} minutes - raise the "
+                    f"inverter cap cautiously from {cap:.0f}W to {raised:.0f}W",
+                    low_export_since=raised_since,
+                )
+            return _result(
+                solar if cap is None else cap,
+                f"Feed-in blocked and averaged export {average:.0f}W is within the "
+                f"{low:.0f}-{high:.0f}W band - hold the current derating target steady",
+                low_export_since=low_since,
             )
-            export_below_band = smoothed_export_power_w < lower_export_w
-            current_export_above_band = export_power_w > upper_export_w
-            export_above_band = (
-                (smoothed_export_power_w > upper_export_w)
-                if using_rolling_export_average
-                else (
-                    current_export_above_band
-                    or smoothed_export_power_w > upper_export_w
+
+        house = optional_float(data.get("house_consumption"))
+        if house is not None and house > solar:
+            needed = min(self._maximum, max(0.0, house + limit))
+            if cap is None or needed > cap:
+                return _result(
+                    needed,
+                    f"Feed-in blocked, but house consumption {house:.0f}W already "
+                    f"exceeds current solar {solar:.0f}W - recalculate the inverter cap "
+                    f"immediately to house {house:.0f}W + export target {limit}W",
                 )
+        imported = sensor_grid_to_planner_power(meter)
+        if imported > 0:
+            needed = self._within_inverter(solar + imported + limit)
+            if cap is None or needed > cap:
+                return _result(
+                    needed,
+                    f"Feed-in blocked, but the site is already importing "
+                    f"{imported:.0f}W while solar is capped at {solar:.0f}W - "
+                    "recalculate the inverter cap immediately toward current solar + "
+                    f"grid import + export target ({int(needed)}W)",
+                )
+        if release:
+            return _result(
+                raised,
+                f"Feed-in blocked and averaged export stayed low at {average:.0f}W < "
+                f"{low:.0f}W for {wait} minutes - raise the inverter cap cautiously "
+                f"from {cap:.0f}W to {raised:.0f}W instead of jumping back to max power",
+                low_export_since=raised_since,
             )
-            # Relaxation is allowed when export is at or below the upper band
-            # (not just below the lower band).  This lets the relaxation timer
-            # survive brief fluctuations into the deadband instead of resetting.
-            allow_relaxation_progress = (
-                previous_derating_active and not export_above_band
+        only = (
+            f"Feed-in blocked but averaged export is only {average:.0f}W < {low:.0f}W"
+        )
+        if limited:
+            return _result(
+                cap,
+                f"{only} - hold the current derating target {cap:.0f}W steady until low "
+                f"export has remained stable for {wait} minutes before increasing it",
+                low_export_since=low_since,
             )
-            if (
-                previous_derating_active
-                and previous_unreached_since is not None
-                and not export_above_band
-            ):
-                unreached_since = previous_unreached_since
-            else:
-                unreached_since = None
-            if (
-                previous_derating_active
-                and export_below_band
-                and unreached_since is None
-            ):
-                unreached_since = evaluated_at
+        return _result(
+            raised,
+            f"{only} - reopen inverter gradually toward the export target instead of "
+            "jumping straight to max power",
+        )
 
-            def should_relax_cap_upward() -> bool:
-                return (
-                    allow_relaxation_progress
-                    and unreached_since is not None
-                    and evaluated_at - unreached_since >= relax_cap_after
-                )
-
-            if battery_below_bypass_threshold and not export_above_band:
-                export_average_label = (
-                    "3-minute average export"
-                    if using_rolling_export_average
-                    else "averaged export"
-                )
-                return {
-                    "inverter_derating_target": int(max_inverter_power),
-                    "inverter_derating_reason": (
-                        f"Battery SOC {average_soc:.0f}% < {soc_bypass_threshold:.0f}% and "
-                        f"{export_average_label} {smoothed_export_power_w:.0f}W is within the "
-                        "low-SOC tolerance - "
-                        "keep inverter unrestricted so solar can charge the battery"
-                    ),
-                    **no_alarm,
-                }
-
-            if export_below_band:
-                if (
-                    house_consumption_w is not None
-                    and house_consumption_w > solar_production_w
-                    and safe_output_w is not None
-                ):
-                    recalculated_target_w = min(
-                        float(max_inverter_power),
-                        safe_output_w,
-                    )
-                    if (
-                        previous_target_w is None
-                        or recalculated_target_w > previous_target_w
-                    ):
-                        return {
-                            "inverter_derating_target": int(recalculated_target_w),
-                            "inverter_derating_reason": (
-                                f"Feed-in blocked, but house consumption "
-                                f"{house_consumption_w:.0f}W already exceeds current solar "
-                                f"{solar_production_w:.0f}W - recalculate the inverter cap "
-                                f"immediately to house {house_consumption_w:.0f}W + export "
-                                f"target {export_limit_w}W"
-                            ),
-                            **no_alarm,
-                        }
-                if grid_power_w > 0:
-                    operating_point_target_w = min(
-                        float(max_inverter_power),
-                        max(
-                            0.0,
-                            solar_production_w + grid_power_w + export_limit_w,
-                        ),
-                    )
-                    if (
-                        previous_target_w is None
-                        or operating_point_target_w > previous_target_w
-                    ):
-                        return {
-                            "inverter_derating_target": int(operating_point_target_w),
-                            "inverter_derating_reason": (
-                                f"Feed-in blocked, but the site is already importing "
-                                f"{grid_power_w:.0f}W while solar is capped at "
-                                f"{solar_production_w:.0f}W - recalculate the inverter cap "
-                                f"immediately toward current solar + grid import + export "
-                                f"target ({int(operating_point_target_w)}W)"
-                            ),
-                            **no_alarm,
-                        }
-                if should_relax_cap_upward() and previous_target_w is not None:
-                    reopened_target_w = min(
-                        float(max_inverter_power),
-                        max(0.0, previous_target_w + release_step_w),
-                    )
-                    return {
-                        "inverter_derating_target": int(reopened_target_w),
-                        "inverter_derating_reason": (
-                            f"Feed-in blocked and averaged export stayed low at "
-                            f"{smoothed_export_power_w:.0f}W < "
-                            f"{lower_export_w:.0f}W for {unused_release_minutes} minutes - "
-                            f"raise the inverter cap cautiously from {previous_target_w:.0f}W "
-                            f"to {reopened_target_w:.0f}W instead of jumping back to max power"
-                        ),
-                        "inverter_derating_alarm": False,
-                        "inverter_derating_alarm_reason": "No derating alarm",
-                        "inverter_derating_unreached_since": (
-                            evaluated_at
-                            if reopened_target_w < float(max_inverter_power)
-                            else None
-                        ),
-                    }
-                if previous_derating_active and previous_target_w is not None:
-                    return {
-                        "inverter_derating_target": int(previous_target_w),
-                        "inverter_derating_reason": (
-                            f"Feed-in blocked but averaged export is only "
-                            f"{smoothed_export_power_w:.0f}W < "
-                            f"{lower_export_w:.0f}W - hold the current derating target "
-                            f"{previous_target_w:.0f}W steady until low export has remained "
-                            f"stable for {unused_release_minutes} minutes before increasing it"
-                        ),
-                        "inverter_derating_alarm": False,
-                        "inverter_derating_alarm_reason": "No derating alarm",
-                        "inverter_derating_unreached_since": unreached_since,
-                    }
-                reopened_target_w = previous_target_w
-                if reopened_target_w is None:
-                    reopened_target_w = solar_production_w
-                reopened_target_w = min(
-                    float(max_inverter_power),
-                    max(0.0, reopened_target_w + release_step_w),
-                )
-                return {
-                    "inverter_derating_target": int(reopened_target_w),
-                    "inverter_derating_reason": (
-                        f"Feed-in blocked but averaged export is only "
-                        f"{smoothed_export_power_w:.0f}W < "
-                        f"{lower_export_w:.0f}W - reopen inverter gradually toward the "
-                        "export target instead of jumping straight to max power"
-                    ),
-                    **no_alarm,
-                }
-
-            if export_above_band:
-                # The average decides *whether* to curtail; the present operating
-                # point decides *how far*.  Subtracting the average would cut
-                # again for export that earlier cuts already removed and wind
-                # the inverter down to zero until the window has drained.
-                target = solar_production_w + grid_power_w + export_limit_w
-                holding = (
-                    not current_export_above_band and previous_target_w is not None
-                )
-                if holding:
-                    # Already corrected: wait for the average, never reopen here.
-                    target = min(target, previous_target_w)
-                target = max(0.0, min(float(max_inverter_power), target))
-                export_for_derating_w = max(export_power_w, smoothed_export_power_w)
-                if using_rolling_export_average:
-                    export_description = (
-                        f"3-minute average export is "
-                        f"{smoothed_export_power_w:.0f}W (current export "
-                        f"{export_power_w:.0f}W)"
-                    )
-                else:
-                    export_description = f"export is {export_for_derating_w:.0f}W"
-                reason = (
-                    f"Feed-in blocked and {export_description} > "
-                    f"{upper_export_w:.0f}W - "
-                    + (
-                        "export is already corrected, hold the cap until the average follows"
-                        if holding
-                        else f"reduce from current solar {solar_production_w:.0f}W toward {export_limit_w}W export"
-                    )
-                )
-                response = {
-                    "inverter_derating_target": int(target),
-                    "inverter_derating_reason": reason,
-                    **no_alarm,
-                }
-                if battery_below_bypass_threshold:
-                    response["inverter_derating_alarm"] = True
-                    alarm_export_description = (
-                        f"{export_description} is still above the limit"
-                        if using_rolling_export_average
-                        else f"export is still {export_for_derating_w:.0f}W"
-                    )
-                    response["inverter_derating_alarm_reason"] = (
-                        f"Battery SOC {average_soc:.0f}% is below the "
-                        f"{soc_bypass_threshold:.0f}% bypass threshold, but {alarm_export_description}. "
-                        "Derating was forced to protect the "
-                        "grid target."
-                    )
-                return response
-
-            # Within-band path: export is between lower and upper deadband.
-            # We still allow relaxation here (not only in the below-band path)
-            # so the timer isn't wasted when export oscillates around the edge.
-            # unreached_since is preserved in the return so the countdown
-            # carries over to the next evaluation cycle.
-            held_target_w = previous_target_w
-            if held_target_w is None:
-                held_target_w = solar_production_w
-            if should_relax_cap_upward() and previous_target_w is not None:
-                reopened_target_w = min(
-                    float(max_inverter_power),
-                    max(0.0, previous_target_w + release_step_w),
-                )
-                return {
-                    "inverter_derating_target": int(reopened_target_w),
-                    "inverter_derating_reason": (
-                        f"Feed-in blocked and averaged export has stayed at or below the "
-                        f"{lower_export_w:.0f}-{upper_export_w:.0f}W control band for "
-                        f"{unused_release_minutes} minutes - raise the inverter cap cautiously "
-                        f"from {previous_target_w:.0f}W to {reopened_target_w:.0f}W"
-                    ),
-                    "inverter_derating_alarm": False,
-                    "inverter_derating_alarm_reason": "No derating alarm",
-                    "inverter_derating_unreached_since": (
-                        evaluated_at
-                        if reopened_target_w < float(max_inverter_power)
-                        else None
-                    ),
-                }
-            return {
-                "inverter_derating_target": int(held_target_w),
-                "inverter_derating_reason": (
-                    f"Feed-in blocked and averaged export {smoothed_export_power_w:.0f}W is "
-                    f"within the "
-                    f"{lower_export_w:.0f}-{upper_export_w:.0f}W band - hold the current "
-                    "derating target steady"
-                ),
-                "inverter_derating_alarm": False,
-                "inverter_derating_alarm_reason": "No derating alarm",
-                "inverter_derating_unreached_since": unreached_since,
-            }
-
-        # Fallback when grid or solar telemetry is missing: use a conservative
-        # absolute cap based on house load plus allowed export.
-        if battery_below_bypass_threshold:
-            return {
-                "inverter_derating_target": int(max_inverter_power),
-                "inverter_derating_reason": (
-                    f"Battery SOC {average_soc:.0f}% < {soc_bypass_threshold:.0f}% and "
-                    "grid/solar telemetry is incomplete - keep inverter unrestricted"
-                ),
-                **no_alarm,
-            }
-
-        if house_consumption_w is None:
-            return {
-                "inverter_derating_target": None,
-                "inverter_derating_reason": (
-                    "House consumption unavailable - cannot calculate inverter target fallback"
-                ),
-                **no_alarm,
-            }
-
-        if solar_production_w is not None and solar_production_w <= safe_output_w:
-            target = min(float(max_inverter_power), safe_output_w)
-            return {
-                "inverter_derating_target": int(target),
-                "inverter_derating_reason": (
-                    f"Available solar {solar_production_w:.0f}W is already below "
-                    f"house {house_consumption_w:.0f}W + export target {export_limit_w}W - "
-                    "keep publishing the stable fallback cap"
-                ),
-                **no_alarm,
-            }
-
-        target = min(float(max_inverter_power), safe_output_w)
-        return {
-            "inverter_derating_target": int(target),
-            "inverter_derating_reason": (
-                f"Feed-in blocked with incomplete telemetry - fallback to house "
-                f"{house_consumption_w:.0f}W + export target {export_limit_w}W"
-            ),
-            **no_alarm,
-        }
+    def _reduce(
+        self,
+        solar: float,
+        meter: float,
+        soc: float | None,
+        low_soc: str | None,
+        export: float,
+        average: float,
+        averaged: bool,
+        cap: float | None,
+    ) -> dict[str, Any]:
+        """Lower the cap: too much is exported."""
+        limit = self._settings.inverter_export_limit
+        high = limit + float(self._settings.inverter_export_deadband)
+        # The average decides *whether* to curtail; the present operating
+        # point decides *how far*.  Subtracting the average would cut
+        # again for export that earlier cuts already removed and wind
+        # the inverter down to zero until the window has drained.
+        target = solar + sensor_grid_to_planner_power(meter) + limit
+        holding = export <= high and cap is not None
+        if holding:
+            # Already corrected: wait for the average, never reopen here.
+            target = min(target, cap)
+        largest = max(export, average)
+        if averaged:
+            words = (
+                f"3-minute average export is {average:.0f}W "
+                f"(current export {export:.0f}W)"
+            )
+            still = f"{words} is still above the limit"
+        else:
+            words = f"export is {largest:.0f}W"
+            still = f"export is still {largest:.0f}W"
+        action = (
+            "export is already corrected, hold the cap until the average follows"
+            if holding
+            else f"reduce from current solar {solar:.0f}W toward {limit}W export"
+        )
+        alarm = None
+        if low_soc:
+            bypass_soc = self._settings.inverter_derating_soc_bypass_threshold
+            alarm = (
+                f"Battery SOC {soc:.0f}% is below the {bypass_soc:.0f}% bypass "
+                f"threshold, but {still}. Derating was forced to protect the grid "
+                "target."
+            )
+        return _result(
+            self._within_inverter(target),
+            f"Feed-in blocked and {words} > {high:.0f}W - {action}",
+            alarm=alarm,
+        )

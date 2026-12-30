@@ -1,10 +1,4 @@
-"""Comprehensive pricing analysis.
-
-Extracted from ``decision_engine.py`` as a standalone collaborator. The
-calculator consumes raw sensor data (current / highest / lowest / next prices,
-transport cost, optional overrides) and returns the normalised price-analysis
-dictionary consumed by the rest of the decision pipeline.
-"""
+"""The present price against the limit, the day and the next hour."""
 
 from __future__ import annotations
 

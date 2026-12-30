@@ -1,9 +1,4 @@
-"""Three-phase decision distribution.
-
-Extracted from ``decision_engine.py``. Breaks down the aggregated
-single-phase decision into per-phase guidance using capacity-weighted
-battery allocations and equal-share car allocations.
-"""
+"""Divide the power over three phases."""
 
 from __future__ import annotations
 

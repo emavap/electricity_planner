@@ -1,8 +1,6 @@
-"""Manual-override decision recalculation.
+"""Calculate again after a choice by hand.
 
-Extracted from ``decision_engine.py``. After manual overrides adjust
-charging flags, charger limit, or grid setpoint, this collaborator refreshes
-the dependent values so that the decision remains internally consistent.
+What is forced or typed changes the charger limit and the grid power as well.
 """
 
 from __future__ import annotations
@@ -15,6 +13,8 @@ from .const import (
     DEFAULT_MAIN_BREAKER_LIMIT,
     PHASE_MODE_THREE,
 )
+from .convert import optional_float
+from .phase_distributor import PhaseDistributor
 
 if TYPE_CHECKING:
     from .decision_engine import ChargingDecisionEngine, CycleContext
@@ -22,12 +22,9 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-def _safe_optional_float(value: Any) -> float | None:
-    """Best-effort conversion of arbitrary input to float."""
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
+def _part(decision: dict[str, Any], key: str) -> dict[str, Any]:
+    value = decision.get(key)
+    return value if isinstance(value, dict) else {}
 
 
 class OverrideRecalculator:
@@ -40,15 +37,23 @@ class OverrideRecalculator:
     def _settings(self):
         return self._engine._settings
 
+    def _context(self, decision: dict[str, Any], data: dict[str, Any]) -> CycleContext:
+        """Return a snapshot of ``data`` with the analysis of this decision."""
+        from .decision_engine import CycleContext
+
+        return CycleContext.from_data(
+            data,
+            self._settings,
+            _part(decision, "battery_analysis"),
+            _part(decision, "price_analysis"),
+            _part(decision, "power_analysis"),
+            _part(decision, "power_allocation"),
+        )
+
     def normalize_car_override_state(self, data: dict[str, Any]) -> None:
         """Reset derived car charging flags after a manual ON/OFF override."""
-        if not data.get("car_grid_charging", False):
-            data["car_solar_only"] = False
-            data["car_grid_import_allowed"] = False
-            return
-
         data["car_solar_only"] = False
-        data["car_grid_import_allowed"] = True
+        data["car_grid_import_allowed"] = bool(data.get("car_grid_charging", False))
 
     def normalize_grid_components(
         self,
@@ -56,37 +61,10 @@ class OverrideRecalculator:
         ctx: "CycleContext | None" = None,
     ) -> dict[str, int]:
         """Return a battery/car split consistent with the current grid setpoint."""
-        from .decision_engine import CycleContext
-
         if ctx is None:
-            price_analysis = decision.get("price_analysis") or {}
-            if not isinstance(price_analysis, dict):
-                price_analysis = {}
+            ctx = self._context(decision, decision)
 
-            battery_analysis = decision.get("battery_analysis") or {}
-            if not isinstance(battery_analysis, dict):
-                battery_analysis = {}
-
-            power_analysis = decision.get("power_analysis") or {}
-            if not isinstance(power_analysis, dict):
-                power_analysis = {}
-
-            power_allocation = decision.get("power_allocation") or {}
-            if not isinstance(power_allocation, dict):
-                power_allocation = {}
-
-            ctx = CycleContext.from_data(
-                decision,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
-
-        total_grid_setpoint = int(
-            _safe_optional_float(decision.get("grid_setpoint")) or 0
-        )
+        total_grid_setpoint = int(optional_float(decision.get("grid_setpoint")) or 0)
         if total_grid_setpoint == 0:
             return {"battery": 0, "car": 0}
 
@@ -94,8 +72,8 @@ class OverrideRecalculator:
         raw_battery = None
         raw_car = None
         if isinstance(grid_components, dict):
-            raw_battery = _safe_optional_float(grid_components.get("battery"))
-            raw_car = _safe_optional_float(grid_components.get("car"))
+            raw_battery = optional_float(grid_components.get("battery"))
+            raw_car = optional_float(grid_components.get("car"))
 
         if total_grid_setpoint > 0:
             weights: dict[str, float] = {}
@@ -105,7 +83,7 @@ class OverrideRecalculator:
                 weights["car"] = raw_car
 
             if weights:
-                allocations = self._engine._distribute_quantity(
+                allocations = PhaseDistributor.distribute_quantity(
                     total_grid_setpoint,
                     list(weights),
                     weights,
@@ -115,23 +93,11 @@ class OverrideRecalculator:
                     "car": int(allocations.get("car", 0)),
                 }
 
-            battery_enabled = ctx.battery_grid_charging
-            car_enabled = ctx.car_grid_charging
-
-            if battery_enabled and not car_enabled:
-                return {"battery": total_grid_setpoint, "car": 0}
-            if car_enabled and not battery_enabled:
-                return {"battery": 0, "car": total_grid_setpoint}
-            if battery_enabled and car_enabled:
-                charger_limit = max(0, int(ctx.charger_limit))
-                if charger_limit > 0:
-                    car_allocation = min(charger_limit, total_grid_setpoint)
-                    return {
-                        "battery": total_grid_setpoint - car_allocation,
-                        "car": car_allocation,
-                    }
-
-            return {"battery": total_grid_setpoint, "car": 0}
+            if ctx.car_grid_charging:
+                car = total_grid_setpoint
+                if ctx.battery_grid_charging:
+                    car = min(ctx.charger_limit, total_grid_setpoint)
+                return {"battery": total_grid_setpoint - car, "car": car}
 
         return {"battery": total_grid_setpoint, "car": 0}
 
@@ -146,7 +112,7 @@ class OverrideRecalculator:
             .get("grid_setpoint", {})
             .get("reason", "Manual grid setpoint override")
         )
-        total_setpoint = int(_safe_optional_float(decision.get("grid_setpoint")) or 0)
+        total_setpoint = int(optional_float(decision.get("grid_setpoint")) or 0)
         battery_component = int(grid_components.get("battery", 0))
         car_component = int(grid_components.get("car", 0))
 
@@ -180,7 +146,7 @@ class OverrideRecalculator:
         ctx: "CycleContext",
     ) -> None:
         """Keep typed car watts inside the limits that always apply."""
-        typed = int(_safe_optional_float(decision.get("charger_limit")) or 0)
+        typed = int(optional_float(decision.get("charger_limit")) or 0)
         if ctx.car_grid_charging:
             limit = self._engine._calculate_charger_limit(
                 price_analysis,
@@ -201,7 +167,7 @@ class OverrideRecalculator:
         self, decision: dict[str, Any], combined_data: dict[str, Any]
     ) -> None:
         """Keep typed grid watts inside the import limit and the connection."""
-        typed = int(_safe_optional_float(decision.get("grid_setpoint")) or 0)
+        typed = int(optional_float(decision.get("grid_setpoint")) or 0)
         highest = self._engine.grid_charge_limit(combined_data.get("monthly_grid_peak"))
         lowest = -self._engine._grid_setpoint.get_max_grid_power()
         self._apply_limit(
@@ -255,31 +221,14 @@ class OverrideRecalculator:
         override_targets: set[str],
     ) -> dict[str, Any]:
         """Refresh dependent power limits after manual overrides adjust charging flags."""
-        from .decision_engine import CycleContext
-
         if not override_targets:
             return decision
 
-        price_analysis = decision.get("price_analysis") or {}
-        if not isinstance(price_analysis, dict):
-            price_analysis = {}
+        price_analysis = _part(decision, "price_analysis")
+        battery_analysis = _part(decision, "battery_analysis")
+        power_allocation = _part(decision, "power_allocation")
 
-        battery_analysis = decision.get("battery_analysis") or {}
-        if not isinstance(battery_analysis, dict):
-            battery_analysis = {}
-
-        power_analysis = decision.get("power_analysis") or {}
-        if not isinstance(power_analysis, dict):
-            power_analysis = {}
-
-        power_allocation = decision.get("power_allocation") or {}
-        if not isinstance(power_allocation, dict):
-            power_allocation = {}
-
-        combined_data: dict[str, Any] = {}
-        if isinstance(baseline_data, dict):
-            combined_data.update(baseline_data)
-        combined_data.update(decision)
+        combined_data = {**(baseline_data or {}), **decision}
 
         if "car_grid_charging" in override_targets:
             self.normalize_car_override_state(decision)
@@ -312,14 +261,7 @@ class OverrideRecalculator:
                 f"{decision.get('battery_grid_charging_reason')}; {plan['hold_reason']}"
             )
 
-        ctx = CycleContext.from_data(
-            combined_data,
-            self._settings,
-            battery_analysis,
-            price_analysis,
-            power_analysis,
-            power_allocation,
-        )
+        ctx = self._context(decision, combined_data)
 
         # An EV force-ON override must not defeat the arbitrage breaker guard:
         # battery-arbitrage power already supplies the car, so reserving extra
@@ -331,14 +273,7 @@ class OverrideRecalculator:
         ):
             decision["car_grid_import_allowed"] = False
             combined_data["car_grid_import_allowed"] = False
-            ctx = CycleContext.from_data(
-                combined_data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
+            ctx = self._context(decision, combined_data)
 
         if "charger_limit" in override_targets:
             self._limit_typed_car_power(
@@ -349,14 +284,7 @@ class OverrideRecalculator:
                 power_allocation,
                 ctx,
             )
-            ctx = CycleContext.from_data(
-                combined_data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
+            ctx = self._context(decision, combined_data)
         if "grid_setpoint" in override_targets:
             self._limit_typed_grid_power(decision, combined_data)
 
@@ -372,14 +300,7 @@ class OverrideRecalculator:
             )
             decision.update(charger_limit_decision)
             combined_data.update(charger_limit_decision)
-            ctx = CycleContext.from_data(
-                combined_data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
+            ctx = self._context(decision, combined_data)
 
         if (
             override_targets & {"car_grid_charging", "charger_limit"}
@@ -394,20 +315,13 @@ class OverrideRecalculator:
                 f"{decision.get('car_grid_charging_reason') or ''} | "
                 "no power for the car: stopped"
             ).lstrip(" |")
-            ctx = CycleContext.from_data(
-                combined_data,
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
+            ctx = self._context(decision, combined_data)
 
         if "grid_setpoint" in override_targets:
             normalized_grid_components = self.normalize_grid_components(decision, ctx)
             decision["grid_components"] = normalized_grid_components
             combined_data["grid_components"] = normalized_grid_components
-            grid_setpoint_value = _safe_optional_float(decision.get("grid_setpoint"))
+            grid_setpoint_value = optional_float(decision.get("grid_setpoint"))
             if grid_setpoint_value is not None and grid_setpoint_value < 0:
                 # Manual export overrides cannot coexist with a charging binary;
                 # use a true float comparison so values in (-1, 0) still suppress
@@ -445,24 +359,15 @@ class OverrideRecalculator:
         ):
             # The cap of the previous update, not the one the automatic decision
             # (perhaps "no car") just reset. Otherwise the limit jumps up and down.
-            feedback_ctx = CycleContext.from_data(
-                {
-                    **combined_data,
-                    **{
-                        key: baseline_data.get(key)
-                        for key in (
-                            "grid_tracking_charger_limit",
-                            "grid_tracking_last_adjustment",
-                            "grid_tracking_waiting_for_application",
-                        )
-                    },
-                },
-                self._settings,
-                battery_analysis,
-                price_analysis,
-                power_analysis,
-                power_allocation,
-            )
+            previous_cap = {
+                key: baseline_data.get(key)
+                for key in (
+                    "grid_tracking_charger_limit",
+                    "grid_tracking_last_adjustment",
+                    "grid_tracking_waiting_for_application",
+                )
+            }
+            feedback_ctx = self._context(decision, {**combined_data, **previous_cap})
             feedback_decision = (
                 self._engine._charger_limit.apply_negative_import_feedback(
                     decision, feedback_ctx
@@ -471,21 +376,11 @@ class OverrideRecalculator:
             decision.update(feedback_decision)
             combined_data.update(feedback_decision)
 
-        if (
-            combined_data.get("phase_mode") == PHASE_MODE_THREE
-            and combined_data.get("phase_details")
-            and override_targets.intersection(
-                {
-                    "battery_grid_charging",
-                    "car_grid_charging",
-                    "charger_limit",
-                    "grid_setpoint",
-                }
-            )
+        if combined_data.get("phase_mode") == PHASE_MODE_THREE and combined_data.get(
+            "phase_details"
         ):
-            phase_results = self._engine._distribute_phase_decisions(
+            decision["phase_results"] = self._engine._distribute_phase_decisions(
                 decision, combined_data
             )
-            decision["phase_results"] = phase_results
 
         return decision

@@ -16,17 +16,13 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
 
+from .batteries import main_battery, main_battery_capacity, main_battery_level
 from .const import (
-    CONF_BATTERY_CAPACITIES,
-    CONF_BATTERY_SOC_ENTITIES,
-    CONF_BUY_VAT_MULTIPLIER,
     CONF_CURRENT_PRICE_ENTITY,
     CONF_HOUSE_CONSUMPTION_ENTITY,
     CONF_MAX_BATTERY_POWER,
     CONF_MIN_SOC_THRESHOLD,
     CONF_PHASE_CONSUMPTION_ENTITY,
-    CONF_PRICE_ADJUSTMENT_MULTIPLIER,
-    CONF_PRICE_ADJUSTMENT_OFFSET,
     CONF_SMART_CHARGE_EFFICIENCY,
     CONF_SMART_CHARGE_ENABLED,
     CONF_SMART_CHARGE_FUTURE_VALUE,
@@ -38,16 +34,15 @@ from .const import (
     CONF_SMART_CHARGE_WEAR_COST,
     CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
     CONF_SOLAR_FORECAST_TODAY_ENTITY,
-    DEFAULT_BUY_VAT_MULTIPLIER,
     DEFAULT_MAX_BATTERY_POWER,
     DEFAULT_MIN_SOC,
-    DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
-    DEFAULT_PRICE_ADJUSTMENT_OFFSET,
     PHASE_MODE_THREE,
     SMART_CHARGE_DEFAULTS,
     SMART_CHARGE_LIMITS,
 )
+from .convert import finite_number
 from .helpers import is_in_month_peak_transition_window
+from .prices import BuyPrice
 from .smart_charge_optimizer import (
     SmartChargeParams,
     SmartChargeSlot,
@@ -87,16 +82,6 @@ _LOAD_MAX_AGE = timedelta(seconds=180)
 _CHARGE_ROOM_KW = 0.5
 
 
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if isfinite(number) else None
-
-
 class SmartChargingPlanner:
     """Decide once per price slot whether grid charging pays."""
 
@@ -127,7 +112,7 @@ class SmartChargingPlanner:
 
     def setting(self, key: str) -> float:
         """Return a setting inside its allowed range, or its default."""
-        value = _number(self._coordinator.config.get(key))
+        value = finite_number(self._coordinator.config.get(key))
         if value is None:
             return float(SMART_CHARGE_DEFAULTS[key])
         low, high = SMART_CHARGE_LIMITS[key][:2]
@@ -250,7 +235,7 @@ class SmartChargingPlanner:
 
     def _reserve_soc(self) -> float:
         """Return the level kept for load peaks, never below the battery minimum."""
-        minimum = _number(
+        minimum = finite_number(
             self._coordinator.config.get(CONF_MIN_SOC_THRESHOLD, DEFAULT_MIN_SOC)
         )
         reserve = max(self.setting(CONF_SMART_CHARGE_RESERVE_SOC), minimum or 0.0)
@@ -258,7 +243,7 @@ class SmartChargingPlanner:
 
     def _house_load(self, data: dict[str, Any], now: datetime) -> float | None:
         """Return the house load (W), bridging a short sensor dropout."""
-        load = _number(data.get("house_consumption"))
+        load = finite_number(data.get("house_consumption"))
         if load is not None:
             self._load_reading = (max(0.0, load), now)
         reading = self._load_reading
@@ -288,29 +273,13 @@ class SmartChargingPlanner:
         }
 
     def _battery(self, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Return the largest battery: the one the grid setpoint can charge."""
+        """Return the main battery, or None without its capacity or level."""
         config = self._coordinator.config
-        configured = config.get(CONF_BATTERY_CAPACITIES) or {}
-        capacities = {
-            entity_id: capacity
-            for entity_id in config.get(CONF_BATTERY_SOC_ENTITIES) or []
-            if (capacity := _number(configured.get(entity_id))) and capacity > 0
-        }
-        if not capacities:
+        capacity = main_battery_capacity(config)
+        level = main_battery_level(config, data.get("battery_details"))
+        if not capacity or capacity < 0 or level is None:
             return None
-        # Chosen by configuration only: when its reading is missing, the plan must
-        # not silently continue with a smaller battery.
-        largest = max(capacities, key=lambda entity_id: capacities[entity_id])
-        for item in data.get("battery_details") or []:
-            if item.get("entity_id") == largest:
-                soc = _number(item.get("soc"))
-                if soc is not None and 0 <= soc <= 100:
-                    return {
-                        "entity_id": largest,
-                        "capacity": capacities[largest],
-                        "soc": soc,
-                    }
-        return None
+        return {"entity_id": main_battery(config), "capacity": capacity, "soc": level}
 
     def _price_slots(
         self, data: dict[str, Any], now: datetime
@@ -321,26 +290,24 @@ class SmartChargingPlanner:
             data.get("nordpool_prices_today"),
             data.get("nordpool_prices_tomorrow"),
         )
-        buy = coordinator._build_price_timeline(
+        buy = coordinator.price_lists.purchase(
             *prices, data.get("transport_cost_lookup"), data.get("transport_cost"), now
         )
         feedin = {
             start: price
-            for start, _, price in coordinator._build_feedin_price_timeline(
-                *prices, now
-            )
+            for start, _, price in coordinator.price_lists.feed_in(*prices, now)
         }
         slots: list[tuple[datetime, datetime, float, float]] = []
         for start, end, price in buy:
             if end <= now:
                 continue
-            value = _number(price)
+            value = finite_number(price)
             expected_start = slots[-1][1] if slots else None
             if value is None or (
                 start > now if expected_start is None else start != expected_start
             ):
                 break
-            slots.append((start, end, value, _number(feedin.get(start)) or 0.0))
+            slots.append((start, end, value, finite_number(feedin.get(start)) or 0.0))
         return slots
 
     async def _async_decide(
@@ -365,7 +332,7 @@ class SmartChargingPlanner:
         grid_limit = coordinator.decision_engine.grid_charge_limit(
             data.get("monthly_grid_peak")
         )
-        car_kw = max(0.0, _number(data.get("car_charging_power")) or 0.0) / 1000
+        car_kw = max(0.0, finite_number(data.get("car_charging_power")) or 0.0) / 1000
         max_charge_kw = (
             float(
                 coordinator.config.get(
@@ -618,7 +585,7 @@ class SmartChargingPlanner:
         for entity_id, items in rows.items():
             values = []
             for item in items:
-                mean = _number(item.get("mean"))
+                mean = finite_number(item.get("mean"))
                 if mean is not None:
                     values.append((dt_util.utc_from_timestamp(item["start"]), mean))
             result[entity_id] = values
@@ -640,13 +607,7 @@ class SmartChargingPlanner:
         config = coordinator.config
         days = self.setting(CONF_SMART_CHARGE_HISTORY_DAYS)
         start = now - timedelta(days=days)
-        multiplier = config.get(
-            CONF_PRICE_ADJUSTMENT_MULTIPLIER, DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER
-        )
-        offset = config.get(
-            CONF_PRICE_ADJUSTMENT_OFFSET, DEFAULT_PRICE_ADJUSTMENT_OFFSET
-        )
-        vat = config.get(CONF_BUY_VAT_MULTIPLIER, DEFAULT_BUY_VAT_MULTIPLIER)
+        buy = BuyPrice.from_config(config)
         lookup = data.get("transport_cost_lookup")
         rows = self._statistics.get(config.get(CONF_CURRENT_PRICE_ENTITY) or "", [])
         prices = []
@@ -657,8 +618,8 @@ class SmartChargingPlanner:
                 lookup, hour, reference_now=now
             )
             if transport is None:
-                transport = _number(data.get("transport_cost")) or 0.0
-            prices.append((raw * multiplier + offset + transport) * vat)
+                transport = finite_number(data.get("transport_cost")) or 0.0
+            prices.append(buy.all_in(raw, transport))
         if len(prices) < days * 24 * _MIN_HISTORY_COVERAGE:
             return None
         return median(prices)
@@ -697,7 +658,7 @@ class SmartChargingPlanner:
             entity_id = coordinator.config.get(key)
             if not entity_id:
                 return "solar forecast sensors for today and tomorrow are needed"
-            value = _number(await coordinator._get_state_value(entity_id))
+            value = finite_number(await coordinator._get_state_value(entity_id))
             if (
                 day == today
                 and day in self._forecasts

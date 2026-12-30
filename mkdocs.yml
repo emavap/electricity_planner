@@ -40,6 +40,7 @@ nav:
   - Force charge: force-charge.md
   - Strategies: strategies.md
   - Development: development.md
+  - Release 6.10.2: release-6.10.2.md
   - Release 6.10.1: release-6.10.1.md
   - Release 6.10.0: release-6.10.0.md
   - Release 6.9.1: release-6.9.1.md
@@ -49,3 +50,4 @@ nav:
   - Release 6.8.0: release-6.8.0.md
   - Release 6.7.16: release-6.7.16.md
   - Offline replay: offline-replay.md
+  - Reference replay: reference-replay.md

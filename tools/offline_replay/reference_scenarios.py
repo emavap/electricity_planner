@@ -47,6 +47,8 @@ CONFIG: dict[str, Any] = {
 }
 ORDINARY = {"smart_charge_enabled": False}
 
+_TARIFF = "sensor.replay_tariff"
+
 SCENARIOS: dict[str, Callable[[], Scenario]] = {}
 
 
@@ -233,6 +235,97 @@ def negative_prices_full_battery() -> Scenario:
         step=30,
         soc=99,
         states=lambda run, s: s.update(soc_huawei=100.0),
+    )
+
+
+@scenario
+def derating_matrix() -> Scenario:
+    """Every state of both batteries, with feed-in blocked and allowed."""
+    start = _day(2026, 6, 14, 6)
+    site = _site(start, 1, 35, "flat")
+    blocks = [
+        (luna, victron, blocked)
+        for luna in (100.0, 94.0, 60.0, None)
+        for victron in (99.5, 50.0, None)
+        for blocked in (True, False)
+    ]
+    begin = int(start.timestamp())
+    for index, (_luna, _victron, blocked) in enumerate(blocks):
+        for slot in (0, SLOT):
+            site.prices[begin + index * 1800 + slot] = -0.03 if blocked else 0.06
+
+    def both(run: Run, states: dict[str, Any]) -> None:
+        luna, victron, _blocked = blocks[int(run.minute // 30)]
+        states.update(soc_huawei=luna, soc_victron=victron)
+        part = run.minute % 30
+        sun = 1200.0 if 12 <= part < 14 else 4300.0  # one cloud per block
+        house = 2600.0 if 20 <= part < 22 else 700.0
+        # The inverter follows the last target; a battery with room takes 1.5 kW.
+        target = (run.coordinator.data or {}).get("inverter_derating_target")
+        solar = sun if target is None else min(sun, float(target))
+        room = 1500.0 if victron is not None and victron < 99 else 0.0
+        spare = solar - house
+        states.update(solar=solar, house=house, grid=spare - min(max(spare, 0.0), room))
+
+    return Scenario(
+        "derating_matrix",
+        "LUNA full, nearly full, not full, lost; Victron full, half, lost; "
+        "feed-in blocked and allowed",
+        site,
+        start,
+        len(blocks) / 2,
+        step=30,
+        states=both,
+    )
+
+
+@scenario
+def derating_release() -> Scenario:
+    """A limited inverter: raise it again, hold it, and lose its sensors."""
+    start = _day(2026, 6, 14, 9)
+    site = _site(start, 1, 36, "flat")
+    for t in site.prices:
+        site.prices[t] = -0.03
+    # (minutes, house W, what the battery takes W, lost sensors)
+    phases = [
+        (15, 700, 0, ()),
+        (15, 2000, 0, ()),  # more house: the site imports
+        (15, 500, 0, ()),
+        (30, 500, 9000, ()),  # the battery takes all: export stays low
+        (4, 500, 9000, ()),
+        (20, 500, -100, ()),  # export exactly inside the band
+        (15, 500, 0, ()),
+        (10, 900, 0, ("grid",)),
+        (10, 5000, 0, ("grid",)),
+        (10, 700, 0, ("solar",)),
+        (10, 700, 0, ("solar", "house")),
+        (10, 700, 0, ("house",)),
+        (15, 700, 0, ()),
+    ]
+
+    def follow(run: Run, states: dict[str, Any]) -> None:
+        minute = run.minute
+        for length, house, takes, lost in phases:
+            if minute < length:
+                break
+            minute -= length
+        target = (run.coordinator.data or {}).get("inverter_derating_target")
+        solar = 4300.0 if target is None else min(4300.0, float(target))
+        spare = solar - house
+        left = min(spare, 100.0) if takes < 0 else spare - min(max(spare, 0), takes)
+        states.update(soc_huawei=100.0, soc_victron=99.0)
+        states.update(solar=solar, house=float(house), grid=left)
+        states.update({name: "unavailable" for name in lost})
+
+    return Scenario(
+        "derating_release",
+        "Limited inverter: import, slow release, hold, lost sensors",
+        site,
+        start,
+        sum(length for length, *_ in phases) / 60,
+        config={"negative_buy_threshold": -0.5},
+        step=30,
+        states=follow,
     )
 
 
@@ -530,6 +623,132 @@ def reserve_hold() -> Scenario:
 
 
 @scenario
+def wait_for_cheaper() -> Scenario:
+    start = _day(2026, 1, 13, 21)
+
+    def level(run: Run, states: dict[str, Any]) -> None:
+        # Just above and below the level from which waiting is allowed.
+        full = 38.0 if run.minute % 40 < 25 else 24.0
+        states.update(soc_victron=full, soc_huawei=36.0, house=450.0)
+        if 100 <= run.minute < 130:
+            states["house"] = 5000.0
+
+    return Scenario(
+        "wait_for_cheaper",
+        "Price acceptable now, much cheaper within hours: wait, start, go on",
+        _site(start, 1, 34),
+        start,
+        6,
+        config={**ORDINARY, "price_threshold": 0.4, "use_average_threshold": False},
+        states=level,
+    )
+
+
+# -- force charge and a doubtful level -------------------------------------
+def _force(target: str, soc: float | None = None, hours: float | None = None) -> Any:
+    async def start(run: Run) -> None:
+        await run.coordinator.async_start_force_charge(
+            target, soc, None if hours is None else timedelta(hours=hours), "reference"
+        )
+
+    return start
+
+
+def _stop_force(target: str | None) -> Any:
+    return lambda run: run.coordinator.async_stop_force_charge(target)
+
+
+@scenario
+def force_charge() -> Scenario:
+    start = _day(2026, 1, 13, 16)
+    return Scenario(
+        "force_charge",
+        "Battery forced to a percentage, with a car, 'never charge' behind it, "
+        "restarts, a lost level, Stop, and one force that reaches its end",
+        _site(start, 2, 37),
+        start,
+        18,
+        soc=15,
+        car=_car(start, 120, 800),
+        events=[
+            (
+                5,
+                lambda run: run.coordinator.async_set_manual_override(
+                    "battery", False, None, "reference"
+                ),
+            ),
+            (30, _force("battery", 45.0)),
+            (100, _restart),
+            (150, _force("car")),
+            (200, _restart),
+            (240, _stop_force("car")),
+            (300, _stop_force("battery")),
+            (360, _force("battery", 97.0, 2)),  # stopped by the time
+            (600, _force("battery", 60.0)),
+            (780, _force("car", None, 1)),
+            (900, _force("battery", 100.0)),
+        ],
+        outages=[(60, 80, ("soc_victron",)), (640, 700, ("soc_victron",))],
+    )
+
+
+_SECOND = "sensor.replay_second_level"
+
+
+def _second_level(name: str, about: str, smart: bool) -> Scenario:
+    start = _day(2026, 1, 13, 22)
+
+    def second(run: Run, states: dict[str, Any]) -> None:
+        main = float(states["soc_victron"])
+        off = 0.0
+        if 60 <= run.minute < 130:
+            off = 15.0  # wrong after 20 minutes
+        elif 200 <= run.minute < 240:
+            off = 40.0  # wrong after 2 minutes
+        elif 330 <= run.minute < 420:
+            off = 30.0  # during a force
+        value: Any = min(100.0, main + off)
+        if 105 <= run.minute < 118 or 380 <= run.minute < 470:
+            value = "unavailable"  # the verdict lasts, but not for ever
+        if 520 <= run.minute < 560:
+            value, states["soc_victron"] = 22.0, 6.0  # both nearly empty
+        states[_SECOND] = value
+
+    return Scenario(
+        name,
+        about,
+        _site(start, 2, 38),
+        start,
+        11,
+        config={
+            "smart_charge_enabled": smart,
+            "battery_level_check_entity": _SECOND,
+        },
+        soc=20,
+        car=_car(start, 90, 500),
+        states=second,
+        events=[(110, _restart), (300, _force("battery", 90.0)), (400, _restart)],
+        outages=[(480, 510, ("soc_victron",))],
+    )
+
+
+@scenario
+def second_level_smart() -> Scenario:
+    return _second_level(
+        "second_level_smart",
+        "The second level of the main battery: apart, far apart, missing, both low",
+        True,
+    )
+
+
+@scenario
+def second_level_rules() -> Scenario:
+    return _second_level(
+        "second_level_rules", "The same with the ordinary rules", False
+    )
+
+
+@scenario
 def daylight_saving() -> Scenario:
     start = _day(2026, 3, 28, 20)
     return Scenario(
@@ -623,6 +842,28 @@ def three_phase() -> Scenario:
 
 
 @scenario
+def no_battery_site() -> Scenario:
+    start = _day(2026, 5, 19, 5)
+    return Scenario(
+        "no_battery_site",
+        "Sun and a car, no battery at all; the meter tells the tariff",
+        _site(start, 1, 33, "sunny"),
+        start,
+        18,
+        config={
+            "battery_soc_entities": [],
+            "battery_capacities": {},
+            "p1_tariff_entity": _TARIFF,
+        },
+        car=_car(start, 100, 1000),
+        states=lambda run, s: s.update(
+            {_TARIFF: "1" if 120 <= run.minute < 1000 else "2"}
+        ),
+        events=[(0, _buy_negative), (600, _ready("22:00"))],
+    )
+
+
+@scenario
 def transport_sensor() -> Scenario:
     start = _day(2026, 1, 13, 14)
     site = _site(start, 1, 32)
@@ -671,7 +912,7 @@ def static_threshold() -> Scenario:
 
 
 # -- everything at once ----------------------------------------------------
-def _scatter(seed: int, smart: bool) -> Scenario:
+def _scatter(seed: int, smart: bool, every: int = 5) -> Scenario:
     """Unrelated random values every few minutes: combinations no day has."""
     start = _day(2026, 6, 10, 0)
     rnd = random.Random(seed)
@@ -679,10 +920,13 @@ def _scatter(seed: int, smart: bool) -> Scenario:
     for t in site.prices:
         site.prices[t] = round(rnd.choice((-0.2, -0.05, 0, 0.05, 0.1, 0.2, 0.3)), 5)
         site.prices[t] += round(rnd.uniform(-0.03, 0.03), 5)
+    if every != 5:  # close to the price limits, where the rules disagree
+        for t in site.prices:
+            site.prices[t] = round(rnd.uniform(-0.02, 0.12), 5)
     draws: dict[str, Any] = {}
 
     def draw(run: Run, states: dict[str, Any]) -> None:
-        if run.minute % 5 == 0:
+        if run.minute % every == 0:
             draws.clear()
             draws.update(
                 soc_victron=rnd.choice((3, 5, 12, 20, 21, 29, 31, 40, 42, 50, 61, 99)),
@@ -699,6 +943,8 @@ def _scatter(seed: int, smart: bool) -> Scenario:
                 if rnd.random() < 0.02:
                     draws[name] = rnd.choice(("unavailable", "unknown", "nan"))
         states.update(draws)
+        # The meter's own tariff: 1 is day, 2 is night; it also drops out.
+        states[_TARIFF] = ("1", "2", "unavailable")[int(run.minute // 200) % 3]
 
     def switches(minute: int) -> Any:
         action = rnd.choice(
@@ -730,6 +976,7 @@ def _scatter(seed: int, smart: bool) -> Scenario:
         config={
             "smart_charge_enabled": smart,
             "grid_import_negative_feedback": seed % 2 == 0,
+            **({"p1_tariff_entity": _TARIFF} if every != 5 else {}),
         },
         soc=40,
         car=_car(start, 100, 1300),
@@ -741,4 +988,9 @@ def _scatter(seed: int, smart: bool) -> Scenario:
 for _seed, _smart in ((101, True), (102, False), (103, False), (104, True)):
     SCENARIOS[f"scatter_{'smart' if _smart else 'rules'}_{_seed}"] = (
         lambda seed=_seed, smart=_smart: _scatter(seed, smart)
+    )
+# Faster changes: what may switch off within minutes after switching on.
+for _seed, _smart in ((105, False), (106, True)):
+    SCENARIOS[f"scatter_{'smart' if _smart else 'rules'}_{_seed}"] = (
+        lambda seed=_seed, smart=_smart: _scatter(seed, smart, 2)
     )

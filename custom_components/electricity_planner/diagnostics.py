@@ -49,9 +49,9 @@ async def async_get_config_entry_diagnostics(
     (diagnostics.get("car_ready_plan") or {}).pop("slots", None)
     # The live ledger is authoritative: a refresh may have moved it after the
     # last snapshot was written into coordinator.data.
-    ledger_diagnostics = getattr(coordinator, "energy_ledger_diagnostics", None)
-    if callable(ledger_diagnostics):
-        diagnostics["energy_ledger"] = ledger_diagnostics()
+    ledger = getattr(coordinator, "ledger_keeper", None)
+    if ledger is not None:
+        diagnostics["energy_ledger"] = ledger.energy_ledger_diagnostics()
 
     return {
         "config_entry": {

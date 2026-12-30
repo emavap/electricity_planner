@@ -86,7 +86,7 @@ def test_apply_manual_override_updates_decision(fake_hass, monkeypatch):
     config = _base_config()
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._manual_overrides["car_grid_charging"] = {
+    coordinator._manual_override_manager.slots["car_grid_charging"] = {
         "value": True,
         "reason": None,
         "expires_at": base_time + timedelta(minutes=10),
@@ -130,7 +130,7 @@ def test_expired_manual_override_is_cleared(fake_hass, monkeypatch):
     config = _base_config()
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._manual_overrides["car_grid_charging"] = {
+    coordinator._manual_override_manager.slots["car_grid_charging"] = {
         "value": False,
         "reason": "force wait",
         "expires_at": base_time - timedelta(minutes=1),
@@ -149,7 +149,7 @@ def test_expired_manual_override_is_cleared(fake_hass, monkeypatch):
     assert updated_decision["car_grid_charging_reason"] == "Existing reason"
     assert changed_targets == set()
     # After expiration, the key should be set to None (cleared)
-    assert coordinator._manual_overrides["car_grid_charging"] is None
+    assert coordinator._manual_override_manager.slots["car_grid_charging"] is None
 
     # Manual overrides block should still be present but empty
     assert updated_decision.get("manual_overrides") == {}
@@ -164,17 +164,17 @@ def test_get_manual_override_clears_expired_override(fake_hass, monkeypatch):
     )
 
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
-    coordinator._manual_overrides["battery_grid_charging"] = {
+    coordinator._manual_override_manager.slots["battery_grid_charging"] = {
         "value": False,
         "reason": "temporary disable",
         "expires_at": base_time - timedelta(minutes=1),
         "set_at": base_time - timedelta(minutes=5),
     }
 
-    override = coordinator.get_manual_override("battery_grid_charging")
+    override = coordinator._manual_override_manager.get("battery_grid_charging")
 
     assert override is None
-    assert coordinator._manual_overrides["battery_grid_charging"] is None
+    assert coordinator._manual_override_manager.slots["battery_grid_charging"] is None
 
 
 def test_apply_numeric_override_charger_limit(fake_hass, monkeypatch):
@@ -187,7 +187,7 @@ def test_apply_numeric_override_charger_limit(fake_hass, monkeypatch):
     config = _base_config()
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._manual_overrides["charger_limit"] = {
+    coordinator._manual_override_manager.slots["charger_limit"] = {
         "value": 5000,
         "reason": "Manual charger limit",
         "expires_at": base_time + timedelta(minutes=30),
@@ -222,7 +222,7 @@ def test_apply_numeric_override_grid_setpoint(fake_hass, monkeypatch):
     config = _base_config()
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._manual_overrides["grid_setpoint"] = {
+    coordinator._manual_override_manager.slots["grid_setpoint"] = {
         "value": 8000,
         "reason": "Manual grid setpoint",
         "expires_at": base_time + timedelta(hours=1),
@@ -257,7 +257,7 @@ def test_numeric_override_expires_correctly(fake_hass, monkeypatch):
     config = _base_config()
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
-    coordinator._manual_overrides["charger_limit"] = {
+    coordinator._manual_override_manager.slots["charger_limit"] = {
         "value": 3000,
         "reason": "Temporary limit",
         "expires_at": base_time - timedelta(minutes=1),
@@ -277,7 +277,7 @@ def test_numeric_override_expires_correctly(fake_hass, monkeypatch):
     assert updated_decision["charger_limit_reason"] == "Automatic"
     assert changed_targets == set()
     # After expiration, the key should be set to None (cleared)
-    assert coordinator._manual_overrides["charger_limit"] is None
+    assert coordinator._manual_override_manager.slots["charger_limit"] is None
 
 
 def test_mixed_boolean_and_numeric_overrides(fake_hass, monkeypatch):
@@ -291,19 +291,19 @@ def test_mixed_boolean_and_numeric_overrides(fake_hass, monkeypatch):
     coordinator = _create_coordinator(fake_hass, config, monkeypatch)
 
     # Set both boolean and numeric overrides
-    coordinator._manual_overrides["car_grid_charging"] = {
+    coordinator._manual_override_manager.slots["car_grid_charging"] = {
         "value": True,
         "reason": "Force charge",
         "expires_at": base_time + timedelta(minutes=60),
         "set_at": base_time,
     }
-    coordinator._manual_overrides["charger_limit"] = {
+    coordinator._manual_override_manager.slots["charger_limit"] = {
         "value": 7000,
         "reason": "Limited power",
         "expires_at": base_time + timedelta(minutes=60),
         "set_at": base_time,
     }
-    coordinator._manual_overrides["grid_setpoint"] = {
+    coordinator._manual_override_manager.slots["grid_setpoint"] = {
         "value": 10000,
         "reason": "High grid allowance",
         "expires_at": base_time + timedelta(minutes=60),
@@ -361,12 +361,14 @@ def test_numeric_only_override_does_not_set_boolean(fake_hass, monkeypatch):
     )
 
     # Verify that charger_limit is set
-    assert "charger_limit" in coordinator._manual_overrides
-    assert coordinator._manual_overrides["charger_limit"]["value"] == 5000
+    assert "charger_limit" in coordinator._manual_override_manager.slots
+    assert coordinator._manual_override_manager.slots["charger_limit"]["value"] == 5000
 
     # Verify that car_grid_charging is NOT set
-    assert coordinator._manual_overrides.get("car_grid_charging") is None
-    assert coordinator._manual_overrides.get("battery_grid_charging") is None
+    assert coordinator._manual_override_manager.slots.get("car_grid_charging") is None
+    assert (
+        coordinator._manual_override_manager.slots.get("battery_grid_charging") is None
+    )
 
     # Apply overrides to a decision
     decision = {
@@ -417,16 +419,18 @@ def test_mixed_boolean_target_applies_numeric_override_fields(fake_hass, monkeyp
         )
     )
 
-    assert coordinator._manual_overrides["car_grid_charging"]["value"] is True
-    assert coordinator._manual_overrides["charger_limit"]["value"] == 5000
-    assert coordinator._manual_overrides["grid_setpoint"]["value"] == 0
+    assert (
+        coordinator._manual_override_manager.slots["car_grid_charging"]["value"] is True
+    )
+    assert coordinator._manual_override_manager.slots["charger_limit"]["value"] == 5000
+    assert coordinator._manual_override_manager.slots["grid_setpoint"]["value"] == 0
 
     # Per-target clear scopes only to the named override.
     asyncio.run(coordinator.async_clear_manual_override("car"))
 
-    assert coordinator._manual_overrides["car_grid_charging"] is None
-    assert coordinator._manual_overrides["charger_limit"]["value"] == 5000
-    assert coordinator._manual_overrides["grid_setpoint"]["value"] == 0
+    assert coordinator._manual_override_manager.slots["car_grid_charging"] is None
+    assert coordinator._manual_override_manager.slots["charger_limit"]["value"] == 5000
+    assert coordinator._manual_override_manager.slots["grid_setpoint"]["value"] == 0
 
 
 def test_force_car_with_zero_grid_setpoint_propagates_to_decision(
@@ -483,25 +487,25 @@ def test_clear_all_preserves_arbitrage_and_negative_buy_modes(fake_hass, monkeyp
 
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
 
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Arbitrage mode enabled",
         "expires_at": None,
         "set_at": base_time,
     }
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Negative buy mode enabled",
         "expires_at": None,
         "set_at": base_time,
     }
-    coordinator._manual_overrides["car_grid_charging"] = {
+    coordinator._manual_override_manager.slots["car_grid_charging"] = {
         "value": True,
         "reason": "Force charge",
         "expires_at": base_time + timedelta(minutes=60),
         "set_at": base_time,
     }
-    coordinator._manual_overrides["grid_setpoint"] = {
+    coordinator._manual_override_manager.slots["grid_setpoint"] = {
         "value": 0,
         "reason": "Solar-only",
         "expires_at": base_time + timedelta(minutes=60),
@@ -513,14 +517,14 @@ def test_clear_all_preserves_arbitrage_and_negative_buy_modes(fake_hass, monkeyp
     asyncio.run(coordinator.async_clear_manual_override("all"))
 
     # Per-decision overrides cleared.
-    assert coordinator._manual_overrides["car_grid_charging"] is None
-    assert coordinator._manual_overrides["grid_setpoint"] is None
+    assert coordinator._manual_override_manager.slots["car_grid_charging"] is None
+    assert coordinator._manual_override_manager.slots["grid_setpoint"] is None
 
     # Persistent runtime mode toggles untouched.
-    assert coordinator._arbitrage_mode_state["value"] is True
-    assert coordinator._negative_buy_mode_state["value"] is True
-    assert "arbitrage_mode" not in coordinator._manual_overrides
-    assert "negative_buy_mode" not in coordinator._manual_overrides
+    assert coordinator._runtime_mode_manager.arbitrage_state["value"] is True
+    assert coordinator._runtime_mode_manager.negative_buy_state["value"] is True
+    assert "arbitrage_mode" not in coordinator._manual_override_manager.slots
+    assert "negative_buy_mode" not in coordinator._manual_override_manager.slots
 
 
 def test_manual_override_target_mapping_excludes_runtime_modes(fake_hass, monkeypatch):
@@ -548,13 +552,13 @@ def test_runtime_modes_are_not_exposed_as_manual_override_status(
 
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
 
-    coordinator._arbitrage_mode_state = {
+    coordinator._runtime_mode_manager.arbitrage_state = {
         "value": True,
         "reason": "Manual arbitrage mode via dashboard switch",
         "expires_at": None,
         "set_at": base_time,
     }
-    coordinator._negative_buy_mode_state = {
+    coordinator._runtime_mode_manager.negative_buy_state = {
         "value": True,
         "reason": "Manual Negative Arbitrage Buy mode via dashboard switch",
         "expires_at": None,

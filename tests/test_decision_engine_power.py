@@ -35,7 +35,6 @@ from custom_components.electricity_planner.const import (
     CONF_PRICE_ADJUSTMENT_OFFSET,
     CONF_PRICE_THRESHOLD,
     CONF_SUNNY_FORECAST_THRESHOLD_KWH,
-    CONF_VERY_LOW_PRICE_THRESHOLD,
     DEFAULT_MAX_SOC,
     PHASE_IDS,
     PHASE_MODE_SINGLE,
@@ -52,7 +51,7 @@ def _engine(config=None):
         CONF_MAX_CAR_POWER: 7000,
         CONF_BASE_GRID_SETPOINT: 3000,
         CONF_MIN_CAR_CHARGING_THRESHOLD: 100,
-        CONF_VERY_LOW_PRICE_THRESHOLD: 30,
+        "very_low_price_threshold": 30,
     }
     if config:
         base_config.update(config)
@@ -1937,7 +1936,7 @@ def test_safe_grid_setpoint_stays_on_new_month_baseline_after_midnight_until_sen
     ],
 )
 def test_feed_in_decision(current_price, threshold, expected):
-    engine = _engine({CONF_VERY_LOW_PRICE_THRESHOLD: 25})
+    engine = _engine({"very_low_price_threshold": 25})
     price_analysis = {
         "current_price": current_price,
         "data_available": True,
@@ -3358,7 +3357,7 @@ def test_sunny_day_no_average_soc():
 def test_weighted_average_soc_empty_list_returns_zero():
     """Defensive check: empty list returns 0.0 (should never happen in prod)."""
     engine = _engine()
-    assert engine._calculate_weighted_average_soc([]) == 0.0
+    assert engine._battery_analysis.calculate_weighted_average_soc([]) == 0.0
 
 
 def test_weighted_average_soc_no_capacities_uses_simple_mean():
@@ -3370,7 +3369,9 @@ def test_weighted_average_soc_no_capacities_uses_simple_mean():
         {"entity_id": "sensor.b", "soc": 60.0},
         {"entity_id": "sensor.c", "soc": 80.0},
     ]
-    assert engine._calculate_weighted_average_soc(batteries) == pytest.approx(60.0)
+    assert engine._battery_analysis.calculate_weighted_average_soc(
+        batteries
+    ) == pytest.approx(60.0)
 
 
 def test_weighted_average_soc_weights_by_capacity():
@@ -3389,7 +3390,9 @@ def test_weighted_average_soc_weights_by_capacity():
         {"entity_id": "sensor.large", "soc": 80.0},
     ]
     # (20% * 5 + 80% * 15) / (5 + 15) = (1 + 12) / 20 = 0.65 → 65%
-    assert engine._calculate_weighted_average_soc(batteries) == pytest.approx(65.0)
+    assert engine._battery_analysis.calculate_weighted_average_soc(
+        batteries
+    ) == pytest.approx(65.0)
 
 
 def test_weighted_average_soc_missing_entity_uses_default_capacity():
@@ -3409,7 +3412,9 @@ def test_weighted_average_soc_missing_entity_uses_default_capacity():
         {"entity_id": "sensor.unknown", "soc": 80.0},
     ]
     expected = (20.0 / 100 * 5.0 + 80.0 / 100 * default_cap) / (5.0 + default_cap) * 100
-    assert engine._calculate_weighted_average_soc(batteries) == pytest.approx(expected)
+    assert engine._battery_analysis.calculate_weighted_average_soc(
+        batteries
+    ) == pytest.approx(expected)
 
 
 def test_weighted_average_soc_all_zero_capacities_falls_back_to_simple_mean():
@@ -3428,7 +3433,9 @@ def test_weighted_average_soc_all_zero_capacities_falls_back_to_simple_mean():
     ]
     # Both fall back to default (10.0 kWh) so total capacity is positive; verify
     # the weighted math matches the simple mean because capacities are equal.
-    assert engine._calculate_weighted_average_soc(batteries) == pytest.approx(50.0)
+    assert engine._battery_analysis.calculate_weighted_average_soc(
+        batteries
+    ) == pytest.approx(50.0)
 
 
 # ---------------------------------------------------------------------------

@@ -11,21 +11,20 @@ This is a Home Assistant custom integration called "Electricity Planner" - a sma
 ### Core Components
 
 - **Decision Engine** (`decision_engine.py`): Multi-factor algorithm that evaluates price positioning, battery status, and live solar production
-  - 29+ methods for comprehensive decision logic
   - Extensive validation checks for data integrity and safety
   - Uses strategy pattern for extensible decision making
-- **Strategies** (`strategies.py`): 6 strategy classes implementing different charging scenarios
-  - SolarPriorityStrategy, PredictiveChargingStrategy, VeryLowPriceStrategy, SOCBufferChargingStrategy, DynamicPriceStrategy, SOCBasedChargingStrategy
+- **Strategies** (`strategies.py`): 4 strategy classes implementing different charging scenarios
+  - SolarPriorityStrategy, PredictiveChargingStrategy, SOCBufferChargingStrategy, SOCBasedChargingStrategy
   - Emergency-SOC override is handled inline by the `PriceThresholdGuard` inside `StrategyManager.evaluate()` (no dedicated class)
   - Clean separation of concerns for each decision type
 - **Coordinator** (`coordinator.py`): Real-time data coordination with 30-second updates and state change triggers
-  - Provides normalized access to all configuration and sensor data
+  - Runs one update; what is kept between updates belongs to the file that uses it (`docs/architecture.md`)
   - Manages update cycles and entity state tracking
 - **Config Flow** (`config_flow.py`): UI-based configuration for entity selection and thresholds
   - Multi-step setup wizard (entities → capacities → thresholds → safety limits)
   - Options flow defaults merge `entry.data` + `entry.options` so users always see their latest selections
-  - Version 20 config schema with migration support
-- **Migrations** (`migrations.py`): Handles configuration upgrades from v1→v20
+  - Tables of fields, shared by first setup and changing the settings
+- **Migrations** (`migrations.py`): Tables of what each old version adds, removes and renames
   - Automatic migration on integration load
   - Safe removal of deprecated options
 - **Sensors** (`sensor.py`): Comprehensive analysis sensors
