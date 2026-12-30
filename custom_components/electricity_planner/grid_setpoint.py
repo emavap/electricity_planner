@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from homeassistant.util import dt as dt_util
@@ -26,6 +27,13 @@ _LOGGER = logging.getLogger(__name__)
 
 # Steps of the reserve-hold setpoint, so it is not rewritten for every few watts.
 _HOLD_STEP_W = 50
+# The Victron stores every setpoint in its flash. A new value therefore stays for two
+# minutes, unless the house load jumps. A small difference may stay longer, but not so
+# long that it slowly empties or fills the battery, which covers it.
+_HOLD_JUMP_W = 1000
+_HOLD_KEEP_FOR = timedelta(minutes=2)
+_HOLD_SMALL_W = 200
+_HOLD_KEEP_SMALL_FOR = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -68,12 +76,36 @@ class GridSetpointCalculator:
     ) -> None:
         self._settings = settings
         self._car_arbitrage_power_provider = car_arbitrage_power_provider
+        # Extra ceiling while a decision made by hand is calculated.
+        self.breaker_limit: int | None = None
+        # Setpoint of the reserve hold and the moment it was chosen. Kept outside the
+        # hold too: one update can calculate twice, first without the hold.
+        self._hold_kept: tuple[int, datetime] | None = None
 
     def refresh(self, settings: "EngineSettings") -> None:
         self._settings = settings
 
+    def _steady_hold(self, load: float) -> int:
+        """Return the house load in steps, without following every small change."""
+        now = dt_util.utcnow()
+        if self._hold_kept is not None:
+            kept, chosen_at = self._hold_kept
+            age, change = now - chosen_at, abs(load - kept)
+            # The sun covers the house: do not go on buying the small rest.
+            small = change < _HOLD_SMALL_W and (load > 0 or kept == 0)
+            if timedelta(0) <= age and (
+                (change < _HOLD_JUMP_W and age < _HOLD_KEEP_FOR)
+                or (small and age < _HOLD_KEEP_SMALL_FOR)
+            ):
+                return kept
+        value = round(load / _HOLD_STEP_W) * _HOLD_STEP_W
+        self._hold_kept = (value, now)
+        return value
+
     def get_max_grid_power(self) -> int:
-        return self._settings.max_grid_power
+        if self.breaker_limit is None:
+            return self._settings.max_grid_power
+        return min(self._settings.max_grid_power, self.breaker_limit)
 
     def get_context(self, monthly_peak: float | None) -> GridSetpointContext:
         base_setpoint = self._settings.base_grid_setpoint
@@ -311,8 +343,7 @@ class GridSetpointCalculator:
         if reserve_hold:
             # Import what the house uses, up to the limit. The battery then rests
             # and only supplies what exceeds the limit: the peak.
-            house_need = reserve_hold_load_w(ctx)
-            house_need = round(house_need / _HOLD_STEP_W) * _HOLD_STEP_W
+            house_need = self._steady_hold(reserve_hold_load_w(ctx))
             battery_grid_need = int(
                 min(house_need, max(0, max_setpoint - car_grid_need))
             )

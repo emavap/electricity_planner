@@ -156,7 +156,9 @@ def test_outer_guards_clear_solar_history(clock, guard):
         power = {"significant_solar_surplus": True, "solar_surplus": 1500}
     calc = BatteryChargingDecisionCalculator(
         SimpleNamespace(
-            max_soc_threshold_solar=80, battery_capacities={"sensor.main": 30.0}
+            max_soc_threshold_solar=80,
+            battery_capacities={"sensor.main": 30.0},
+            emergency_soc_threshold=5.0,
         ),
         manager,
         {},

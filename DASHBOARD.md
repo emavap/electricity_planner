@@ -13,11 +13,30 @@ This repository ships four dashboard assets:
 
 ## Card Requirements
 
-Managed dashboards require:
+The managed dashboard needs one card from HACS, only for the page Prices:
 
-- [Gauge Card Pro](https://github.com/benjamin-dcs/gauge-card-pro)
 - [ApexCharts Card](https://github.com/RomRider/apexcharts-card)
-- [Button Card](https://github.com/custom-cards/button-card)
+
+The static examples also need [Gauge Card Pro](https://github.com/benjamin-dcs/gauge-card-pro)
+and [Button Card](https://github.com/custom-cards/button-card).
+
+## Pages of the managed dashboard
+
+| Page | Path | Content |
+|---|---|---|
+| Now | `electricity-planner` | What the battery does (measured), why, what comes next, both batteries, the car |
+| Settings | `controls` | Settings that act, force charge, buttons to wait for two hours, and apart from them the fallback |
+| Prices | `prices` | Buy and sell prices with the planned charging |
+| Technical | `technical` | Reasons, permissions, values sent, fine tuning, selling |
+
+All sentences on the page Now are attributes of `sensor.electricity_planner_plan`
+(`explanation.py`). The template holds three markers. `electricity_planner:batteries` and
+`electricity_planner:car` become tiles of the configured entities, `electricity_planner:force`
+becomes the cards of `dashboard_template_force.yaml`.
+Replace them yourself when you copy the template by hand.
+
+The managed dashboard is written again at every start of the integration: changes made by hand
+in it are lost. Copy it to a new dashboard first if you want to change it.
 
 ## Recommended Usage
 

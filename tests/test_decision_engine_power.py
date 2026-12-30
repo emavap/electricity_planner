@@ -1189,7 +1189,7 @@ def test_normalize_grid_components_assigns_car_share_when_setpoint_equals_charge
 
 
 def test_recalculate_after_charger_limit_override_updates_grid_setpoint_and_phase_results():
-    engine = _engine({CONF_MAX_CAR_POWER: 11000})
+    engine = _engine({CONF_MAX_CAR_POWER: 11000, "main_breaker_limit": 9000})
 
     result = engine.recalculate_after_override(
         baseline_data={

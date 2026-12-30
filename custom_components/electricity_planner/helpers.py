@@ -618,3 +618,38 @@ def format_reason(
             reason += f" ({', '.join(detail_parts)})"
 
     return reason
+
+
+# Integrations that do not name the device behind an entity.
+_GENERIC_PLATFORMS = {
+    "",
+    "input_number",
+    "min_max",
+    "modbus",
+    "mqtt",
+    "rest",
+    "template",
+}
+
+
+def device_name(hass: Any, entity_id: str, fallback: str) -> str:
+    """Return the brand behind an entity, as its integration is called."""
+    from homeassistant.helpers import entity_registry as er
+
+    try:
+        found = er.async_get(hass).async_get(entity_id)
+        platform = found.platform if found else ""
+    except (AttributeError, KeyError, TypeError):
+        platform = ""
+    if not isinstance(platform, str) or platform in _GENERIC_PLATFORMS:
+        return fallback
+    return platform.split("_")[0].title()
+
+
+def written_before(hass: Any, entity_id: str, moment: datetime) -> bool:
+    """Return whether a sensor was last written before ``moment``."""
+    state = hass.states.get(entity_id)
+    written = getattr(state, "last_reported", None) or getattr(
+        state, "last_updated", None
+    )
+    return isinstance(written, datetime) and dt_util.as_utc(written) < moment

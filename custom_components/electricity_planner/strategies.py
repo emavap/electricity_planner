@@ -813,6 +813,8 @@ class StrategyManager:
             emergency_threshold = config.get(
                 "emergency_soc_threshold", DEFAULT_EMERGENCY_SOC
             )
+        # Slightly higher while an emergency charge runs.
+        emergency_limit = context.get("emergency_limit", emergency_threshold)
 
         soc_multiplier_max = (
             getattr(settings, "soc_price_multiplier_max", None)
@@ -878,12 +880,12 @@ class StrategyManager:
                 ),
             }
 
-            if average_soc <= emergency_threshold:
+            if average_soc <= emergency_limit:
                 guard_entry.update(
                     {
                         "should_charge": True,
                         "reason": (
-                            f"Emergency charge - SOC {average_soc:.0f}% ≤ {emergency_threshold}% threshold, "
+                            f"Emergency charge - SOC {average_soc:.0f}% ≤ {emergency_limit}% threshold, "
                             f"charging regardless of price ({current_price:.3f}€/kWh)"
                         ),
                     }

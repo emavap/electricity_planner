@@ -519,6 +519,25 @@
                     "description": "Which manual override target to clear. all clears battery/car/charger_limit/grid_setpoint."
                 }
             }
+        },
+        "start_force_charge": {
+            "name": "Start Force Charge",
+            "description": "Charge the battery to a percentage, or the car to its own limit, now and at any price. The import limit, the month peak and the battery protection always apply.",
+            "fields": {
+                "entry_id": {"name": "Config Entry ID", "description": "Only needed with more than one Electricity Planner."},
+                "target": {"name": "Target", "description": "What to charge: battery or car."},
+                "target_soc": {"name": "Charge to", "description": "Only for the battery: the level of the main battery at which it stops."},
+                "duration": {"name": "At most", "description": "Stop after this many minutes. The battery always stops after 720."},
+                "reason": {"name": "Reason", "description": "Optional reason, shown in the diagnostics."}
+            }
+        },
+        "stop_force_charge": {
+            "name": "Stop Force Charge",
+            "description": "Stop the forced charge and go back to automatic. Disable Battery Charging is not touched and counts again.",
+            "fields": {
+                "entry_id": {"name": "Config Entry ID", "description": "Only needed with more than one Electricity Planner."},
+                "target": {"name": "Target", "description": "What to stop: battery, car or all. All also ends typed watts."}
+            }
         }
     },
     "options": {

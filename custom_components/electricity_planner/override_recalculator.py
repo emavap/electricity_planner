@@ -10,7 +10,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from .const import PHASE_MODE_THREE
+from .const import (
+    CONF_MAIN_BREAKER_LIMIT,
+    DEFAULT_MAIN_BREAKER_LIMIT,
+    PHASE_MODE_THREE,
+)
 
 if TYPE_CHECKING:
     from .decision_engine import ChargingDecisionEngine, CycleContext
@@ -153,10 +157,71 @@ class OverrideRecalculator:
         else:
             direction = "0W neutral flow"
 
+        info = decision.get("manual_overrides", {}).get("grid_setpoint", {})
+        limited = (
+            f" | typed {info['value']}W limited to {info['limited_to']}W"
+            if "limited_to" in info
+            else ""
+        )
+
         return (
             f"Manual override: {manual_reason} "
             f"({direction}; battery {battery_component}W, car {car_component}W)"
+            f"{limited}"
         )
+
+    def _limit_typed_car_power(
+        self,
+        decision: dict[str, Any],
+        combined_data: dict[str, Any],
+        price_analysis: dict[str, Any],
+        battery_analysis: dict[str, Any],
+        power_allocation: dict[str, Any],
+        ctx: "CycleContext",
+    ) -> None:
+        """Keep typed car watts inside the limits that always apply."""
+        typed = int(_safe_optional_float(decision.get("charger_limit")) or 0)
+        if ctx.car_grid_charging:
+            limit = self._engine._calculate_charger_limit(
+                price_analysis,
+                battery_analysis,
+                power_allocation,
+                combined_data,
+                ctx=ctx,
+            )["charger_limit"]
+        else:
+            limit = self._engine.grid_charge_limit(ctx.monthly_grid_peak) + int(
+                max(0.0, ctx.solar_production)
+            )
+        limit = max(0, min(int(limit), int(self._settings.max_car_power)))
+        self._apply_limit("charger_limit", typed, min(typed, limit), decision)
+        combined_data["charger_limit"] = decision["charger_limit"]
+
+    def _limit_typed_grid_power(
+        self, decision: dict[str, Any], combined_data: dict[str, Any]
+    ) -> None:
+        """Keep typed grid watts inside the import limit and the connection."""
+        typed = int(_safe_optional_float(decision.get("grid_setpoint")) or 0)
+        highest = self._engine.grid_charge_limit(combined_data.get("monthly_grid_peak"))
+        lowest = -self._engine._grid_setpoint.get_max_grid_power()
+        self._apply_limit(
+            "grid_setpoint", typed, max(lowest, min(typed, highest)), decision
+        )
+        combined_data["grid_setpoint"] = decision["grid_setpoint"]
+
+    @staticmethod
+    def _apply_limit(
+        key: str, typed: int, allowed: int, decision: dict[str, Any]
+    ) -> None:
+        if allowed == typed:
+            return
+        decision[key] = allowed
+        note = f"typed {typed}W limited to {allowed}W"
+        reason_key = f"{key}_reason"
+        decision[reason_key] = f"{decision.get(reason_key) or ''} | {note}".lstrip(" |")
+        info = (decision.get("manual_overrides") or {}).get(key)
+        if info is not None:
+            info["limited_to"] = allowed
 
     def recalculate_after_override(
         self,
@@ -164,11 +229,33 @@ class OverrideRecalculator:
         decision: dict[str, Any],
         override_targets: set[str],
     ) -> dict[str, Any]:
-        """Refresh dependent power limits after manual overrides adjust charging flags."""
-        from .decision_engine import CycleContext
-
+        """Refresh the power limits; what is forced stays below the main breaker."""
         if override_targets.intersection({"battery_grid_charging", "grid_setpoint"}):
             self._engine.strategy_manager.reset_solar_priority()
+
+        by_hand = override_targets & {"charger_limit", "grid_setpoint"} or any(
+            decision.get(key) for key in override_targets
+        )
+        grid = self._engine._grid_setpoint
+        if by_hand:
+            grid.breaker_limit = int(
+                self._engine.config.get(
+                    CONF_MAIN_BREAKER_LIMIT, DEFAULT_MAIN_BREAKER_LIMIT
+                )
+            )
+        try:
+            return self._recalculate(baseline_data, decision, override_targets)
+        finally:
+            grid.breaker_limit = None
+
+    def _recalculate(
+        self,
+        baseline_data: dict[str, Any],
+        decision: dict[str, Any],
+        override_targets: set[str],
+    ) -> dict[str, Any]:
+        """Refresh dependent power limits after manual overrides adjust charging flags."""
+        from .decision_engine import CycleContext
 
         if not override_targets:
             return decision
@@ -208,6 +295,23 @@ class OverrideRecalculator:
             combined_data["arbitrage_mode_active"] = False
             combined_data["arbitrage_mode_export_power"] = 0
 
+        if decision.get("forced_during_reserve_hold"):
+            combined_data["battery_reserve_hold"] = True
+        plan = combined_data.get("smart_charge_plan") or {}
+        if (
+            "battery_grid_charging" in override_targets
+            and not decision.get("battery_grid_charging")
+            and not combined_data.get("arbitrage_mode_active")
+            and plan.get("hold")
+        ):
+            # "Do not charge" is about buying for the battery. The reserve for load
+            # peaks still counts: the grid then feeds the house.
+            decision["battery_reserve_hold"] = True
+            combined_data["battery_reserve_hold"] = True
+            decision["battery_grid_charging_reason"] = (
+                f"{decision.get('battery_grid_charging_reason')}; {plan['hold_reason']}"
+            )
+
         ctx = CycleContext.from_data(
             combined_data,
             self._settings,
@@ -236,6 +340,26 @@ class OverrideRecalculator:
                 power_allocation,
             )
 
+        if "charger_limit" in override_targets:
+            self._limit_typed_car_power(
+                decision,
+                combined_data,
+                price_analysis,
+                battery_analysis,
+                power_allocation,
+                ctx,
+            )
+            ctx = CycleContext.from_data(
+                combined_data,
+                self._settings,
+                battery_analysis,
+                price_analysis,
+                power_analysis,
+                power_allocation,
+            )
+        if "grid_setpoint" in override_targets:
+            self._limit_typed_grid_power(decision, combined_data)
+
         if "charger_limit" not in override_targets and override_targets.intersection(
             {"battery_grid_charging", "car_grid_charging"}
         ):
@@ -248,6 +372,28 @@ class OverrideRecalculator:
             )
             decision.update(charger_limit_decision)
             combined_data.update(charger_limit_decision)
+            ctx = CycleContext.from_data(
+                combined_data,
+                self._settings,
+                battery_analysis,
+                price_analysis,
+                power_analysis,
+                power_allocation,
+            )
+
+        if (
+            override_targets & {"car_grid_charging", "charger_limit"}
+            and decision.get("car_grid_charging")
+            and not decision.get("charger_limit")
+        ):
+            # The charger reads "allowed, 0 W" as "keep the present power".
+            for values in (decision, combined_data):
+                values["car_grid_charging"] = False
+                values["car_grid_import_allowed"] = False
+            decision["car_grid_charging_reason"] = (
+                f"{decision.get('car_grid_charging_reason') or ''} | "
+                "no power for the car: stopped"
+            ).lstrip(" |")
             ctx = CycleContext.from_data(
                 combined_data,
                 self._settings,
@@ -297,8 +443,20 @@ class OverrideRecalculator:
             "car_grid_charging" in override_targets
             and "charger_limit" not in override_targets
         ):
+            # The cap of the previous update, not the one the automatic decision
+            # (perhaps "no car") just reset. Otherwise the limit jumps up and down.
             feedback_ctx = CycleContext.from_data(
-                combined_data,
+                {
+                    **combined_data,
+                    **{
+                        key: baseline_data.get(key)
+                        for key in (
+                            "grid_tracking_charger_limit",
+                            "grid_tracking_last_adjustment",
+                            "grid_tracking_waiting_for_application",
+                        )
+                    },
+                },
                 self._settings,
                 battery_analysis,
                 price_analysis,

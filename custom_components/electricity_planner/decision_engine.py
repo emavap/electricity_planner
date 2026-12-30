@@ -649,6 +649,8 @@ class CycleContext:
     # Car ready by a time: the plan charges now, with this much battery power.
     car_ready_charge: bool
     car_ready_help_w: int
+    # Battery forced: what it leaves for the car (W); None when nothing is shared.
+    forced_share_extra_w: float | None
     main_battery_missing: bool
 
     @classmethod
@@ -923,6 +925,9 @@ class CycleContext:
             main_battery_missing=bool(data.get("main_battery_missing", False)),
             car_ready_charge=bool((data.get("car_ready_plan") or {}).get("charge")),
             # The battery never charges and helps at the same moment.
+            forced_share_extra_w=_safe_optional_float(
+                data.get("forced_share_extra_w")
+            ),
             car_ready_help_w=(
                 0
                 if battery_grid_charging or not car_grid_charging

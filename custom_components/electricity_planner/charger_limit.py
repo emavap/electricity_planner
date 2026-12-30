@@ -312,6 +312,26 @@ class ChargerLimitCalculator:
                 non_grid_floor=solar_headroom,
             )
 
+        extra = getattr(ctx, "forced_share_extra_w", None)
+        if extra is not None and car_grid_import_allowed:
+            # Battery forced and the car charges too: half each of what the house leaves, and
+            # what the battery does not take goes to the car (chosen by the owner).
+            house = max(0.0, ctx.house_consumption - ctx.solar_production)
+            free = max(0.0, self._get_grid_allowance(ctx.monthly_grid_peak) - house)
+            share = min(free, free / 2 + extra)
+            limit = min(solar_headroom + share, car_limit_cap)
+            return self.apply_peak_import_limit(
+                {
+                    "charger_limit": int(limit),
+                    "charger_limit_reason": (
+                        f"Battery forced, car charges too - half each of {int(free)}W "
+                        f"grid power left by the house ({int(limit)}W for the car)"
+                    ),
+                },
+                ctx,
+                non_grid_floor=solar_headroom,
+            )
+
         max_setpoint = self._car_allowance(ctx)
         # While the battery keeps its peak reserve, the grid also has to supply the
         # house. Without this the car takes the whole allowance and drains it.

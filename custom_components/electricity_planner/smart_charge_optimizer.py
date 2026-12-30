@@ -8,7 +8,7 @@ car, solar and the value of energy left after the known prices are included.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from math import inf
 
@@ -172,3 +172,27 @@ def optimize(
         target_soc=min(100.0, highest / capacity * 100),
         charge_slots=tuple(planned),
     )
+
+
+def follow_plan(
+    energy: float,
+    slots: Sequence[SmartChargeSlot],
+    params: SmartChargeParams,
+    charge_slots: Collection[int],
+    start_below_kwh: float = inf,
+) -> tuple[list[tuple[int, float, float, float]], float]:
+    """Return what a plan does, with the model that made it.
+
+    The rows are (slot, energy before, energy after, bought kWh) of every slot
+    that buys; the second value is the total cost in €, with losses, wear and the
+    value of what is left. A charge does not start above ``start_below_kwh``.
+    """
+    rows: list[tuple[int, float, float, float]] = []
+    total, running = 0.0, False
+    for number, slot in enumerate(slots):
+        running = number in charge_slots and (running or energy <= start_below_kwh)
+        after, bought, cost = simulate_slot(energy, running, slot, params)
+        if bought > _EPSILON:
+            rows.append((number, energy, after, bought))
+        energy, total = after, total + cost
+    return rows, total - energy * params.efficiency**0.5 * params.future_price

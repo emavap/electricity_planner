@@ -44,6 +44,16 @@ class _Coordinator(SimpleNamespace):
     def get_manual_override(self, target):
         return self.manual_override if target == "battery_grid_charging" else None
 
+    def get_never_charge(self):
+        return self.manual_override
+
+    @property
+    def force(self):
+        return SimpleNamespace(record=lambda target: None)
+
+    async def async_end_never_charge(self):
+        self.calls.append(("end_never", None))
+
     async def async_set_manual_override(self, **kwargs):
         self.calls.append(("set_manual", kwargs))
         self.manual_override = {"value": kwargs["value"], "reason": kwargs["reason"]}
@@ -127,7 +137,7 @@ async def test_battery_disable_switch_override_attributes_and_toggles():
     assert coordinator.calls[-1][0] == "set_manual"
     assert coordinator.calls[-1][1]["target"] == "battery"
     await switch.async_turn_off()
-    assert coordinator.calls[-1] == ("clear_manual", {"target": "battery"})
+    assert coordinator.calls[-1] == ("end_never", None)
 
 
 @pytest.mark.asyncio

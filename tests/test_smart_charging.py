@@ -372,7 +372,8 @@ async def test_reserve_hold_has_hysteresis_and_ends_above_it(smart):
     assert data["grid_setpoint"] == 0
 
 
-async def test_manual_stop_also_ends_the_reserve_hold(smart):
+async def test_manual_stop_keeps_the_reserve_hold(smart):
+    """The grid feeds the house at the reserve."""
     smart.prices = lambda start: USUAL
     smart.site.set("sensor.battery_soc_1", 15)
     coordinator = smart.build()
@@ -383,8 +384,9 @@ async def test_manual_stop_also_ends_the_reserve_hold(smart):
         "expires_at": None,
     }
     data = await _refresh(coordinator)
-    assert data["battery_reserve_hold"] is False
-    assert data["grid_setpoint"] == 0
+    assert data["battery_grid_charging"] is False
+    assert data["battery_reserve_hold"] is True
+    assert data["grid_setpoint"] > 0
 
 
 async def test_manual_stop_wins(smart):

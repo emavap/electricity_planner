@@ -1,7 +1,6 @@
-"""Defects found in the review of 6.9.0, each proven by a test that fails.
+"""Defects found in the review of 6.9.0; each test failed on that release.
 
-``strict=True``: the commit that repairs a defect must remove its marker.
-Repairs change decisions, so they never go together with moving code.
+B3 is not repaired: the owner chooses first.
 """
 
 from __future__ import annotations
@@ -11,7 +10,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from homeassistant.util import dt as dt_util
 
+from tools.offline_replay import runtime
+from tools.offline_replay.closed_loop import LOCAL_TZ, SLOT
 from tools.offline_replay.reference import Run, Scenario, _expand, replay
 from tools.offline_replay.reference_scenarios import (
     ORDINARY,
@@ -20,13 +22,6 @@ from tools.offline_replay.reference_scenarios import (
     _restart,
     _site,
 )
-from tools.offline_replay.closed_loop import LOCAL_TZ, SLOT
-
-
-def defect(number: str, text: str):
-    return pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason=f"{number}: {text}"
-    )
 
 
 def _run(scenario: Scenario) -> dict[str, list[Any]]:
@@ -54,7 +49,6 @@ def _above_average(local: datetime) -> float:
     return 0.10 if 7 <= local.hour < 23 else 0.0
 
 
-@defect("B1", "after a restart the car keeps the fallback price limit all session")
 def test_restart_does_not_raise_the_price_limit_of_the_car():
     scenario = _flat(
         MORNING, _above_average, config=ORDINARY, car=_car(MORNING, 0, 600)
@@ -82,7 +76,6 @@ def test_small_battery_never_starts_a_charge_of_the_main_battery():
     assert max(seen["grid_setpoint"]) == 0
 
 
-@defect("B3", "a manual setpoint equal to the automatic one is ignored")
 def test_manual_setpoint_of_zero_is_kept_when_the_battery_is_forced_on():
     scenario = _flat(
         MORNING,
@@ -95,7 +88,6 @@ def test_manual_setpoint_of_zero_is_kept_when_the_battery_is_forced_on():
     assert set(seen["grid_setpoint"][12:]) == {0}
 
 
-@defect("B4", "a price list without the present slot hides a valid price sensor")
 def test_price_sensor_counts_when_todays_list_is_missing():
     scenario = _flat(
         datetime(2026, 1, 14, 14, tzinfo=LOCAL_TZ),
@@ -124,7 +116,6 @@ def test_price_sensor_counts_when_todays_list_is_missing():
     assert seen["battery_grid_charging"][-1] is True
 
 
-@defect("B5", "a restart ends a running car charge near the end of the cheap hours")
 def test_restart_continues_a_running_car_charge():
     def price(local: datetime) -> float:
         return 0.0 if 2 <= local.hour < 6 else 0.2
@@ -139,7 +130,6 @@ def test_restart_continues_a_running_car_charge():
     assert restarted["car_grid_charging"][-1] is True
 
 
-@defect("B6", "after midnight yesterday's sun forecast still counts as today's")
 def test_ordinary_rules_ignore_yesterdays_forecast_after_midnight():
     start = datetime(2026, 1, 14, 22, tzinfo=LOCAL_TZ)
 
@@ -151,7 +141,21 @@ def test_ordinary_rules_ignore_yesterdays_forecast_after_midnight():
             forecast_tomorrow=1.0 if rolled else 30.0,
         )
 
-    seen = _run(_flat(start, lambda _l: 0.1, config=ORDINARY, hours=3, states=forecast))
+    # Home Assistant knows when a sensor was written; the bench does not.
+    original = runtime._States.set
+
+    def stamped(self: Any, entity_id: str, value: Any, attributes: Any = None) -> None:
+        old = self.get(entity_id)
+        original(self, entity_id, value, attributes)
+        new = self.get(entity_id)
+        same = old is not None and old.state == new.state
+        new.last_reported = old.last_reported if same else dt_util.utcnow()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runtime._States, "set", stamped)
+        seen = _run(
+            _flat(start, lambda _l: 0.1, config=ORDINARY, hours=3, states=forecast)
+        )
     assert seen["sunny_day_active"][60] is True
     assert seen["sunny_day_active"][-1] is True
     assert all(seen["sunny_day_active"])

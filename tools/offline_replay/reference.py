@@ -575,6 +575,16 @@ def _expand(runs: list[list[Any]]) -> list[Any]:
     return [value for count, value in runs for _ in range(count)]
 
 
+# Entities added after the references were frozen. A file that does not know them
+# yet stays valid; everything it does contain must still be equal.
+_ADDED_ENTITIES = (
+    "reference_force_charge|",
+    "reference_car_force_charge|",
+    "reference_force_charge_target|",
+    "reference_main_breaker_limit|",
+)
+
+
 def differences(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     """Return every difference as one line, decisions first."""
     lines = []
@@ -584,6 +594,8 @@ def differences(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         for key in sorted(set(old[layer]) | set(new[layer])):
             before, after = old[layer].get(key), new[layer].get(key)
             if json.dumps(before) == json.dumps(after):
+                continue
+            if before is None and layer == "entities" and key.startswith(_ADDED_ENTITIES):
                 continue
             if before is None or after is None:
                 lines.append(f"{layer}.{key}: {'new' if before is None else 'gone'}")

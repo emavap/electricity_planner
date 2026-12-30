@@ -32,6 +32,7 @@ from .const import (
     CONF_BUY_VAT_MULTIPLIER,
     CONF_CAR_CHARGING_POWER_ENTITY,
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
+    CONF_CAR_READY_CONNECTED_ENTITY,
     CONF_CURRENT_PRICE_ENTITY,
     CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
     CONF_FEEDIN_ADJUSTMENT_OFFSET,
@@ -41,6 +42,7 @@ from .const import (
     CONF_HOUSE_CONSUMPTION_ENTITY,
     CONF_LOWEST_PRICE_ENTITY,
     CONF_MAX_BATTERY_POWER,
+    CONF_MAX_GRID_POWER,
     CONF_MAX_SOC_THRESHOLD,
     CONF_MIN_CAR_CHARGING_THRESHOLD,
     CONF_MIN_SOC_THRESHOLD,
@@ -67,6 +69,7 @@ from .const import (
     DEFAULT_BUY_VAT_MULTIPLIER,
     DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     DEFAULT_MAX_BATTERY_POWER,
+    DEFAULT_MAX_GRID_POWER,
     DEFAULT_MAX_SOC,
     DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
     DEFAULT_MIN_SOC,
@@ -90,6 +93,7 @@ from .const import (
 from .decision_engine import ChargingDecisionEngine
 from .energy_ledger import BatteryEnergyLedger, EnergyOrigin
 from .entity_status import EntityStatusReporter
+from .explanation import PlanExplainer
 from .forecast_summary import ForecastSummaryCalculator
 from .grid_signs import sensor_grid_import_w
 from .helpers import (
@@ -97,7 +101,9 @@ from .helpers import (
     extract_price_from_interval,
     is_in_month_peak_transition_window,
     parse_datetime_cached,
+    written_before,
 )
+from .force_charge import ForceCharge
 from .manual_overrides import ManualOverrideManager
 from .negative_buy import NegativeBuyPlanner
 from .nordpool_service import NordpoolService
@@ -110,6 +116,12 @@ from .transport_cost import TransportCostResolver
 
 _LOGGER = logging.getLogger(__name__)
 _MANUAL_OVERRIDE_STORE_VERSION = 1
+# A new month peak may raise the import limit after this time.
+_MONTH_PEAK_SETTLE = timedelta(hours=12)
+# A charge that ran this recently goes on after a restart.
+_CAR_CHARGE_MAX_AGE = timedelta(minutes=30)
+# While the car draws power, the stored time is renewed this often.
+_CAR_CHARGE_REFRESH = timedelta(minutes=5)
 _CAR_PERMISSIVE_MODE_STORE_VERSION = 1
 _RUNTIME_MODE_STORE_VERSION = 1
 _BATTERY_CHARGING_STATE_STORE_VERSION = 1
@@ -236,6 +248,20 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         # still pass the minimum-window check before it may import.
         self._previous_car_grid_session: bool = False
         self._previous_car_charging: bool = False
+        # The month peak that may set the import limit, see _settled_month_peak.
+        self._month_peak_applied: float | None = None
+        self._month_peak_seen: float | None = None
+        self._month_peak_rose_at: datetime | None = None
+        self._month_peak_month: str | None = None
+        self._saved_month_peak: dict[str, Any] | None = None
+        # The car started on the fallback limit, before the 24-hour average was
+        # known. That limit is not kept; the average is, as soon as it is known.
+        self._car_lock_pending: bool = False
+        # The running charge as stored: its price limit and when the car last drew
+        # power. None without a charge from the grid.
+        self._stored_car_charge: dict[str, Any] | None = None
+        # A charge from before a restart, until the plug and a price are known.
+        self._car_charge_restored: bool = False
         self._previous_battery_grid_charging: bool = False
         self._battery_grid_charging_changed_at: datetime | None = None
         self._battery_grid_charging_locked_threshold: float | None = None
@@ -362,6 +388,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
         # Car ready by a time (plan for one charging session)
         self._car_ready_planner = CarReadyPlanner(self)
+        self._explainer = PlanExplainer(self)
 
         # Runtime mode manager (car permissive + arbitrage mode toggles)
         self._runtime_mode_manager = RuntimeModeManager(self)
@@ -1054,6 +1081,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         if isinstance(locked_raw, (int, float)):
             self._battery_grid_charging_locked_threshold = float(locked_raw)
 
+        self._restore_car_charge(stored.get("car_charge"))
+        self._restore_month_peak(stored.get("month_peak"))
+
         tracked_cap = stored.get("grid_tracking_charger_limit")
         if isinstance(tracked_cap, (int, float)) and tracked_cap >= 0:
             self._grid_tracking_charger_limit = int(tracked_cap)
@@ -1091,6 +1121,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             "battery_grid_charging_locked_threshold": (
                 self._battery_grid_charging_locked_threshold
             ),
+            "car_charge": self._stored_car_charge,
+            "month_peak": self._month_peak_to_store(),
             "grid_tracking_charger_limit": self._grid_tracking_charger_limit,
             "grid_tracking_last_adjustment": (
                 self._grid_tracking_last_adjustment.isoformat()
@@ -1393,7 +1425,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             else None
         )
 
-        if current_interval is None and highest_today is None and next_interval is None:
+        if current_interval is None and (
+            (highest_today is None and next_interval is None)
+            or self._price_sensor_is_fresh()
+        ):
+            # The list does not cover this moment: use the price sensors.
             return None
 
         return {
@@ -1430,6 +1466,39 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             target, value, duration, reason, charger_limit, grid_setpoint
         )
 
+    @property
+    def force(self) -> ForceCharge:
+        """Return the force charge collaborator."""
+        return self._manual_override_manager.force
+
+    async def async_start_force_charge(
+        self,
+        target: str,
+        target_soc: float | None = None,
+        duration: timedelta | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Charge the battery to a percentage, or the car, from now on."""
+        await self._manual_override_manager.start_force(
+            target, target_soc, duration, reason
+        )
+
+    async def async_stop_force_charge(self, target: str | None = None) -> None:
+        """Stop a force charge; "never charge" is not touched."""
+        await self._manual_override_manager.stop_force(target)
+
+    async def async_set_force_target(self, value: float) -> None:
+        """Remember the percentage for the next force charge."""
+        await self._manual_override_manager.set_force_target(value)
+
+    def get_never_charge(self) -> dict[str, Any] | None:
+        """Return the "never charge" choice, also while a force makes it wait."""
+        return self._manual_override_manager.get_never_charge()
+
+    async def async_end_never_charge(self) -> None:
+        """Switch "never charge" off; a running force goes on."""
+        await self._manual_override_manager.end_never_charge()
+
     async def async_clear_manual_override(self, target: str | None = None) -> None:
         """Delegate to the manual override manager collaborator."""
         await self._manual_override_manager.clear(target)
@@ -1454,7 +1523,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             monthly_peak_value = 0.0
         if is_in_month_peak_transition_window(now=now):
             monthly_peak_value = 0.0
-        effective_peak = max(monthly_peak_value, base_grid_setpoint)
+        # Never above the connection, whatever the month peak was.
+        effective_peak = min(
+            max(monthly_peak_value, base_grid_setpoint),
+            self.config.get(CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER),
+        )
         peak_threshold = (
             effective_peak * PEAK_THRESHOLD_MULTIPLIER if effective_peak > 0 else None
         )
@@ -1526,6 +1599,128 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         # Expose minimal data
         data["car_peak_limited"] = currently_limited
         data["car_peak_limit_threshold"] = peak_threshold
+
+    def _settled_month_peak(self, measured: float | None) -> float | None:
+        """Return the month peak that may set the import limit.
+
+        A peak that has just risen may come from an overload that still goes on.
+        The limit must not follow it: it may rise after ``_MONTH_PEAK_SETTLE``.
+        Within a month a peak never falls, so a lower or zero reading is a sensor
+        fault and is ignored. After the month has changed the first lower reading is
+        the new month's peak and counts at once. While the reading is missing the base
+        limit counts; the known peak is kept for when it comes back.
+        """
+        if measured is None:
+            return None
+        now = dt_util.utcnow()
+        month = dt_util.as_local(now).strftime("%Y-%m")
+        applied, seen = self._month_peak_applied, self._month_peak_seen
+        if applied is None or seen is None:
+            if measured > 0:
+                self._month_peak_applied = self._month_peak_seen = measured
+                self._month_peak_month = month
+            return measured
+        same_month = self._month_peak_month == month
+        if measured < applied:
+            if same_month:
+                return applied
+            self._month_peak_applied = self._month_peak_seen = measured
+            self._month_peak_rose_at, self._month_peak_month = None, month
+            return measured
+        if measured != seen:
+            # Also a fall back towards the applied peak: the higher one was false.
+            self._month_peak_seen = measured
+            self._month_peak_rose_at = now if measured > applied else None
+            if not is_in_month_peak_transition_window(now=now):
+                # Just after midnight this can still be the old month's last peak.
+                self._month_peak_month = month
+        rose_at = self._month_peak_rose_at
+        if rose_at is not None and now - rose_at >= _MONTH_PEAK_SETTLE:
+            self._month_peak_applied, self._month_peak_rose_at = measured, None
+        return self._month_peak_applied
+
+    def _month_peak_to_store(self) -> dict[str, Any] | None:
+        if self._month_peak_seen is None:
+            return None
+        rose_at = self._month_peak_rose_at
+        return {
+            "applied": self._month_peak_applied,
+            "seen": self._month_peak_seen,
+            "rose_at": rose_at.isoformat() if rose_at is not None else None,
+            "month": self._month_peak_month,
+        }
+
+    def _restore_month_peak(self, stored: Any) -> None:
+        if not isinstance(stored, dict):
+            return
+        applied, seen = stored.get("applied"), stored.get("seen")
+        month, rose_at = stored.get("month"), stored.get("rose_at")
+        if not isinstance(month, str) or not all(
+            isinstance(value, (int, float)) and isfinite(value)
+            for value in (applied, seen)
+        ):
+            _LOGGER.warning("Ignoring the damaged stored month peak")
+            return
+        parsed = dt_util.parse_datetime(rose_at) if isinstance(rose_at, str) else None
+        self._month_peak_applied, self._month_peak_seen = float(applied), float(seen)
+        self._month_peak_rose_at = dt_util.as_utc(parsed) if parsed else None
+        self._month_peak_month = month
+
+    def _restore_car_charge(self, stored: Any) -> None:
+        """Go on with a charge that was running shortly before the restart."""
+        if not isinstance(stored, dict):
+            return
+        limit, seen = stored.get("limit"), stored.get("charging_at")
+        charging_at = dt_util.parse_datetime(seen) if isinstance(seen, str) else None
+        if (
+            not isinstance(limit, (int, float))
+            or not isfinite(limit)
+            or charging_at is None
+        ):
+            _LOGGER.warning("Ignoring the damaged stored car charge")
+            return
+        charging_at = dt_util.as_utc(charging_at)
+        age = dt_util.utcnow() - charging_at
+        if not timedelta(0) <= age <= _CAR_CHARGE_MAX_AGE:
+            return
+        self._previous_car_grid_session = self._car_charge_restored = True
+        self._stored_car_charge = {
+            "limit": limit,
+            "charging_at": charging_at.isoformat(),
+        }
+
+    def _car_draws_power(self, data: dict[str, Any]) -> bool:
+        return (data.get("car_charging_power") or 0.0) >= self.config.get(
+            CONF_MIN_CAR_CHARGING_THRESHOLD, DEFAULT_MIN_CAR_CHARGING_THRESHOLD
+        )
+
+    def _check_restored_car_charge(self, data: dict[str, Any]) -> None:
+        """Drop a restored charge when the car was unplugged meanwhile."""
+        if not self._car_charge_restored:
+            return
+        entity_id = self.config.get(CONF_CAR_READY_CONNECTED_ENTITY)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        plug = state.state if state is not None else None
+        if plug == "off" and not self._car_draws_power(data):
+            self._previous_car_grid_session = self._car_charge_restored = False
+            data["car_charging_locked_threshold"] = None
+        elif data.get("current_price") is not None and (not entity_id or plug == "on"):
+            self._car_charge_restored = False
+
+    def _car_charge_to_store(self, data: dict[str, Any]) -> dict[str, Any] | None:
+        """Return what a restart needs to go on with the running charge."""
+        limit = data.get("car_charging_locked_threshold")
+        if not self._previous_car_grid_session or limit is None:
+            return None
+        stored = self._stored_car_charge
+        if not self._car_draws_power(data):
+            return {**stored, "limit": limit} if stored else None
+        now = dt_util.utcnow()
+        if stored and stored["limit"] == limit:
+            seen = dt_util.parse_datetime(stored["charging_at"])
+            if seen is not None and timedelta(0) <= now - seen < _CAR_CHARGE_REFRESH:
+                return stored
+        return {"limit": limit, "charging_at": now.isoformat()}
 
     def _apply_manual_overrides(
         self, decision: dict[str, Any]
@@ -1894,6 +2089,16 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 "average" if average_threshold_active else "configured",
             )
 
+            fallback_threshold = not average_threshold_active and bool(
+                self.config.get(
+                    CONF_USE_AVERAGE_THRESHOLD, DEFAULT_USE_AVERAGE_THRESHOLD
+                )
+            )
+            self._check_restored_car_charge(data)
+            if self._car_lock_pending and not fallback_threshold:
+                data["car_charging_locked_threshold"] = current_threshold
+                self._car_lock_pending = False
+
             # Add previous car charging state for hysteresis logic
             data["previous_car_charging"] = self._previous_car_grid_session
             data["previous_battery_grid_charging"] = (
@@ -1974,6 +2179,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             automatic_effective_threshold = charging_decision.get(
                 "battery_effective_threshold"
             )
+            self._manual_override_manager.force.update(data)
             charging_decision, override_targets = self._apply_manual_overrides(
                 charging_decision
             )
@@ -1990,6 +2196,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                     charging_decision["grid_tracking_waiting_for_application"] = False
 
             data.update(charging_decision)
+            data["force_charge"] = self._manual_override_manager.force.status(data)
             # Snapshot what this cycle actually commanded.  It is consumed by
             # the next observed SOC delta and never persisted.
             self._record_ledger_charge_intent(
@@ -2052,9 +2259,22 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                         (acknowledged_at, float(data["grid_power"]))
                     )
             self._previous_car_charging = car_grid_charging
-            self._previous_car_grid_session = car_grid_charging and not bool(
+            car_grid_session = car_grid_charging and not bool(
                 charging_decision.get("car_solar_only", False)
             )
+            if self._car_charge_restored and data.get("current_price") is None:
+                # Just restarted and no price yet: this says nothing about the car.
+                car_grid_session = True
+            if not car_grid_session:
+                self._car_lock_pending = False
+            elif not self._previous_car_grid_session and fallback_threshold:
+                data["car_charging_locked_threshold"] = None
+                self._car_lock_pending = True
+            self._previous_car_grid_session = car_grid_session
+            previous_month_peak = self._saved_month_peak
+            self._saved_month_peak = self._month_peak_to_store()
+            previous_car_charge = self._stored_car_charge
+            self._stored_car_charge = self._car_charge_to_store(data)
             previous_locked_threshold = self._battery_grid_charging_locked_threshold
             previous_changed_at = self._battery_grid_charging_changed_at
             previous_state = self._previous_battery_grid_charging
@@ -2073,11 +2293,15 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 != previous_grid_tracking_adjustment
                 or self._grid_tracking_waiting_for_application
                 != previous_grid_tracking_waiting
+                or self._stored_car_charge != previous_car_charge
+                or self._saved_month_peak != previous_month_peak
             ):
                 await self._async_persist_battery_charging_state()
 
             # Check data availability and handle notifications
             await self._check_data_availability(data)
+            # Last: it only reads what was decided above.
+            data["explanation"] = self._explainer.build(data)
 
             return data
 
@@ -2360,8 +2584,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
                 self.config.get(CONF_CAR_CHARGING_POWER_ENTITY)
             )
 
-        data["monthly_grid_peak"] = await self._get_state_value(
-            self.config.get(CONF_MONTHLY_GRID_PEAK_ENTITY)
+        data["monthly_grid_peak"] = self._settled_month_peak(
+            await self._get_state_value(self.config.get(CONF_MONTHLY_GRID_PEAK_ENTITY))
         )
 
         data["grid_power"] = await self._get_state_value(
@@ -2455,7 +2679,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
         # Preserve car charging locked threshold across updates (for threshold continuity)
         data["car_charging_locked_threshold"] = (
-            self.data.get("car_charging_locked_threshold") if self.data else None
+            self.data.get("car_charging_locked_threshold")
+            if self.data
+            else (self._stored_car_charge or {}).get("limit")
         )
 
         # Expose car permissive mode state in data dict (source of truth is self._car_permissive_mode_active)
@@ -2572,6 +2798,16 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             return False
         largest = max(batteries, key=lambda entity_id: capacities.get(entity_id) or 0)
         return all(item["entity_id"] != largest for item in known)
+
+    def _price_sensor_is_fresh(self) -> bool:
+        """Return whether the price sensor was written during this price slot."""
+        entity_id = self.config.get(CONF_CURRENT_PRICE_ENTITY)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return False
+        return not written_before(
+            self.hass, entity_id, self._get_current_price_interval_start()
+        )
 
     def _published_price(
         self,

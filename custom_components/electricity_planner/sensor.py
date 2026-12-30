@@ -76,6 +76,9 @@ from .const import (
     PHASE_MODE_THREE,
 )
 from .coordinator import ElectricityPlannerCoordinator
+from .explanation import ATTRIBUTES as EXPLANATION_ATTRIBUTES
+from .explanation import STATES as EXPLANATION_STATES
+from .force_entities import ForceChargeSensor
 from .grid_signs import sensor_grid_export_w, sensor_grid_import_w
 from .helpers import (
     extract_price_from_interval,
@@ -106,6 +109,7 @@ async def async_setup_entry(
         GridSetpointSensor(coordinator, entry, "_automation"),
         InverterDeratingTargetSensor(coordinator, entry, "_automation"),
         CarReadyPlanSensor(coordinator, entry, "_automation"),
+        PlanSensor(coordinator, entry, "_automation"),
     ]
     if coordinator.config.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE) == PHASE_MODE_THREE:
         automation_entities.extend(
@@ -136,6 +140,7 @@ async def async_setup_entry(
     ]
 
     entities = automation_entities + diagnostic_entities
+    entities.append(ForceChargeSensor(coordinator, entry))
 
     async_add_entities(entities, False)
 
@@ -749,6 +754,43 @@ class CarReadyPlanSensor(ElectricityPlannerSensorBase):
         if isinstance(values["ready_at"], datetime):
             values["ready_at"] = dt_util.as_local(values["ready_at"]).isoformat()
         return values
+
+
+class PlanSensor(ElectricityPlannerSensorBase):
+    """What the planner does, why and what comes next, in plain words."""
+
+    # Only the state is kept in the history.
+    _unrecorded_attributes = frozenset(EXPLANATION_ATTRIBUTES)
+
+    def __init__(
+        self,
+        coordinator: ElectricityPlannerCoordinator,
+        entry: ConfigEntry,
+        device_suffix: str = "",
+    ) -> None:
+        """Initialize the explanation sensor."""
+        super().__init__(coordinator, entry, device_suffix)
+        self._attr_name = "Plan"
+        self._attr_unique_id = f"{entry.entry_id}_plan"
+        slug = slugify(entry.title or "electricity_planner")
+        self.entity_id = f"sensor.{slug}_plan"
+        self._attr_icon = "mdi:text-box-check-outline"
+        self._attr_device_class = SensorDeviceClass.ENUM
+        self._attr_options = list(EXPLANATION_STATES)
+
+    @property
+    def _explanation(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get("explanation") or {}
+
+    @property
+    def native_value(self) -> str | None:
+        """Return what the battery does, as measured."""
+        return self._explanation.get("state")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the explanation."""
+        return {name: self._explanation.get(name) for name in EXPLANATION_ATTRIBUTES}
 
 
 class GridSetpointSensor(ElectricityPlannerSensorBase):

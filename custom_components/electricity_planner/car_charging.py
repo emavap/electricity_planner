@@ -94,6 +94,8 @@ class CarChargingDecisionCalculator:
             }
 
         base_decision["car_grid_import_allowed"] = grid_import_allowed
+        # The limit that was compared, for the explanation.
+        base_decision["car_price_limit"] = context.effective_threshold
         return base_decision
 
     def decision_for_plan(

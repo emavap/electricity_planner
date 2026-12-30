@@ -14,6 +14,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
 from .const import (
+    CONF_MAIN_BREAKER_LIMIT,
     ATTR_ACTION,
     ATTR_CHARGER_LIMIT_OVERRIDE,
     ATTR_DURATION,
@@ -21,6 +22,7 @@ from .const import (
     ATTR_GRID_SETPOINT_OVERRIDE,
     ATTR_REASON,
     ATTR_TARGET,
+    ATTR_TARGET_SOC,
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
     CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
@@ -45,6 +47,8 @@ from .const import (
     MANUAL_OVERRIDE_TARGET_GRID_SETPOINT,
     SERVICE_CLEAR_MANUAL_OVERRIDE,
     SERVICE_SET_MANUAL_OVERRIDE,
+    SERVICE_START_FORCE_CHARGE,
+    SERVICE_STOP_FORCE_CHARGE,
     SMART_CHARGE_DEFAULTS,
 )
 from .coordinator import ElectricityPlannerCoordinator
@@ -59,6 +63,7 @@ PLATFORMS: list[Platform] = [
     Platform.SWITCH,
     Platform.NUMBER,
     Platform.TIME,
+    Platform.BUTTON,
 ]
 
 NUMBER_ENTITY_ID_SUFFIXES: tuple[tuple[str, str], ...] = (
@@ -99,6 +104,31 @@ MANUAL_OVERRIDE_SERVICE_SCHEMA = vol.Schema(
         ),
         vol.Optional(ATTR_GRID_SETPOINT_OVERRIDE): vol.All(
             vol.Coerce(int), vol.Range(min=-50000, max=50000)
+        ),
+    }
+)
+
+_FORCE_TARGETS = (MANUAL_OVERRIDE_TARGET_BATTERY, MANUAL_OVERRIDE_TARGET_CAR)
+
+START_FORCE_CHARGE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_ENTRY_ID): str,
+        vol.Required(ATTR_TARGET): vol.In(_FORCE_TARGETS),
+        vol.Optional(ATTR_TARGET_SOC): vol.All(
+            vol.Coerce(float), vol.Range(min=1, max=100)
+        ),
+        vol.Optional(ATTR_DURATION): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=1440)
+        ),
+        vol.Optional(ATTR_REASON): vol.Coerce(str),
+    }
+)
+
+STOP_FORCE_CHARGE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_ENTRY_ID): str,
+        vol.Optional(ATTR_TARGET, default=MANUAL_OVERRIDE_TARGET_ALL): vol.In(
+            (*_FORCE_TARGETS, MANUAL_OVERRIDE_TARGET_ALL)
         ),
     }
 )
@@ -294,6 +324,7 @@ LIVE_UPDATE_OPTIONS = {
     CONF_SOLAR_FORECAST_START_HOUR,
     CONF_SUNNY_FORECAST_THRESHOLD_KWH,
     CONF_SMART_CHARGE_ENABLED,
+    CONF_MAIN_BREAKER_LIMIT,
     *SMART_CHARGE_DEFAULTS,
 }
 
@@ -456,6 +487,45 @@ def _register_services_once(hass: HomeAssistant) -> None:
         SERVICE_CLEAR_MANUAL_OVERRIDE,
         _async_handle_clear_override,
         schema=CLEAR_OVERRIDE_SERVICE_SCHEMA,
+    )
+
+    async def _async_handle_start_force(call):
+        coordinator = _coordinator_entries()[
+            _resolve_entry_id(call.data.get(ATTR_ENTRY_ID))
+        ]
+        target = call.data[ATTR_TARGET]
+        target_soc = call.data.get(ATTR_TARGET_SOC)
+        if target_soc is not None and target != MANUAL_OVERRIDE_TARGET_BATTERY:
+            raise HomeAssistantError(
+                "target_soc is only for the battery; the car stops at its own limit"
+            )
+        minutes = call.data.get(ATTR_DURATION)
+        await coordinator.async_start_force_charge(
+            target,
+            target_soc,
+            timedelta(minutes=minutes) if minutes is not None else None,
+            call.data.get(ATTR_REASON),
+        )
+        await coordinator.async_request_refresh()
+
+    async def _async_handle_stop_force(call):
+        coordinator = _coordinator_entries()[
+            _resolve_entry_id(call.data.get(ATTR_ENTRY_ID))
+        ]
+        await coordinator.async_stop_force_charge(call.data[ATTR_TARGET])
+        await coordinator.async_request_refresh()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_START_FORCE_CHARGE,
+        _async_handle_start_force,
+        schema=START_FORCE_CHARGE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_STOP_FORCE_CHARGE,
+        _async_handle_stop_force,
+        schema=STOP_FORCE_CHARGE_SCHEMA,
     )
 
     registry["services_registered"] = True

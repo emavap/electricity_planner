@@ -99,3 +99,72 @@ clear_manual_override:
             - "charger_limit"
             - "grid_setpoint"
             - "all"
+
+start_force_charge:
+  name: Start Force Charge
+  description: Charge the battery to a percentage, or the car to its own limit, now and at any price. The import limit, the month peak and the battery protection always apply.
+  fields:
+    entry_id:
+      name: Config Entry
+      description: Target a specific Electricity Planner config entry when multiple are loaded
+      required: false
+      selector:
+        text:
+    target:
+      name: Target
+      description: What to charge
+      required: true
+      example: "battery"
+      selector:
+        select:
+          options:
+            - "battery"
+            - "car"
+    target_soc:
+      name: Charge to
+      description: Only for the battery. Level of the main battery at which it stops. Without it the percentage chosen on the page, normally the normal maximum.
+      required: false
+      example: 80
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    duration:
+      name: At most (minutes)
+      description: Stop after this time. The battery always stops after 720 minutes. Without it the car charges until its own limit.
+      required: false
+      example: 240
+      selector:
+        number:
+          min: 1
+          max: 1440
+          unit_of_measurement: "minutes"
+    reason:
+      name: Reason
+      description: Optional reason, shown in the diagnostics
+      required: false
+      selector:
+        text:
+
+stop_force_charge:
+  name: Stop Force Charge
+  description: Stop the forced charge and go back to automatic. "Disable Battery Charging" is not touched and counts again.
+  fields:
+    entry_id:
+      name: Config Entry
+      description: Target a specific Electricity Planner config entry when multiple are loaded
+      required: false
+      selector:
+        text:
+    target:
+      name: Target
+      description: What to stop. all also ends typed charger and grid watts.
+      required: false
+      default: "all"
+      selector:
+        select:
+          options:
+            - "battery"
+            - "car"
+            - "all"

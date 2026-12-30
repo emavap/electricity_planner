@@ -940,3 +940,17 @@ async def test_options_flow_car_sensors_can_be_set_kept_and_cleared():
     assert data["car_ready_soc_entity"] is None  # cleared by the user
     assert data["car_ready_kwh_per_percent"] == 0.8
     assert data["price_threshold"] == 0.2
+
+
+def test_grid_maximum_accepts_steps_of_100_watts():
+    """5,200 W is a normal limit; both forms must take it."""
+    import re
+    from pathlib import Path
+
+    from custom_components.electricity_planner import config_flow
+
+    source = Path(config_flow.__file__).read_text()
+    steps = re.findall(
+        r"CONF_MAX_GRID_POWER,\n(?:(?!vol\.Optional).)*?step=(\d+)", source, re.S
+    )
+    assert steps == ["100", "100"]

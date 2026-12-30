@@ -57,6 +57,7 @@ from .const import (
     SMART_CHARGE_LIMITS,
 )
 from .coordinator import ElectricityPlannerCoordinator
+from .force_entities import ForceTargetNumber, MainBreakerLimitNumber
 
 _LOGGER = logging.getLogger(__name__)
 _NUMERIC_PREFIX_RE = re.compile(r"^\s*([-+]?\d+(?:[.,]\d+)?)")
@@ -270,6 +271,8 @@ async def async_setup_entry(
     entities.extend(
         SmartChargeNumber(coordinator, entry, key) for key in _SMART_CHARGE_NUMBERS
     )
+    entities.append(ForceTargetNumber(coordinator, entry))
+    entities.append(MainBreakerLimitNumber(coordinator, entry))
     async_add_entities(entities)
 
 
@@ -467,8 +470,8 @@ class MaxSocThresholdNumber(CoordinatorEntity, NumberEntity):
 
         attrs = {
             "description": (
-                f"Battery will charge from grid until SOC reaches {current_value:.0f}%. "
-                "Adjust this to control how full the battery should get when charging from grid."
+                "Only without a smart plan: highest level from the grid "
+                f"({current_value:.0f}%), all batteries together."
             ),
         }
 
@@ -832,8 +835,8 @@ class MaxSocThresholdSunnyNumber(CoordinatorEntity, NumberEntity):
 
         attrs = {
             "description": (
-                f"When solar forecast is high, grid charging stops at {current_value:.0f}% "
-                f"instead of {normal_threshold:.0f}%, leaving room for free solar."
+                "Only without a smart plan: highest level from the grid before a "
+                f"sunny day ({current_value:.0f}% instead of {normal_threshold:.0f}%)."
             ),
             "sunny_day_active": sunny_active,
             "normal_threshold": f"{normal_threshold:.0f}%",
@@ -945,9 +948,8 @@ class MaxSocThresholdSolarNumber(CoordinatorEntity, NumberEntity):
 
         attrs = {
             "description": (
-                f"Solar is absorbed by the battery until SOC reaches {current_value:.0f}%. "
-                "Above this, surplus is diverted to the EV or exported. "
-                f"Grid charging target is {grid_threshold:.0f}%."
+                f"Above {current_value:.0f}%, all batteries together, extra sun may go "
+                "to the car. The battery still takes sun above this level."
             ),
             "grid_threshold": f"{grid_threshold:.0f}%",
         }
@@ -1021,7 +1023,8 @@ class SunnyForecastThresholdNumber(CoordinatorEntity, NumberEntity):
         solar_forecast = _resolve_display_solar_forecast(self.coordinator)
         attrs = {
             "description": (
-                f"High-solar mode activates when forecast production is at least {threshold:.1f} kWh."
+                f"A day counts as sunny from {threshold:.1f} kWh of forecast sun. Only "
+                "used without a smart plan, and for selling from the battery."
             ),
         }
         if solar_forecast is not None:

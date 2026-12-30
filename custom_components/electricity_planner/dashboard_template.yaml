@@ -1,542 +1,141 @@
-# REQUIRED HACS Custom Cards (install before using this dashboard):
-# 1. Gauge Card Pro - https://github.com/benjamin-dcs/gauge-card-pro
-# 2. ApexCharts Card - https://github.com/RomRider/apexcharts-card
-# 3. Button Card - https://github.com/custom-cards/button-card
+# The pages of the planner. Needs one card from HACS: ApexCharts Card
+# (https://github.com/RomRider/apexcharts-card), only for the page Prices.
 #
-# This dashboard uses dynamic thresholds that update in real-time:
-# - Buy price gauge: green → yellow (dynamic threshold) → red (max threshold)
-# - Feed-in price gauge: red (negative) → yellow (zero) → green (feed-in threshold)
-# - Manual override buttons prompt for duration dynamically
+# Every sentence on the page Now comes ready-made from sensor.electricity_planner_plan
+# (explanation.py): this file decides and calculates nothing.
+# The cards "electricity_planner:batteries" and "electricity_planner:car" are
+# replaced by the configured batteries and car (dashboard.py).
 views:
-  - title: Overview
+  - title: Now
     path: electricity-planner
     icon: mdi:lightning-bolt
-    panel: true
-    cards:
-      - type: vertical-stack
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
         cards:
+          # Only there when something must be done.
           - type: markdown
+            show_empty: false
             content: |
-              ## ⚡ Electricity Planner Dashboard
-          - type: grid
-            square: false
-            columns: 2
-            cards:
-              - type: custom:gauge-card-pro
-                entity: sensor.electricity_planner_current_electricity_price
-                header: Buy price
-                min: -0.9
-                max: 0.9
-                unit: "€/kWh"
-                needle: true
-                scale: "50px"
-                segments: |-
-                  {% set price_sensor = 'sensor.electricity_planner_current_electricity_price' %}
-                  {% set dynamic_threshold = state_attr(price_sensor, 'dynamic_threshold') %}
-                  {% set decision_sensor = 'sensor.electricity_planner_decision_diagnostics' %}
-                  {% if states(decision_sensor) in ['unknown', 'unavailable', None] %}
-                    {% set decision_sensor = 'sensor.electricity_planner_decision_diagnostics_diagnostic' %}
-                  {% endif %}
-                  {% set price_analysis = state_attr(decision_sensor, 'price_analysis') %}
-                  {% set average_threshold = price_analysis.average_threshold if price_analysis else None %}
-                  {% set fixed_threshold = states('sensor.electricity_planner_diagnostics_monitoring_price_threshold') | float(0) %}
-                  {% set price_threshold = state_attr(price_sensor, 'price_threshold') %}
-
-                  {# Prefer the actively used threshold from price analysis, fallback to average (if available) or configured fixed #}
-                  {% if price_threshold not in [None, 'unknown', 'unavailable'] %}
-                    {% set max_threshold = price_threshold | float(0) %}
-                  {% elif average_threshold not in [None, 'unknown', 'unavailable'] %}
-                    {% set max_threshold = average_threshold | float(0) %}
-                  {% else %}
-                    {% set max_threshold = fixed_threshold %}
-                  {% endif %}
-
-                  {# Determine the dynamic threshold if present and clamp it to the maximum threshold so segments stay ordered #}
-                  {% if dynamic_threshold not in [None, 'unknown', 'unavailable'] %}
-                    {% set threshold = (dynamic_threshold | float(0)) %}
-                  {% else %}
-                    {% set threshold = max_threshold %}
-                  {% endif %}
-                  {% if threshold > max_threshold %}
-                    {% set threshold = max_threshold %}
-                  {% endif %}
-                  {{
-                    [
-                      { "from": -0.9, "color": "green" },
-                      { "from": threshold, "color": "yellow" },
-                      { "from": max_threshold, "color": "red" }
-                    ]
-                  }}
-
-              - type: custom:gauge-card-pro
-                entity: sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price
-                header: Feed-in price
-                min: -0.9
-                max: 0.9
-                unit: "€/kWh"
-                needle: true
-                scale: "50px"
-                segments: |-
-                  {% set threshold = states('sensor.electricity_planner_diagnostics_monitoring_feed_in_price_threshold') | float(0) %}
-                  {{
-                    [
-                      { "from": -0.9, "color": "red" },
-                      { "from": 0, "color": "yellow" },
-                      { "from": threshold, "color": "green" }
-                    ]
-                  }}
-
-          - type: grid
-            square: false
-            columns: 4
-            cards:
-              - type: button
-                entity: binary_sensor.electricity_planner_battery_charge_from_grid
-                name: Battery
-                icon: mdi:battery-charging
-                icon_height: 60px
-                show_name: true
-                show_state: true
-
-              - type: button
-                entity: binary_sensor.electricity_planner_car_charge_from_grid
-                name: Car
-                icon: mdi:car-electric
-                icon_height: 60px
-                show_name: true
-                show_state: true
-                tap_action:
-                  action: more-info
-
-              - type: button
-                entity: binary_sensor.electricity_planner_data_nord_pool_available
-                name: Data OK
-                icon: mdi:database-check
-                icon_height: 60px
-                show_name: true
-                show_state: true
-
-              - type: button
-                entity: binary_sensor.electricity_planner_solar_derating_alarm
-                name: Derating alarm
-                icon: mdi:alert-circle
-                icon_height: 60px
-                show_name: true
-                show_state: true
-                tap_action:
-                  action: more-info
-
-          - type: grid
-            square: false
-            columns: 2
-            cards:
-              - type: gauge
-                name: Battery SOC
-                entity: sensor.electricity_planner_battery_soc_average
-                min: 0
-                max: 100
-                unit: "%"
-                needle: true
-                severity:
-                  red: 0
-                  yellow: 30
-                  green: 70
-
-          - type: markdown
-            title: Active Grid Charging Limit
-            content: |
-              {% set sunny_entity = 'number.electricity_planner_max_soc_threshold_sunny' %}
-              {% set normal_entity = 'number.electricity_planner_max_soc_threshold' %}
-              {% set sunny_forecast_threshold_entity = 'number.electricity_planner_sunny_forecast_threshold_kwh' %}
-              {% set sunny_active = state_attr(sunny_entity, 'sunny_day_active') %}
-              {% if sunny_active %}
-              🌞 **High Solar forecast** — grid charges battery to **{{ states(sunny_entity) }}%** max
-              {% else %}
-              🔋 **Standard** — grid charges battery to **{{ states(normal_entity) }}%** max
+              {% set p = 'sensor.electricity_planner_plan' %}
+              {% if state_attr(p, 'warning') %}
+              ## ⚠️ {{ state_attr(p, 'warning') }}
+              {{ state_attr(p, 'warning_action') or '' }}
               {% endif %}
+          - type: heading
+            heading: Now
+            icon: mdi:lightning-bolt
+          - type: markdown
+            content: |
+              {% set p = 'sensor.electricity_planner_plan' %}
+              {% if state_attr(p, 'now') %}
+              ## {{ state_attr(p, 'now') }}
+              {{ state_attr(p, 'why') or '' }}
+              {% else %}
+              ## The planner is not running
+              Nothing is known now. After a restart this takes a minute.
+              {% endif %}
+          # Only there when extra sun is sold, not sold, or held back.
+          - type: markdown
+            show_empty: false
+            content: |
+              {% set p = 'sensor.electricity_planner_plan' %}
+              {% if state_attr(p, 'sun_now') %}
+              ## {{ state_attr(p, 'sun_now') }}
+              {{ state_attr(p, 'sun_why') or '' }}
+              {% endif %}
+          - type: heading
+            heading: Next
+            icon: mdi:clock-outline
+          - type: markdown
+            content: |
+              {% set p = 'sensor.electricity_planner_plan' %}
+              {% if state_attr(p, 'next') %}
+              ## {{ state_attr(p, 'next') }}
+              {{ state_attr(p, 'next_detail') or '' }}
 
-              _Solar forecast: {{ state_attr(sunny_entity, 'solar_forecast_kwh') or 'not available' }}_
-              _Sunny mode trigger: ≥ {{ states(sunny_forecast_threshold_entity) }} kWh_
+              {{ state_attr(p, 'money') or '' }}
+              {% else %}
+              ## Not known
+              {% endif %}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Batteries
+            icon: mdi:home-battery
+          - type: electricity_planner:batteries
+          - type: heading
+            heading: Car
+            icon: mdi:car-electric
+          - type: electricity_planner:car
+          - type: markdown
+            content: |
+              {% set p = 'sensor.electricity_planner_plan' %}
+              ## {{ state_attr(p, 'car_now') or 'Not known' }}
+              {{ state_attr(p, 'car_why') or '' }}
+          - type: tile
+            entity: switch.electricity_planner_car_ready_by
+            name: Car ready by
+            icon: mdi:car-clock
+            tap_action: {action: toggle}
+            grid_options: {columns: 6, rows: 1}
+          - type: tile
+            entity: time.electricity_planner_car_ready_time
+            name: Ready at
+            icon: mdi:clock-end
+            grid_options: {columns: 6, rows: 1}
 
-          - type: entities
-            title: Status
-            show_header_toggle: false
-            entities:
-              - entity: sensor.electricity_planner_diagnostics_monitoring_entity_status
-                name: Entity status
-              - entity: binary_sensor.electricity_planner_data_nord_pool_available
-                name: Data OK
-              - entity: sensor.electricity_planner_data_unavailable_duration
-                name: Data unavailable time
-              - entity: sensor.electricity_planner_battery_soc_average
-                name: Battery SOC
-              - entity: sensor.electricity_planner_solar_surplus_power
-                name: Solar surplus
-              - entity: binary_sensor.electricity_planner_solar_producing_power
-                name: Solar producing
-              - entity: binary_sensor.electricity_planner_price_below_threshold
-                name: Price below threshold
-
-          - type: entities
-            title: Decisions
-            show_header_toggle: false
-            entities:
-              - entity: sensor.electricity_planner_decision_diagnostics
-                name: Planner decision summary
-              - entity: binary_sensor.electricity_planner_battery_charge_from_grid
-                name: Battery charging
-                secondary_info: last-changed
-              - type: attribute
-                entity: binary_sensor.electricity_planner_battery_charge_from_grid
-                attribute: reason
-                name: Battery reason
-              - entity: binary_sensor.electricity_planner_car_charge_from_grid
-                name: Car charging
-                secondary_info: last-changed
-              - type: attribute
-                entity: binary_sensor.electricity_planner_car_charge_from_grid
-                attribute: reason
-                name: Car reason
-              - entity: binary_sensor.electricity_planner_solar_feed_in_grid
-                name: Solar feed-in
-                secondary_info: last-changed
-              - type: attribute
-                entity: binary_sensor.electricity_planner_solar_feed_in_grid
-                attribute: reason
-                name: Feed-in reason
-              - entity: sensor.electricity_planner_car_charger_limit
-                name: Car charger limit
-              - type: attribute
-                entity: sensor.electricity_planner_car_charger_limit
-                attribute: charger_limit_reason
-                name: Charger limit reason
-              - entity: sensor.electricity_planner_grid_setpoint
-                name: Grid setpoint
-              - type: attribute
-                entity: sensor.electricity_planner_grid_setpoint
-                attribute: grid_setpoint_reason
-                name: Grid setpoint reason
-              - entity: binary_sensor.electricity_planner_solar_derating_alarm
-                name: Derating alarm
-                secondary_info: last-changed
-              - type: attribute
-                entity: binary_sensor.electricity_planner_solar_derating_alarm
-                attribute: reason
-                name: Alarm reason
-              - entity: sensor.electricity_planner_inverter_derating_target
-                name: Inverter derating target
-                secondary_info: last-changed
-              - type: attribute
-                entity: sensor.electricity_planner_inverter_derating_target
-                attribute: inverter_derating_reason
-                name: Derating reason
-              - type: attribute
-                entity: switch.electricity_planner_arbitrage_mode
-                attribute: reason
-                name: Arbitrage reason
-              - type: attribute
-                entity: switch.electricity_planner_negative_arbitrage_buy_mode
-                attribute: reason
-                name: Negative Arbitrage Buy reason
-
-  - title: Controls
+  # Only settings that act, one line each.
+  - title: Settings
     path: controls
     icon: mdi:tune-variant
-    panel: true
-    cards:
-      - type: vertical-stack
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
         cards:
-          - type: entities
-            title: Battery Controls
-            show_header_toggle: false
-            entities:
-              - entity: number.electricity_planner_max_soc_threshold
-                name: "Grid Max SOC"
-                icon: mdi:battery-charging-high
-              - entity: number.electricity_planner_max_soc_threshold_sunny
-                name: "Grid Max SOC (high solar)"
-                icon: mdi:weather-sunny
-              - entity: number.electricity_planner_max_soc_threshold_solar
-                name: "Solar Max SOC"
-                icon: mdi:solar-power-variant
-              - entity: number.electricity_planner_sunny_forecast_threshold_kwh
-                name: "Sunny Forecast Trigger"
-                icon: mdi:weather-partly-cloudy
-              - entity: number.electricity_planner_arbitrage_mode_reserve_soc
-                name: "Arbitrage Reserve SOC"
-                icon: mdi:battery-arrow-down-outline
-              - entity: number.electricity_planner_arbitrage_mode_reserve_soc_sunny
-                name: "Arbitrage Reserve SOC (sunny)"
-                icon: mdi:weather-sunny
-              - entity: number.electricity_planner_arbitrage_mode_deadline_hour
-                name: "Arbitrage Deadline Hour"
-                icon: mdi:clock-end
-              - entity: number.electricity_planner_arbitrage_round_trip_efficiency
-                name: "Arbitrage Round-trip Efficiency"
-                icon: mdi:sync
-              - entity: number.electricity_planner_arbitrage_degradation_cost
-                name: "Arbitrage Degradation Cost"
-                icon: mdi:battery-heart
-              - entity: number.electricity_planner_arbitrage_minimum_profit
-                name: "Arbitrage Minimum Export Profit"
-                icon: mdi:cash-plus
-              - entity: number.electricity_planner_negative_buy_threshold
-                name: "Negative Arbitrage Buy Threshold"
-                icon: mdi:cash-minus
-              - entity: switch.electricity_planner_car_permissive_mode
-                name: Car permissive
-                icon: mdi:car-electric-outline
-              - entity: switch.electricity_planner_arbitrage_mode
-                name: Arbitrage mode
-                icon: mdi:battery-arrow-down-outline
-              - entity: switch.electricity_planner_negative_arbitrage_buy_mode
-                name: Negative Arbitrage Buy Mode
-                icon: mdi:battery-arrow-up-outline
-              - entity: switch.electricity_planner_smart_grid_charging
-                name: Smart Grid Charging
-                icon: mdi:battery-clock
-              - entity: number.electricity_planner_smart_charge_max_soc
-                name: "Smart Charge Max SOC"
-                icon: mdi:battery-charging-100
-              - entity: number.electricity_planner_smart_charge_reserve_soc
-                name: "Smart Charge Reserve SOC"
-                icon: mdi:battery-20
-              - entity: number.electricity_planner_smart_charge_efficiency
-                name: "Smart Charge Efficiency"
-                icon: mdi:sync
-              - entity: number.electricity_planner_smart_charge_wear_cost
-                name: "Smart Charge Wear Cost"
-                icon: mdi:battery-heart
-              - entity: number.electricity_planner_smart_charge_future_value
-                name: "Smart Charge Future Value"
-                icon: mdi:chart-line
-              - entity: number.electricity_planner_smart_charge_solar_confidence
-                name: "Smart Charge Solar Confidence"
-                icon: mdi:weather-partly-cloudy
-              - entity: number.electricity_planner_smart_charge_min_run_minutes
-                name: "Smart Charge Minimum Run"
-                icon: mdi:timer-outline
-              - entity: number.electricity_planner_smart_charge_history_days
-                name: "Smart Charge Price History"
-                icon: mdi:calendar-range
-              - entity: switch.electricity_planner_disable_battery_charging
-                name: Disable Battery Charging
-                icon: mdi:battery-off
-
+          - {type: heading, heading: "House battery", icon: mdi:home-battery}
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_smart_grid_charging, name: Smart charging, icon: mdi:battery-clock, tap_action: {action: toggle}}
+          - {type: markdown, text_only: true, content: "Charges from the grid only when that is cheaper than buying later."}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_smart_charge_max_soc, name: Charge up to, icon: mdi:battery-charging-100, hide_state: true, features: [{type: numeric-input, style: buttons}]}
+          - {type: markdown, text_only: true, content: "Highest level from the grid. The sun may go higher."}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_smart_charge_reserve_soc, name: Keep for peaks, icon: mdi:battery-20, hide_state: true, features: [{type: numeric-input, style: buttons}]}
+          - {type: markdown, text_only: true, content: "At this level the grid powers the house. The battery then only helps with high peaks. Also counts without a plan and with 'Never charge from the grid' on."}
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_disable_battery_charging, name: Never charge from the grid, icon: mdi:battery-off, tap_action: {action: toggle}}
+          - {type: markdown, text_only: true, content: "Stops all grid charging of the house battery until you switch this off."}
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_negative_arbitrage_buy_mode, name: Charge when I get paid for it, icon: mdi:cash-plus, tap_action: {action: toggle}}
           - type: markdown
-            content: |
-              **Battery Controls — quick reference**
-
-              *Grid charging limits*
-
-              - **Grid Max SOC** (default 70%): SOC ceiling for grid charging on normal days. The planner stops buying once the average battery SOC reaches this level.
-              - **Grid Max SOC (high solar)** (default 35%): Lower ceiling that replaces *Grid Max SOC* whenever tomorrow's solar forecast exceeds the *Sunny Forecast Trigger*. Preserves capacity for free solar.
-              - **Solar Max SOC** (default 50%): Independent ceiling for solar absorption. Once the average battery SOC crosses this level, surplus is offered to the EV or exported when feed-in is profitable.
-              - **Sunny Forecast Trigger** (default 5 kWh): Tomorrow-forecast value above which *Grid Max SOC (high solar)* activates. Read after the configured forecast start hour (default 20:00).
-
-              *Smart grid charging*
-
-              - **Smart Grid Charging**: decides once per price slot whether buying energy now replaces dearer energy later, after losses and wear. While on, it replaces the price threshold and both *Grid Max SOC* limits for grid charging. If prices, history, forecast or battery level are missing, the ordinary rules decide.
-              - **Max SOC / Reserve SOC**: highest level reached from the grid, and the level kept for load peaks. At the reserve the grid supplies the house, and the battery only covers what exceeds the import limit. Both refer to the largest battery.
-              - **Efficiency / Wear Cost**: energy that comes back out, and the cost counted per charged kWh.
-              - **Future Value**: value of energy left after the known prices, as a share of the usual price level (median of *Price History* days). Higher charges more on cheap days.
-              - **Solar Confidence / Minimum Run**: share of the solar forecast to count on, and the shortest charging period.
-
-              *Arbitrage*
-
-              - **Arbitrage Reserve SOC** (default 50%): Minimum battery SOC kept in reserve while *Arbitrage Mode* is active — exports stop once the average SOC reaches this floor.
-              - **Arbitrage Reserve SOC (sunny)** (default 30%): Overrides the base reserve when tomorrow's solar forecast is high — lowers the floor to sell more battery capacity before a sunny day, making room for incoming solar and reducing derating.
-              - **Arbitrage Deadline Hour** (default 12): Local hour by which both arbitrage *sell* and *Negative Arbitrage Buy* slot windows must finish. Protects the morning solar harvest.
-              - **Arbitrage costs**: the planner keeps a virtual ledger of where the battery's energy came from. The reserve floor is charged to the oldest energy, and export eligibility is then checked from the most recently charged energy downwards, stopping at the first lot that may not be sold. Grid-bought energy is exported only when the current feed-in price covers its recorded all-in buy price divided by the round-trip efficiency, plus degradation cost and minimum export profit; a negative buy price lowers that bar. Solar is credited only up to the solar power the planner actually allocated to the battery. Energy of unknown origin — anything present at startup, charged during a manual override, or gained across a restart — is never exported by this mode.
-              - **Negative Arbitrage Buy Threshold** (default −0.05 €/kWh): Net buy price at or below which the planner requests peak-limited grid import (truly paid-to-consume). More-negative values mean stricter activation.
-
-              *Mode toggles*
-
-              - **Car permissive**: Relaxes car-charging hysteresis — accepts ~20% higher prices and bypasses the minimum-window check for ad-hoc top-ups.
-              - **Arbitrage mode**: Enables battery-to-grid export during high feed-in prices, down to *Arbitrage Reserve SOC*, before the deadline hour.
-              - **Negative Arbitrage Buy Mode**: Enables peak-limited grid import during net-negative price slots.
-              - **Disable Battery Charging**: Persistently blocks all grid charging into batteries, overriding every automatic strategy.
-
+            text_only: true
+            content: 'Charges at {{ "%g" | format(states("number.electricity_planner_negative_buy_threshold") | float(0) * 100) }} cent per kWh or lower. Does not look at "Charge up to".'
+      - type: grid
+        cards:
+          - {type: heading, heading: "Car", icon: mdi:car-electric}
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_car_permissive_mode, name: Accept a higher price, icon: mdi:car-electric, tap_action: {action: toggle}}
           - type: markdown
-            title: Manual override status
-            content: >
-              {% set diag_entity = 'sensor.electricity_planner_decision_diagnostics' %}
-              {% if states(diag_entity) in ['unknown', 'unavailable', None] %}
-              {% set diag_entity = 'sensor.electricity_planner_decision_diagnostics_diagnostic' %}
-              {% endif %}
-              {% set decisions = state_attr(diag_entity, 'decisions') %}
-              {% set overrides = decisions.manual_overrides if decisions else state_attr(diag_entity, 'manual_overrides') %}
-              {% if overrides %}
-              {% for key, value in overrides.items() %}
-              {% set target_name = {
-                'battery_grid_charging': 'Battery charging',
-                'car_grid_charging': 'Car charging',
-                'charger_limit': 'Charger limit',
-                'grid_setpoint': 'Grid setpoint'
-              }.get(key, key | replace('_', ' ') | title) %}
-              {% set until = value.expires_at | default(None) %}
-              {% set reason = value.reason | default('') %}
-              {% if key in ['charger_limit', 'grid_setpoint'] %}
-              **{{ target_name }}:** {{ value.value }}W{% if until %} (until {{ as_datetime(until).astimezone().strftime('%H:%M') }}){% endif %}{% if reason %} — {{ reason }}{% endif %}
-              {% else %}
-              {% set mode = 'charging' if value.value else 'waiting' %}
-              **{{ target_name }}:** {{ mode }}{% if until %} (until {{ as_datetime(until).astimezone().strftime('%H:%M') }}){% endif %}{% if reason %} — {{ reason }}{% endif %}
-              {% endif %}
+            text_only: true
+            content: 'The car may charge at a price up to {{ ((state_attr("switch.electricity_planner_car_permissive_mode", "threshold_multiplier") | float(1.2) - 1) * 100) | round | int }}% above the day''s average. Does nothing while "Car ready by" is on.'
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_car_ready_use_battery, name: House battery may help the car, icon: mdi:battery-arrow-down, tap_action: {action: toggle}}
+          - {type: markdown, text_only: true, content: "Only for 'Car ready by'. Switch that on first, on the page Now."}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_max_soc_threshold_solar, name: Sun to the car above, icon: mdi:solar-power-variant, hide_state: true, features: [{type: numeric-input, style: buttons}]}
+          - {type: markdown, text_only: true, content: "Above this level, all batteries together, extra sun may go to the car."}
+          - {type: heading, heading: "Charge now", icon: mdi:gesture-tap}
+          # The cards of dashboard_template_force.yaml.
+          - type: electricity_planner:force
+          - {type: heading, heading: "Do not charge, for 2 hours", icon: mdi:hand-back-left}
+          - {type: button, name: Battery waits, icon: mdi:battery-remove, grid_options: {columns: 6, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.set_manual_override, data: {target: battery, action: force_wait, duration: 120, reason: Dashboard}, confirmation: {text: "Do not charge the battery from the grid for 2 hours?"}}}
+          - {type: button, name: Car waits, icon: mdi:car-off, grid_options: {columns: 6, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.set_manual_override, data: {target: car, action: force_wait, duration: 120, reason: Dashboard}, confirmation: {text: "Do not charge the car for 2 hours?"}}}
+          - {type: button, name: Back to automatic, icon: mdi:restore, grid_options: {columns: 6, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.clear_manual_override, data: {target: all}}}
+          - {type: markdown, text_only: true, content: "'Back to automatic' ends all choices by hand, also 'Never charge from the grid'. 'Stop' only ends a forced charge: after it 'Never charge from the grid' counts again."}
+      - type: grid
+        cards:
+          - {type: heading, heading: "Fallback, only used without a plan", icon: mdi:backup-restore}
+          - {type: markdown, text_only: true, content: "Used when smart charging is off or cannot make a plan. Without prices nothing charges from the grid."}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_max_soc_threshold, name: Charge up to, icon: mdi:battery-charging-medium, hide_state: true, features: [{type: numeric-input, style: buttons}]}
+          - {type: markdown, text_only: true, content: "Highest level from the grid, all batteries together."}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_max_soc_threshold_sunny, name: Charge up to before a sunny day, icon: mdi:weather-sunny, hide_state: true, features: [{type: numeric-input, style: buttons}]}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_sunny_forecast_threshold_kwh, name: A sunny day is at least, icon: mdi:weather-partly-cloudy, hide_state: true, features: [{type: numeric-input, style: buttons}]}
 
-              {% endfor %}
-              {% else %}
-              _No manual overrides active_
-              {% endif %}
-
-          # Manual override buttons - force charging or waiting states with user-defined durations
-          - type: horizontal-stack
-            cards:
-              - type: custom:button-card
-                name: Battery charge
-                icon: mdi:battery-arrow-up
-                size: 20%
-                styles:
-                  card:
-                    - height: 60px
-                  name:
-                    - font-size: 11px
-                  icon:
-                    - width: 20px
-                tap_action:
-                  action: call-service
-                  service: electricity_planner.set_manual_override
-                  service_data: |
-                    [[[
-                      // Prompt user for override duration (default 2 hours)
-                      const input = prompt('Battery override duration (minutes)', '120');
-                      if (input === null) {
-                        return;  // User cancelled
-                      }
-                      // Parse and clamp duration between 1 minute and 24 hours
-                      const minutes = parseInt(input, 10);
-                      const duration = Number.isFinite(minutes) ? Math.min(Math.max(minutes, 1), 1440) : 120;
-                      return {
-                        target: 'battery',
-                        action: 'force_charge',
-                        duration,
-                        reason: 'Dashboard boost'
-                      };
-                    ]]]
-              - type: custom:button-card
-                name: Battery wait
-                icon: mdi:battery-remove
-                size: 20%
-                styles:
-                  card:
-                    - height: 60px
-                  name:
-                    - font-size: 11px
-                  icon:
-                    - width: 20px
-                tap_action:
-                  action: call-service
-                  service: electricity_planner.set_manual_override
-                  service_data: |
-                    [[[
-                      // Prompt user for override duration (default 2 hours)
-                      const input = prompt('Battery override duration (minutes)', '120');
-                      if (input === null) {
-                        return;  // User cancelled
-                      }
-                      // Parse and clamp duration between 1 minute and 24 hours
-                      const minutes = parseInt(input, 10);
-                      const duration = Number.isFinite(minutes) ? Math.min(Math.max(minutes, 1), 1440) : 120;
-                      return {
-                        target: 'battery',
-                        action: 'force_wait',
-                        duration,
-                        reason: 'Dashboard pause'
-                      };
-                    ]]]
-              - type: custom:button-card
-                name: Force Car Charging
-                icon: mdi:car-electric
-                size: 20%
-                styles:
-                  card:
-                    - height: 60px
-                  name:
-                    - font-size: 11px
-                  icon:
-                    - width: 20px
-                tap_action:
-                  action: call-service
-                  service: electricity_planner.set_manual_override
-                  service_data: |
-                    [[[
-                      // Step 1: Choose action
-                      const actionInput = prompt('Choose action: charge or wait', 'charge');
-                      if (actionInput === null) {
-                        return;  // User cancelled
-                      }
-                      const actionChoice = actionInput.trim().toLowerCase();
-                      if (actionChoice !== 'charge' && actionChoice !== 'wait') {
-                        alert('Invalid action. Please enter "charge" or "wait".');
-                        return;
-                      }
-                      const action = actionChoice === 'charge' ? 'force_charge' : 'force_wait';
-
-                      // Step 2: Duration
-                      const durationInput = prompt('Override duration (minutes)', '120');
-                      if (durationInput === null) {
-                        return;  // User cancelled
-                      }
-                      const minutes = parseInt(durationInput, 10);
-                      const duration = Number.isFinite(minutes) ? Math.min(Math.max(minutes, 1), 1440) : 120;
-
-                      // Step 3: Charger limit (optional)
-                      const limitInput = prompt('Car charger limit (W) - leave empty for automatic', '');
-
-                      // Step 4: Grid setpoint (optional)
-                      const setpointInput = prompt('Grid setpoint (W) - leave empty for automatic', '');
-
-                      // Build service data
-                      const data = {
-                        target: 'car',
-                        action: action,
-                        duration: duration,
-                        reason: action === 'force_charge' ? 'Dashboard boost' : 'Dashboard pause'
-                      };
-
-                      // Add charger_limit if provided
-                      if (limitInput && limitInput.trim() !== '') {
-                        const limit = parseInt(limitInput, 10);
-                        if (Number.isFinite(limit) && limit >= 0 && limit <= 50000) {
-                          data.charger_limit = limit;
-                        }
-                      }
-
-                      // Add grid_setpoint if provided
-                      if (setpointInput && setpointInput.trim() !== '') {
-                        const setpoint = parseInt(setpointInput, 10);
-                        if (Number.isFinite(setpoint) && setpoint >= 0 && setpoint <= 50000) {
-                          data.grid_setpoint = setpoint;
-                        }
-                      }
-
-                      return data;
-                    ]]]
-              - type: custom:button-card
-                name: Clear all
-                icon: mdi:restore
-                size: 20%
-                styles:
-                  card:
-                    - height: 60px
-                  name:
-                    - font-size: 11px
-                  icon:
-                    - width: 20px
-                tap_action:
-                  action: call-service
-                  service: electricity_planner.clear_manual_override
-                  data:
-                    target: all
   - title: Prices
     path: prices
     icon: mdi:chart-line
@@ -608,6 +207,21 @@ views:
                   return intervals.map((interval) => {
                     return [new Date(interval.start).getTime(), interval.raw_price ?? 0];
                   });
+              - entity: sensor.electricity_planner_plan
+                name: Planned charging of the battery
+                type: area
+                curve: stepline
+                color: "#43a047"
+                opacity: 0.35
+                stroke_width: 0
+                show:
+                  legend_value: false
+                data_generator: |
+                  return (entity.attributes.windows ?? []).flatMap((w) => {
+                    const start = new Date(w.start).getTime();
+                    const end = new Date(w.end).getTime();
+                    return [[start - 1, null], [start, w.price], [end, w.price], [end + 1, null]];
+                  });
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
                 name: Total buy price
                 type: line
@@ -622,7 +236,7 @@ views:
                     return [new Date(interval.start).getTime(), interval.price ?? 0];
                   });
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Max Threshold
+                name: Price limit (car, and battery without a plan)
                 type: line
                 stroke_width: 2
                 color: "#c0392b"
@@ -661,7 +275,7 @@ views:
                     [endTime, maxThreshold]
                   ];
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Dynamic Threshold
+                name: Limit of the simple rules (no plan)
                 type: line
                 stroke_width: 3
                 color: "#e67e22"
@@ -871,7 +485,7 @@ views:
                   **Feed-in threshold:** {{ states('sensor.electricity_planner_diagnostics_monitoring_feed_in_price_threshold') | float(0) | round(4) }} €/kWh
 
               - type: markdown
-                title: Thresholds
+                title: Thresholds (car, and battery without a plan)
                 content: |
                   **Max price threshold:** {{ states('sensor.electricity_planner_diagnostics_monitoring_price_threshold') | float(0) | round(4) }} €/kWh
 
@@ -951,7 +565,7 @@ views:
                 show:
                   legend_value: false
               - entity: binary_sensor.electricity_planner_battery_charge_from_grid
-                name: Battery charging
+                name: Battery may charge
                 type: line
                 yaxis_id: decisions
                 curve: stepline
@@ -963,7 +577,7 @@ views:
                 show:
                   legend_value: false
               - entity: binary_sensor.electricity_planner_car_charge_from_grid
-                name: Car charging
+                name: Car may charge
                 type: line
                 yaxis_id: decisions
                 curve: stepline
@@ -1030,12 +644,12 @@ views:
               - **Price:** {{ cheapest_price | float(0) | round(4) }} €/kWh
 
               {% if best_window_start %}
-              **Best charging window ({{ best_window_hours }}h):**
+              **Cheapest hours in a row (not the plan, {{ best_window_hours }}h):**
 
               - **Time:** {{ best_window_start | as_datetime | default(best_window_start) | string }} - {{ best_window_end | as_datetime | default(best_window_end) | string }}
               - **Average price:** {{ best_window_price | float(0) | round(4) }} €/kWh
               {% else %}
-              **Best charging window:** Not enough consecutive low-price hours available
+              **Cheapest hours in a row:** Not enough consecutive low-price hours available
               {% endif %}
 
               {% if not is_stale and evaluated_at %}
@@ -1053,15 +667,51 @@ views:
               {% endif %}
 
           # Manual Override Controls
-  - title: Diagnostics
-    path: diagnostics
-    icon: mdi:bug-check
-    panel: true
-    cards:
-      - type: vertical-stack
+
+  # For fault finding; nothing here is needed every day.
+  - title: Technical
+    path: technical
+    icon: mdi:wrench
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
         cards:
+          - type: entities
+            title: Why (texts of the planner)
+            show_header_toggle: false
+            entities:
+              - {type: attribute, entity: binary_sensor.electricity_planner_battery_charge_from_grid, attribute: reason, name: House battery}
+              - {type: attribute, entity: binary_sensor.electricity_planner_car_charge_from_grid, attribute: reason, name: Car}
+              - {type: attribute, entity: sensor.electricity_planner_car_charger_limit, attribute: charger_limit_reason, name: Car limit}
+              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: grid_setpoint_reason, name: Grid setpoint}
+              - {type: attribute, entity: binary_sensor.electricity_planner_solar_feed_in_grid, attribute: reason, name: Selling sun}
+              - {type: attribute, entity: sensor.electricity_planner_inverter_derating_target, attribute: inverter_derating_reason, name: Inverter limit}
+              - {type: attribute, entity: switch.electricity_planner_arbitrage_mode, attribute: reason, name: Selling from the battery}
+              - {type: attribute, entity: switch.electricity_planner_negative_arbitrage_buy_mode, attribute: reason, name: Paid to use power}
+          - type: entities
+            title: What the planner allows and sends
+            show_header_toggle: false
+            entities:
+              - {entity: binary_sensor.electricity_planner_battery_charge_from_grid, name: Battery may charge from the grid}
+              - {entity: binary_sensor.electricity_planner_car_charge_from_grid, name: Car may charge}
+              - {entity: sensor.electricity_planner_grid_setpoint, name: Grid setpoint}
+              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: max_grid_setpoint, name: Import limit (W)}
+              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: monthly_grid_peak, name: Month peak used for the import limit (W)}
+              - {entity: sensor.electricity_planner_car_charger_limit, name: Car limit}
+              - {entity: sensor.electricity_planner_inverter_derating_target, name: Inverter limit}
+              - {entity: binary_sensor.electricity_planner_solar_derating_alarm, name: Inverter does not follow its limit}
+              - {entity: sensor.electricity_planner_data_unavailable_duration, name: Without prices for}
+              - {entity: binary_sensor.electricity_planner_data_nord_pool_available, name: Prices are known}
+              - {entity: sensor.electricity_planner_battery_soc_average, name: Average of all batteries}
+              - {entity: sensor.electricity_planner_solar_surplus_power, name: Sun left over}
+              - {entity: binary_sensor.electricity_planner_solar_producing_power, name: The sun gives power}
+              - {entity: binary_sensor.electricity_planner_solar_feed_in_grid, name: Sun may be sold}
+              - {entity: binary_sensor.electricity_planner_price_below_threshold, name: Price is below the simple limit}
+              - {entity: sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price, name: Price for selling}
+              - {entity: sensor.electricity_planner_decision_diagnostics, name: Permissions (not measured)}
           - type: markdown
-            title: Entity Status
+            title: Sensors
             content: |
               {% set entity_status = 'sensor.electricity_planner_diagnostics_monitoring_entity_status' %}
               {% set status_state = states(entity_status) %}
@@ -1084,9 +734,68 @@ views:
               {% else %}
               ✅ **All configured entities available**
               {% endif %}
-
           - type: markdown
-            title: Algorithm thresholds
+            title: Choices by hand
+            content: >
+              {% set diag_entity = 'sensor.electricity_planner_decision_diagnostics' %}
+              {% if states(diag_entity) in ['unknown', 'unavailable', None] %}
+              {% set diag_entity = 'sensor.electricity_planner_decision_diagnostics_diagnostic' %}
+              {% endif %}
+              {% set decisions = state_attr(diag_entity, 'decisions') %}
+              {% set overrides = decisions.manual_overrides if decisions else state_attr(diag_entity, 'manual_overrides') %}
+              {% if overrides %}
+              {% for key, value in overrides.items() %}
+              {% set target_name = {
+                'battery_grid_charging': 'Battery',
+                'car_grid_charging': 'Car',
+                'charger_limit': 'Charger limit',
+                'grid_setpoint': 'Grid setpoint'
+              }.get(key, key | replace('_', ' ') | title) %}
+              {% set until = value.expires_at | default(None) %}
+              {% set reason = value.reason | default('') %}
+              {% if key in ['charger_limit', 'grid_setpoint'] %}
+              **{{ target_name }}:** {{ value.value }}W{% if until %} (until {{ as_datetime(until).astimezone().strftime('%H:%M') }}){% endif %}{% if reason %} — {{ reason }}{% endif %}
+              {% else %}
+              {% set mode = ('charges to ' ~ (state_attr('sensor.electricity_planner_force_charge', 'battery_target') | int(100)) ~ '%, at the latest') if value.value and key == 'battery_grid_charging' else ('may charge' if value.value else 'waits') %}
+              **{{ target_name }}:** {{ mode }}{% if until %} (until {{ as_datetime(until).astimezone().strftime('%H:%M') }}){% endif %}{% if reason %} — {{ reason }}{% endif %}
+              {% endif %}
+
+              {% endfor %}
+              {% else %}
+              _None, everything is automatic._
+              {% endif %}
+      - type: grid
+        cards:
+          - type: entities
+            title: Fine tuning of smart charging
+            show_header_toggle: false
+            entities:
+              - {entity: number.electricity_planner_smart_charge_efficiency, name: Energy that comes back out}
+              - {entity: number.electricity_planner_smart_charge_wear_cost, name: Wear per charged kWh}
+              - {entity: number.electricity_planner_smart_charge_future_value, name: Value of what is left}
+              - {entity: number.electricity_planner_smart_charge_solar_confidence, name: Trust in the sun forecast}
+              - {entity: number.electricity_planner_smart_charge_min_run_minutes, name: Shortest charge}
+              - {entity: number.electricity_planner_smart_charge_history_days, name: Days for the usual price}
+              - {entity: number.electricity_planner_negative_buy_threshold, name: Paid to use power from}
+          - type: entities
+            title: Selling from the battery
+            show_header_toggle: false
+            entities:
+              - {entity: switch.electricity_planner_arbitrage_mode, name: Sell from the battery}
+              - {entity: number.electricity_planner_arbitrage_mode_reserve_soc, name: Do not sell below}
+              - {entity: number.electricity_planner_arbitrage_mode_reserve_soc_sunny, name: The same before a sunny day}
+              - {entity: number.electricity_planner_arbitrage_mode_deadline_hour, name: Sell until this hour}
+              - {entity: number.electricity_planner_arbitrage_round_trip_efficiency, name: Energy that comes back out}
+              - {entity: number.electricity_planner_arbitrage_degradation_cost, name: Wear per kWh}
+              - {entity: number.electricity_planner_arbitrage_minimum_profit, name: Least profit per kWh}
+          - {type: markdown, text_only: true, content: "While selling is off, its other settings do nothing for the battery. The hour also ends the time in which paid use is planned."}
+          - type: entities
+            title: Main breaker
+            entities:
+              - entity: number.electricity_planner_main_breaker_limit
+                name: Most from the grid for what you choose by hand
+          - type: markdown
+            title: Fixed limits
             content: |
               **Very low price threshold:** {{ states('sensor.electricity_planner_diagnostics_monitoring_very_low_price_threshold') }}%
 

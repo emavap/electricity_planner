@@ -63,10 +63,11 @@ async def test_async_setup_entry_adds_automation_and_diagnostic_entities():
         "abc123_low_price",
         "abc123_solar_production",
         "abc123_data_availability",
+        "abc123_car_force_charge",
     ]
     assert added[0].device_info["name"] == "Electricity Planner - Automation Controls"
     assert (
-        added[-1].device_info["name"]
+        added[-2].device_info["name"]
         == "Electricity Planner - Diagnostics & Monitoring"
     )
 
@@ -78,13 +79,13 @@ async def test_async_setup_entry_adds_automation_and_diagnostic_entities():
             BatteryGridChargingBinarySensor,
             "battery_grid_charging",
             "battery_grid_charging_reason",
-            "Battery: Charge from Grid",
+            "Battery: May Charge from Grid",
         ),
         (
             CarGridChargingBinarySensor,
             "car_grid_charging",
             "car_grid_charging_reason",
-            "Car: Charge from Grid",
+            "Car: May Charge from Grid",
         ),
     ],
 )

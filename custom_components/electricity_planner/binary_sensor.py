@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .const import (
     CONF_FEEDIN_PRICE_THRESHOLD,
@@ -21,6 +22,7 @@ from .const import (
     INTEGRATION_VERSION,
 )
 from .coordinator import ElectricityPlannerCoordinator
+from .force_entities import CarForceChargeBinarySensor
 
 
 async def async_setup_entry(
@@ -47,6 +49,7 @@ async def async_setup_entry(
     ]
 
     entities = automation_entities + diagnostic_entities
+    entities.append(CarForceChargeBinarySensor(coordinator, entry))
 
     async_add_entities(entities, False)
 
@@ -94,8 +97,12 @@ class BatteryGridChargingBinarySensor(ElectricityPlannerBinarySensorBase):
     ) -> None:
         """Initialize the battery grid charging binary sensor."""
         super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Battery: Charge from Grid"
+        # Permission, not a measurement. The entity id does not follow the name.
+        self._attr_name = "Battery: May Charge from Grid"
         self._attr_unique_id = f"{entry.entry_id}_battery_grid_charging"
+        self.entity_id = (
+            f"binary_sensor.{slugify(entry.title or DOMAIN)}_battery_charge_from_grid"
+        )
         self._attr_icon = "mdi:battery-charging"
         self._attr_device_class = BinarySensorDeviceClass.POWER
 
@@ -136,8 +143,11 @@ class CarGridChargingBinarySensor(ElectricityPlannerBinarySensorBase):
     ) -> None:
         """Initialize the car grid charging binary sensor."""
         super().__init__(coordinator, entry, device_suffix)
-        self._attr_name = "Car: Charge from Grid"
+        self._attr_name = "Car: May Charge from Grid"
         self._attr_unique_id = f"{entry.entry_id}_car_grid_charging"
+        self.entity_id = (
+            f"binary_sensor.{slugify(entry.title or DOMAIN)}_car_charge_from_grid"
+        )
         self._attr_icon = "mdi:car-electric"
         self._attr_device_class = BinarySensorDeviceClass.POWER
 

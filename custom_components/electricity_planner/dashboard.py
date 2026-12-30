@@ -5,15 +5,14 @@ storage-backed collection. The dashboard mirrors the bundled YAML template but
 is rewritten with the entity ids that the user actually configured, so every
 installation gets a working view without manual edits.
 
-The generated dashboard expects these HACS cards to be installed:
-- gauge-card-pro – price gauges
-- apexcharts-card – historical charts
-- button-card – manual override buttons
+The page with the price charts needs the HACS card apexcharts-card; the other
+pages use only cards of Home Assistant itself.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from dataclasses import dataclass
@@ -35,12 +34,16 @@ from .const import (
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
     CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
+    CONF_BATTERY_CAPACITIES,
+    CONF_BATTERY_SOC_ENTITIES,
+    CONF_CAR_READY_SOC_ENTITY,
     CONF_PHASE_MODE,
     DOMAIN,
     PHASE_MODE_SINGLE,
     PHASE_MODE_THREE,
     SMART_CHARGE_DEFAULTS,
 )
+from .helpers import device_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,9 +51,11 @@ MANAGED_KEY = "electricity_planner_managed"
 # MUST be bumped whenever dashboard_template.yaml or the 3-phase appendix
 # changes so existing installs re-save on next reload. The deep-diff in
 # _save_dashboard is a defence-in-depth; this stamp is the primary signal.
-MANAGED_VERSION = 37  # Smart grid charging controls
+MANAGED_VERSION = 39  # New pages, with force charge to a percentage
 TEMPLATE_FILENAME = "dashboard_template.yaml"
 THREE_PHASE_APPENDIX_FILENAME = "dashboard_template_3phase_appendix.yaml"
+FORCE_FILENAME = "dashboard_template_force.yaml"
+FORCE_CARD = "electricity_planner:force"
 
 ENTITY_WAIT_TIMEOUT = 30
 ENTITY_WAIT_INTERVAL = 1.0
@@ -81,6 +86,28 @@ ENTITY_REFERENCES: tuple[EntityReference, ...] = (
         )
     ),
     EntityReference("switch.electricity_planner_smart_grid_charging", "smart_charging"),
+    EntityReference("sensor.electricity_planner_plan", "plan"),
+    EntityReference("switch.electricity_planner_car_ready_by", "car_ready_by"),
+    EntityReference(
+        "switch.electricity_planner_car_ready_use_battery", "car_ready_use_battery"
+    ),
+    EntityReference("time.electricity_planner_car_ready_time", "car_ready_time"),
+    EntityReference(
+        "number.electricity_planner_arbitrage_mode_reserve_soc_sunny",
+        "arbitrage_mode_reserve_soc_sunny",
+    ),
+    EntityReference("sensor.electricity_planner_force_charge", "force_charge"),
+    EntityReference(
+        "number.electricity_planner_force_charge_target", "force_charge_target"
+    ),
+    EntityReference(
+        "button.electricity_planner_force_battery_start", "force_battery_start"
+    ),
+    EntityReference("button.electricity_planner_force_car_start", "force_car_start"),
+    EntityReference("button.electricity_planner_force_stop", "force_stop"),
+    EntityReference(
+        "number.electricity_planner_main_breaker_limit", "main_breaker_limit"
+    ),
     EntityReference(
         "binary_sensor.electricity_planner_battery_charge_from_grid",
         "battery_grid_charging",
@@ -307,6 +334,10 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
     _LOGGER.debug("Built %d entity replacements", len(replacements))
     unresolved_placeholders = _find_unresolved_placeholders(template_text, replacements)
     rendered_template = _apply_replacements(template_text, replacements)
+    if len(_entry_config(entry).get(CONF_BATTERY_SOC_ENTITIES) or []) == 2:
+        rendered_template = rendered_template.replace(
+            "all batteries together", "both batteries together"
+        )
     if unresolved_placeholders:
         _LOGGER.warning(
             "Deferring dashboard creation for %s: unresolved entity placeholders %s",
@@ -338,6 +369,8 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
             ),
         )
         return
+
+    _add_device_cards(hass, entry, dashboard_config)
 
     if _entry_phase_mode(entry) == PHASE_MODE_THREE:
         appendix_text = await _async_load_template_text(
@@ -377,6 +410,12 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
                 "Unable to merge dashboard appendix into managed dashboard structure"
             )
             return
+
+    force_text = await _async_load_template_text(hass, FORCE_FILENAME)
+    _insert_force_cards(
+        dashboard_config,
+        yaml.safe_load(_apply_replacements(force_text, replacements)) or [],
+    )
 
     dashboard_config[MANAGED_KEY] = {
         "entry_id": entry.entry_id,
@@ -872,6 +911,82 @@ def _entry_phase_mode(entry) -> str:
     return (
         options.get(CONF_PHASE_MODE) or data.get(CONF_PHASE_MODE) or PHASE_MODE_SINGLE
     )
+
+
+def _entry_config(entry) -> dict[str, Any]:
+    """Return the settings of the entry, options before data."""
+    return {
+        **(getattr(entry, "data", None) or {}),
+        **(getattr(entry, "options", None) or {}),
+    }
+
+
+def _level_tile(entity_id: str, name: str, icon: str, color: str, width: int) -> dict:
+    return {
+        "type": "tile",
+        "entity": entity_id,
+        "name": name,
+        "icon": icon,
+        "color": color,
+        "features": [{"type": "bar-gauge", "min": 0, "max": 100}],
+        "grid_options": {"columns": width, "rows": 2},
+    }
+
+
+def _add_device_cards(
+    hass: HomeAssistant, entry, dashboard_config: dict[str, Any]
+) -> None:
+    """Put tiles of the configured batteries and car in place of the markers."""
+    config = _entry_config(entry)
+    capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
+    batteries = list(config.get(CONF_BATTERY_SOC_ENTITIES) or [])
+    batteries.sort(key=lambda item: -float(capacities.get(item) or 0))
+    battery_tiles = []
+    for entity_id in batteries:
+        name = device_name(hass, entity_id, "Battery")
+        if capacities.get(entity_id):
+            name += f", {float(capacities[entity_id]):g} kWh"
+        width = 6 if len(batteries) > 1 else 12
+        battery_tiles.append(
+            _level_tile(entity_id, name, "mdi:home-battery", "green", width)
+        )
+    car = config.get(CONF_CAR_READY_SOC_ENTITY)
+    tiles = {
+        "electricity_planner:batteries": battery_tiles,
+        "electricity_planner:car": (
+            [
+                _level_tile(
+                    car, device_name(hass, car, "Car"), "mdi:car-electric", "cyan", 12
+                )
+            ]
+            if car
+            else []
+        ),
+    }
+    for view in dashboard_config["views"]:
+        for section in view.get("sections") or []:
+            section["cards"] = [
+                new
+                for card in section.get("cards") or []
+                for new in tiles.get(card.get("type"), [card])
+            ]
+
+
+def _insert_force_cards(node: Any, cards: list[dict[str, Any]]) -> None:
+    """Replace every force charge card in a page by its real cards."""
+    for value in node.values() if isinstance(node, dict) else node:
+        if isinstance(value, (dict, list)):
+            _insert_force_cards(value, cards)
+    if isinstance(node, list):
+        node[:] = [
+            new
+            for item in node
+            for new in (
+                copy.deepcopy(cards)
+                if isinstance(item, dict) and item.get("type") == FORCE_CARD
+                else [item]
+            )
+        ]
 
 
 def _append_cards_to_primary_stack(

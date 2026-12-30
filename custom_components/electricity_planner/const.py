@@ -331,6 +331,14 @@ PRICE_POSITION_CACHE_SIZE = 32  # Reduced from 128 - typical daily usage is <10
 
 SERVICE_SET_MANUAL_OVERRIDE = "set_manual_override"
 SERVICE_CLEAR_MANUAL_OVERRIDE = "clear_manual_override"
+SERVICE_START_FORCE_CHARGE = "start_force_charge"
+SERVICE_STOP_FORCE_CHARGE = "stop_force_charge"
+ATTR_TARGET_SOC = "target_soc"
+
+# Highest import (W) a forced charge or typed watts may ask for. Fits a
+# main breaker of 25 A (5,750 W), minus a margin.
+CONF_MAIN_BREAKER_LIMIT = "main_breaker_limit"
+DEFAULT_MAIN_BREAKER_LIMIT = 5200
 
 ATTR_ENTRY_ID = "entry_id"
 ATTR_TARGET = "target"
@@ -355,4 +363,4 @@ MAX_POWER_VALIDATION_W = (
 )
 MAX_CAR_POWER_VALIDATION_W = 22000  # Maximum reasonable car charging power
 
-INTEGRATION_VERSION = "6.9.1"
+INTEGRATION_VERSION = "6.10.0"

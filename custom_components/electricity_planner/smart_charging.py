@@ -48,7 +48,12 @@ from .const import (
     SMART_CHARGE_LIMITS,
 )
 from .helpers import is_in_month_peak_transition_window
-from .smart_charge_optimizer import SmartChargeParams, SmartChargeSlot, optimize
+from .smart_charge_optimizer import (
+    SmartChargeParams,
+    SmartChargeSlot,
+    follow_plan,
+    optimize,
+)
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -110,6 +115,8 @@ class SmartChargingPlanner:
         self._load_reading: tuple[float, datetime] | None = None
         self._load_history: list[tuple[datetime, float]] = []
         self._statistics_problem: str | None = None
+        # What the present decision will do; only for the explanation.
+        self.schedule: dict[str, Any] | None = None
 
     # -- settings ---------------------------------------------------------
     @property
@@ -128,15 +135,17 @@ class SmartChargingPlanner:
     # -- plan -------------------------------------------------------------
     async def async_build_plan(self, data: dict[str, Any]) -> dict[str, Any]:
         """Return the plan for this cycle; never raises."""
+        holding = self._holding
         if not self.enabled:
             self._stop()
             self._logged_problem = None
-            return {
+            plan = {
                 "enabled": False,
                 "available": False,
                 "charge": False,
                 "reason": "Smart grid charging is switched off",
             }
+            return self._with_reserve(plan, data, holding)
         try:
             plan = await self._async_plan(data)
         except Exception:
@@ -146,6 +155,23 @@ class SmartChargingPlanner:
         if problem and problem != self._logged_problem:
             _LOGGER.warning("%s", problem)
         self._logged_problem = problem
+        return plan if plan["available"] else self._with_reserve(plan, data, holding)
+
+    def _with_reserve(
+        self, plan: dict[str, Any], data: dict[str, Any], holding: bool
+    ) -> dict[str, Any]:
+        """Keep the reserve for load peaks also when there is no smart plan.
+
+        Never raises: without a reserve the ordinary rules still work.
+        """
+        try:
+            battery = self._battery(data)
+            load = self._house_load(data, dt_util.utcnow())
+            if battery is not None:
+                self._holding = holding
+                plan.update(self._hold(battery["soc"], load))
+        except Exception:
+            _LOGGER.exception("The reserve for load peaks could not be calculated")
         return plan
 
     def _stop(self) -> None:
@@ -153,6 +179,7 @@ class SmartChargingPlanner:
         self._decision = None
         self._decision_key = None
         self._charging_since = None
+        self.schedule = None
 
     def _unavailable(self, problem: str) -> dict[str, Any]:
         self._stop()
@@ -388,7 +415,55 @@ class SmartChargingPlanner:
         result = await coordinator.hass.async_add_executor_job(
             optimize, battery["capacity"] * soc / 100, model, params
         )
-        return self._decision_from(result, now, soc, maximum, slots, level)
+        decision = self._decision_from(result, now, soc, maximum, slots, level)
+        self.schedule = self._schedule(decision, result, soc, slots, model, params)
+        return decision
+
+    def _schedule(
+        self,
+        decision: dict[str, Any],
+        result: Any,
+        soc: float,
+        slots: list[tuple[datetime, datetime, float, float]],
+        model: list[SmartChargeSlot],
+        params: SmartChargeParams,
+    ) -> dict[str, Any] | None:
+        """Return times, levels, energy and money of this decision; never raises."""
+        try:
+            percent = params.capacity_kwh / 100
+            planned = set(result.charge_slots) - {0}
+            if decision["charge"]:
+                planned.add(0)
+            energy = soc * percent
+            rows, cost = follow_plan(
+                energy,
+                model,
+                params,
+                planned,
+                (
+                    energy
+                    if 0 in planned and self._charging_since is not None
+                    else (params.max_soc - _START_MARGIN_SOC) * percent
+                ),
+            )
+            without = follow_plan(energy, model, params, ())[1]
+            return {
+                "rows": [
+                    {
+                        "start": slots[number][0],
+                        "end": slots[number][1],
+                        "price": slots[number][2],
+                        "soc_before": before / percent,
+                        "soc_after": after / percent,
+                        "kwh": bought,
+                    }
+                    for number, before, after, bought in rows
+                ],
+                "benefit_eur": without - cost,
+            }
+        except Exception:
+            _LOGGER.debug("No schedule for the explanation", exc_info=True)
+            return None
 
     def _decision_from(
         self,

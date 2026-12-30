@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from .strategies import StrategyManager
 
 _MIN_BATTERY_ON_HOLD_SECONDS = 5 * 60
+# An emergency charge goes on until this far above its limit, so it does not switch
+# on and off with every step of the battery level.
+_EMERGENCY_MARGIN_SOC = 3.0
 
 
 class BatteryChargingDecisionCalculator:
@@ -32,12 +35,56 @@ class BatteryChargingDecisionCalculator:
         self._settings = settings
         self._strategy_manager = strategy_manager
         self._config = config
+        self._emergency = False
 
     def refresh(self, settings: "EngineSettings", config: dict[str, Any]) -> None:
         self._settings = settings
         self._config = config
 
     def decide(
+        self,
+        price_analysis: dict[str, Any],
+        battery_analysis: dict[str, Any],
+        power_allocation: dict[str, Any],
+        power_analysis: dict[str, Any],
+        time_context: dict[str, Any],
+        ctx: "CycleContext",
+    ) -> dict[str, Any]:
+        """Decide on grid charging and on keeping the reserve for load peaks."""
+        decision = self._decide_charging(
+            price_analysis,
+            battery_analysis,
+            power_allocation,
+            power_analysis,
+            time_context,
+            ctx,
+        )
+        plan = getattr(ctx, "smart_charge_plan", None) or {}
+        if (
+            "battery_reserve_hold" not in decision
+            and not decision["battery_grid_charging"]
+            and not ctx.arbitrage_mode_export_active
+            and plan.get("hold")
+        ):
+            # Without a smart plan the reserve counts just the same.
+            decision["battery_reserve_hold"] = True
+            decision["battery_grid_charging_reason"] = (
+                f"{decision['battery_grid_charging_reason']}; {plan['hold_reason']}"
+            )
+        return decision
+
+    def _emergency_limit(self, average_soc: float | None, ctx: "CycleContext") -> float:
+        """Return the emergency limit, with a margin while such a charge runs."""
+        limit = self._settings.emergency_soc_threshold
+        if average_soc is None:
+            return limit
+        going_on = self._emergency and ctx.previous_battery_grid_charging
+        if going_on:
+            limit += _EMERGENCY_MARGIN_SOC
+        self._emergency = average_soc <= limit
+        return limit
+
+    def _decide_charging(
         self,
         price_analysis: dict[str, Any],
         battery_analysis: dict[str, Any],
@@ -121,7 +168,8 @@ class BatteryChargingDecisionCalculator:
                 "strategy_trace": [],
             }
 
-        smart = self._decide_smart(battery_analysis, power_allocation, ctx)
+        emergency = self._emergency_limit(battery_analysis.get("average_soc"), ctx)
+        smart = self._decide_smart(battery_analysis, power_allocation, ctx, emergency)
         if smart is not None:
             return smart
 
@@ -182,6 +230,7 @@ class BatteryChargingDecisionCalculator:
             "effective_threshold": ctx.effective_battery_price_threshold,
             "soc_price_multiplier": ctx.soc_price_multiplier,
             "threshold_relaxed": ctx.threshold_relaxed,
+            "emergency_limit": emergency,
         }
 
         should_charge, reason = self._strategy_manager.evaluate(context)
@@ -201,6 +250,7 @@ class BatteryChargingDecisionCalculator:
         battery_analysis: dict[str, Any],
         power_allocation: dict[str, Any],
         ctx: "CycleContext",
+        emergency_limit: float,
     ) -> dict[str, Any] | None:
         """Return the smart plan's decision, or None to use the strategies.
 
@@ -212,7 +262,7 @@ class BatteryChargingDecisionCalculator:
         if not plan.get("available") or not ctx.has_price_data:
             return None
         average_soc = battery_analysis.get("average_soc")
-        if average_soc is None or average_soc <= self._settings.emergency_soc_threshold:
+        if average_soc is None or average_soc <= emergency_limit:
             return None
 
         # The solar check needs an unbroken series of samples to tell sustained sun

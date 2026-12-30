@@ -1164,7 +1164,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     default=self.data.get(CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=3000, max=30000, step=1000, unit_of_measurement="W"
+                        min=3000, max=30000, step=100, unit_of_measurement="W"
                     )
                 ),
                 vol.Optional(
@@ -2195,7 +2195,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     default=self.data.get(CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=3000, max=30000, step=1000, unit_of_measurement="W"
+                        min=3000, max=30000, step=100, unit_of_measurement="W"
                     )
                 ),
                 vol.Optional(

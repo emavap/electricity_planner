@@ -37,8 +37,10 @@ nav:
   - Home: index.md
   - Architecture: architecture.md
   - Decision Engine: decision-engine.md
+  - Force charge: force-charge.md
   - Strategies: strategies.md
   - Development: development.md
+  - Release 6.10.0: release-6.10.0.md
   - Release 6.9.1: release-6.9.1.md
   - Release 6.9.0: release-6.9.0.md
   - Release 6.8.2: release-6.8.2.md

@@ -123,10 +123,16 @@ def test_managed_dashboard_template_splits_heavy_cards_into_secondary_views():
     views = parsed["views"]
 
     assert [view["title"] for view in views] == [
-        "Overview",
-        "Controls",
+        "Now",
+        "Settings",
         "Prices",
-        "Diagnostics",
+        "Technical",
+    ]
+    # Links to the first three pages of older versions keep working.
+    assert [view["path"] for view in views[:3]] == [
+        "electricity-planner",
+        "controls",
+        "prices",
     ]
 
     overview_text = json.dumps(views[0])
@@ -137,7 +143,7 @@ def test_managed_dashboard_template_splits_heavy_cards_into_secondary_views():
     assert "Electricity Buy Prices (History + Future)" in prices_text
     assert "Electricity Sell Prices (History + Future)" in prices_text
     assert "Price & Decisions (24h)" in prices_text
-    assert "Algorithm thresholds" in diagnostics_text
+    assert "Why (texts of the planner)" in diagnostics_text
 
 
 def test_dashboard_template_keeps_dump_threshold_on_sell_graph():
@@ -301,7 +307,7 @@ def test_managed_dashboard_template_includes_negative_arbitrage_buy_reason():
     """Managed dashboard should expose the Negative Arbitrage Buy reason attribute row."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
 
-    assert "name: Negative Arbitrage Buy reason" in template
+    assert "attribute: reason, name: Paid to use power" in template
     assert "switch.electricity_planner_negative_arbitrage_buy_mode" in template
 
 
@@ -414,25 +420,25 @@ def test_bundled_dashboards_include_battery_controls_quick_reference():
         assert "**Disable Battery Charging**" in battery_section
 
 
-def test_managed_dashboard_template_includes_battery_controls_quick_reference():
-    """Managed template should ship the same Battery Controls explanations card."""
+def test_managed_settings_page_separates_the_fallback():
+    """Settings that only act without a plan stand apart, and nothing is untrue."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
-    battery_section = template.split("title: Battery Controls", 1)[1].split(
-        "title: Decisions", 1
-    )[0]
-
-    assert "Battery Controls — quick reference" in battery_section
-    assert "**Grid Max SOC**" in battery_section
-    assert "**Grid Max SOC (high solar)**" in battery_section
-    assert "**Solar Max SOC**" in battery_section
-    assert "**Sunny Forecast Trigger**" in battery_section
-    assert "**Arbitrage Reserve SOC**" in battery_section
-    assert "**Arbitrage Deadline Hour**" in battery_section
-    assert "**Negative Arbitrage Buy Threshold**" in battery_section
-    assert "**Car permissive**" in battery_section
-    assert "**Arbitrage mode**" in battery_section
-    assert "**Negative Arbitrage Buy Mode**" in battery_section
-    assert "**Disable Battery Charging**" in battery_section
+    settings = yaml.safe_load(template)["views"][1]
+    texts = [json.dumps(section) for section in settings["sections"]]
+    fallback = texts[-1]
+    assert "Fallback, only used without a plan" in fallback
+    for key in (
+        "max_soc_threshold",
+        "max_soc_threshold_sunny",
+        "sunny_forecast_threshold_kwh",
+    ):
+        entity = f'"number.electricity_planner_{key}"'
+        assert entity in fallback
+        assert not any(entity in text for text in texts[:-1])
+    # Permission is not called charging, and the old limit card is gone.
+    assert "Active Grid Charging Limit" not in template
+    assert "name: Battery charging" not in template
+    assert "name: Car charging" not in template
 
 
 def test_bundled_three_phase_dashboard_includes_shared_single_phase_sections():
@@ -498,10 +504,6 @@ def test_bundled_three_phase_dashboard_documents_required_custom_cards():
 def test_manual_override_status_formats_numeric_overrides_as_watts():
     """Dashboard status should format numeric override values as watts."""
     paths = [
-        Path(__file__).parent.parent
-        / "custom_components"
-        / "electricity_planner"
-        / "dashboard_template.yaml",
         Path(__file__).parent.parent / "electricity_planner_dashboard.yaml",
         Path(__file__).parent.parent / "electricity_planner_3phase_dashboard.yaml",
     ]
@@ -981,8 +983,7 @@ async def test_dashboard_template_includes_arbitrage_reason():
     template = dashboard._load_template_text()
 
     assert "entity: switch.electricity_planner_arbitrage_mode" in template
-    assert "attribute: reason" in template
-    assert "name: Arbitrage reason" in template
+    assert "attribute: reason, name: Selling from the battery" in template
 
 
 @pytest.mark.asyncio
@@ -992,3 +993,48 @@ async def test_dashboard_template_includes_inverter_derating_entities():
 
     assert "entity: sensor.electricity_planner_inverter_derating_target" in template
     assert "entity: binary_sensor.electricity_planner_solar_derating_alarm" in template
+
+
+def test_every_setting_has_a_place_on_the_pages():
+    """No setting of the planner disappears from the dashboard."""
+    template = dashboard._load_template_text()
+    placeholders = {ref.placeholder for ref in dashboard.ENTITY_REFERENCES}
+    settings = {
+        item
+        for item in placeholders
+        if item.startswith(("number.", "switch.", "time."))
+    }
+    # 27 and the two of the force charge: its percentage and the breaker limit.
+    assert len(settings) == 29
+    page = yaml.safe_load(template)
+    dashboard._insert_force_cards(
+        page, yaml.safe_load(dashboard._load_template_text(dashboard.FORCE_FILENAME))
+    )
+    used = {entity for view in page["views"] for entity in _entities(view)}
+    assert settings <= used
+    # Everything on the pages is known to the replacement table.
+    assert {item for item in used if "planner" in item} <= placeholders
+
+
+def _entities(node):
+    if isinstance(node, dict):
+        if isinstance(node.get("entity"), str):
+            yield node["entity"]
+        for value in node.values():
+            yield from _entities(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _entities(value)
+
+
+def test_settings_tiles_use_the_full_width():
+    """At half width a phone cuts the names off."""
+    settings = yaml.safe_load(dashboard._load_template_text())["views"][1]
+    tiles = [
+        card
+        for section in settings["sections"]
+        for card in section["cards"]
+        if card["type"] == "tile"
+    ]
+    assert len(tiles) == 11
+    assert all(tile["grid_options"] == {"columns": 12} for tile in tiles)

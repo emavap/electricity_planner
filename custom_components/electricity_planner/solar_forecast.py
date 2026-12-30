@@ -21,6 +21,7 @@ from .const import (
     CONF_SOLAR_FORECAST_TODAY_ENTITY,
     DEFAULT_SOLAR_FORECAST_START_HOUR,
 )
+from .helpers import written_before
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -113,7 +114,11 @@ class SolarForecastService:
         # the correct day after midnight) over the stale cache.
         if today_entity:
             today_value = await coordinator._get_state_value(today_entity)
-            if today_value is not None:
+            # Shortly after midnight the sensor still shows yesterday's total; the
+            # value stored yesterday as "tomorrow" is the right one.
+            if today_value is not None and not written_before(
+                coordinator.hass, today_entity, dt_util.start_of_local_day(today)
+            ):
                 coordinator._solar_forecast_source = "today_live"
                 _LOGGER.debug(
                     "Using energy_production_today (%.1f kWh) for "

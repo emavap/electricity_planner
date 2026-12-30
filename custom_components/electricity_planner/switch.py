@@ -299,21 +299,19 @@ class BatteryChargingDisableSwitch(CoordinatorEntity, SwitchEntity):
     @property
     def is_on(self) -> bool:
         """Return true if battery charging is disabled (override active)."""
-        override = self.coordinator.get_manual_override("battery_grid_charging")
-        if override is None:
-            return False
-        # Check if the override is forcing charging OFF (disabled)
-        return override.get("value") is False
+        return self.coordinator.get_never_charge() is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        override = self.coordinator.get_manual_override("battery_grid_charging")
-        if override and override.get("value") is False:
+        override = self.coordinator.get_never_charge()
+        if override:
             set_at = override.get("set_at")
             expires_at = override.get("expires_at")
             return {
                 "override_active": True,
+                "waits_for_force_charge": self.coordinator.force.record("battery")
+                is not None,
                 "reason": override.get("reason", "Manual disable"),
                 "set_at": set_at.isoformat() if set_at else None,
                 "expires_at": expires_at.isoformat() if expires_at else "Never",
@@ -354,7 +352,7 @@ class BatteryChargingDisableSwitch(CoordinatorEntity, SwitchEntity):
         _LOGGER.info(
             "Clearing manual battery charging disable - resuming automatic mode"
         )
-        await self.coordinator.async_clear_manual_override(target="battery")
+        await self.coordinator.async_end_never_charge()
         await self.coordinator.async_request_refresh()
 
 

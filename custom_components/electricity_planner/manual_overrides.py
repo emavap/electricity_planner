@@ -15,6 +15,18 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
 
+from .force_charge import (
+    BATTERY,
+    FULL_SOC,
+    MAX_BATTERY_FORCE,
+    MAX_NUMBER_OVERRIDE,
+    NUMBERS,
+    SLOTS,
+    ForceCharge,
+    is_force,
+    number,
+)
+
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
 
@@ -40,6 +52,7 @@ class ManualOverrideManager:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        self.force = ForceCharge(coordinator)
 
     @staticmethod
     def serialize_stored_datetime(value: datetime | None) -> str | None:
@@ -69,12 +82,20 @@ class ManualOverrideManager:
 
         expires_at: datetime | None = override.get("expires_at")
         if expires_at and expires_at <= dt_util.utcnow():
-            coordinator._manual_overrides[key] = None
+            self._expire(key)
             _LOGGER.debug("Removed expired manual override on read: %s", key)
             self.schedule_persist()
-            return None
+            return coordinator._manual_overrides.get(key)
 
         return override
+
+    def _expire(self, key: str) -> None:
+        """Remove an expired override; the end of a force restores what waited."""
+        if is_force(self._coordinator._manual_overrides.get(key)):
+            target = next(name for name, slot in SLOTS.items() if slot == key)
+            self.force.end(target, "time", dt_util.utcnow())
+        else:
+            self._coordinator._manual_overrides[key] = None
 
     async def load(self) -> None:
         """Load persisted manual overrides from storage."""
@@ -116,6 +137,13 @@ class ManualOverrideManager:
                 overrides_changed = True
                 continue
 
+            if key in NUMBERS and not isinstance(value, (int, float)):
+                value = number(value)
+            if key in NUMBERS and number(value) is None:
+                _LOGGER.warning("Ignoring the damaged stored value of %s", key)
+                overrides_changed = True
+                continue
+
             expires_at = self.parse_stored_datetime(payload.get("expires_at"))
             if expires_at is not None and expires_at <= dt_util.utcnow():
                 overrides_changed = True
@@ -127,20 +155,131 @@ class ManualOverrideManager:
                 "set_at": self.parse_stored_datetime(payload.get("set_at")),
                 "expires_at": expires_at,
             }
+            if payload.get("with"):
+                loaded_overrides[key]["with"] = payload["with"]
+            if key == BATTERY and value is True:
+                # Stored by a version without a percentage and an end.
+                latest = dt_util.utcnow() + MAX_BATTERY_FORCE
+                loaded_overrides[key]["target_soc"] = FULL_SOC
+                loaded_overrides[key]["expires_at"] = min(expires_at or latest, latest)
 
+        before = dict(loaded_overrides)
+        try:
+            overrides_changed |= self._load_force(stored.get("force"), loaded_overrides)
+        except Exception as err:
+            # Never stop the start-up: "never charge" stays, the force is dropped.
+            _LOGGER.warning("Ignoring the damaged stored force charge: %r", err)
+            loaded_overrides = before
+            self.force.choice, self.force.last = None, {}
+            overrides_changed = True
         coordinator._manual_overrides.update(loaded_overrides)
 
         if overrides_changed:
             await self.persist()
 
+    def _load_force(
+        self, stored: Any, loaded: dict[str, dict[str, Any] | None]
+    ) -> bool:
+        """Read the running forces; return whether something ended meanwhile."""
+        if not isinstance(stored, dict):
+            return False
+        now = dt_util.utcnow()
+        damaged = []
+        choice = stored.get("choice")
+        self.force.choice = number(choice)
+        if choice is not None and self.force.choice is None:
+            damaged.append("choice")
+        stored_last = stored.get("last") or {}
+        if not isinstance(stored_last, dict):
+            damaged.append("last")
+            stored_last = {}
+        for target, last in stored_last.items():
+            last = last if isinstance(last, dict) else {}
+            at = self.parse_stored_datetime(last.get("at"))
+            soc = last.get("target_soc")
+            if (
+                target not in SLOTS
+                or at is None
+                or not isinstance(last.get("result"), str)
+                or (soc is not None and number(soc) is None)
+            ):
+                damaged.append(f"last {target}")
+                continue
+            self.force.last[target] = {**last, "at": at, "target_soc": number(soc)}
+        ended = False
+        for target, slot in SLOTS.items():
+            payload = stored.get(target)
+            if not isinstance(payload, dict):
+                continue
+            record = {
+                **payload,
+                "value": True,
+                "set_at": self.parse_stored_datetime(payload.get("set_at")),
+                "expires_at": self.parse_stored_datetime(payload.get("expires_at")),
+            }
+            expires_at = record["expires_at"]
+            if target == "battery":
+                record["target_soc"] = number(payload.get("target_soc"))
+                if record["target_soc"] is None or expires_at is None:
+                    # Without a percentage and an end it could go on for ever.
+                    damaged.append(target)
+                    continue
+            if expires_at is not None and expires_at <= now:
+                self.force.last[target] = {
+                    "result": "time",
+                    "at": expires_at,
+                    "target_soc": record.get("target_soc"),
+                }
+                ended = True
+                continue
+            if loaded.get(slot):
+                record["suspended"] = loaded[slot]
+            loaded[slot] = record
+        if damaged:
+            _LOGGER.warning(
+                "Ignoring damaged stored values of the force charge: %s",
+                ", ".join(damaged),
+            )
+        return ended or bool(damaged)
+
+    def _force_to_save(self) -> dict[str, Any]:
+        """Return the part of the file that older versions do not read."""
+        force = self.force
+        result: dict[str, Any] = {}
+        for target in SLOTS:
+            if record := force.record(target):
+                result[target] = {
+                    key: value
+                    for key, value in record.items()
+                    if key not in ("value", "suspended", "paused")
+                }
+                for key in ("set_at", "expires_at"):
+                    result[target][key] = self.serialize_stored_datetime(
+                        record.get(key)
+                    )
+        if force.last:
+            result["last"] = {
+                target: {**last, "at": self.serialize_stored_datetime(last["at"])}
+                for target, last in force.last.items()
+            }
+        if force.choice is not None:
+            result["choice"] = force.choice
+        return result
+
     async def persist(self) -> None:
-        """Persist active manual overrides for restart recovery."""
+        """Persist active manual overrides for restart recovery.
+
+        A running force is stored apart. An older version then only sees the
+        choice that waits behind it, such as "never charge".
+        """
         coordinator = self._coordinator
         if coordinator._manual_override_store is None:
             return
 
         overrides_to_save: dict[str, dict[str, Any]] = {}
         for key, override in coordinator._manual_overrides.items():
+            if is_force(override):
+                override = override.get("suspended")
             if not override:
                 continue
             overrides_to_save[key] = {
@@ -151,10 +290,13 @@ class ManualOverrideManager:
                     override.get("expires_at")
                 ),
             }
+            if override.get("with"):
+                overrides_to_save[key]["with"] = override["with"]
 
-        await coordinator._manual_override_store.async_save(
-            {"overrides": overrides_to_save}
-        )
+        payload: dict[str, Any] = {"overrides": overrides_to_save}
+        if force := self._force_to_save():
+            payload["force"] = force
+        await coordinator._manual_override_store.async_save(payload)
 
     def schedule_persist(self) -> None:
         """Persist manual overrides without blocking sync callers."""
@@ -171,8 +313,13 @@ class ManualOverrideManager:
         reason: str | None,
         charger_limit: int | None = None,
         grid_setpoint: int | None = None,
+        target_soc: float | None = None,
     ) -> None:
-        """Apply a manual override for battery/car decisions, charger limit, or grid setpoint."""
+        """Apply a manual override for battery/car decisions, charger limit, or grid setpoint.
+
+        Charging the battery ends at ``target_soc`` (full when not given) and after
+        12 hours at the latest. A "never charge" waits behind it and comes back.
+        """
         coordinator = self._coordinator
         now = dt_util.utcnow()
         expires_at = now + duration if duration is not None else None
@@ -182,12 +329,21 @@ class ManualOverrideManager:
             manual_reason = reason or ("force charge" if value else "force wait")
             for coordinator_key in resolved_targets:
                 if coordinator_key in ("battery_grid_charging", "car_grid_charging"):
-                    coordinator._manual_overrides[coordinator_key] = {
-                        "value": value,
-                        "reason": manual_reason,
-                        "expires_at": expires_at,
-                        "set_at": now,
-                    }
+                    kind = "battery" if coordinator_key == BATTERY else "car"
+                    if value:
+                        record = self.force.make_record(
+                            kind, target_soc, duration, manual_reason, now
+                        )
+                    else:
+                        # The last choice wins: it also ends a running force.
+                        self.force.end(kind, "stopped", now)
+                        record = {
+                            "value": value,
+                            "reason": manual_reason,
+                            "expires_at": expires_at,
+                            "set_at": now,
+                        }
+                    coordinator._manual_overrides[coordinator_key] = record
                     _LOGGER.info(
                         "Manual override set for %s → %s (expires %s)",
                         coordinator_key,
@@ -200,12 +356,17 @@ class ManualOverrideManager:
         # Charging" prompt bundles ``charger_limit`` and ``grid_setpoint`` into
         # the same ``target='car'`` service call, so gating these on the target
         # string would silently drop user input.
+        # A number typed together with a force ends with that force.
+        bundle = {"with": target} if value and target in (*SLOTS, "both") else {}
+        if duration is None:
+            expires_at = now + MAX_NUMBER_OVERRIDE
         if charger_limit is not None:
             coordinator._manual_overrides["charger_limit"] = {
                 "value": charger_limit,
                 "reason": reason or "Manual charger limit override",
                 "expires_at": expires_at,
                 "set_at": now,
+                **bundle,
             }
             _LOGGER.info(
                 "Manual override set for charger_limit → %dW (expires %s)",
@@ -219,6 +380,7 @@ class ManualOverrideManager:
                 "reason": reason or "Manual grid setpoint override",
                 "expires_at": expires_at,
                 "set_at": now,
+                **bundle,
             }
             _LOGGER.info(
                 "Manual override set for grid_setpoint → %dW (expires %s)",
@@ -238,6 +400,58 @@ class ManualOverrideManager:
             coordinator._manual_overrides[coordinator_key] = None
         await self.persist()
 
+    async def start_force(
+        self,
+        target: str,
+        target_soc: float | None = None,
+        duration: timedelta | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Charge the battery to a percentage, or the car, from now on."""
+        if target == "battery":
+            target_soc = self.force.target if target_soc is None else target_soc
+            self.force.check_start(target_soc)
+        for key in NUMBERS:
+            # Starting again also replaces the numbers typed with the old force.
+            typed = self._coordinator._manual_overrides.get(key)
+            if typed and typed.get("with") == target:
+                self._coordinator._manual_overrides[key] = None
+        await self.set_override(
+            target, True, duration, reason or "Forced by you", target_soc=target_soc
+        )
+
+    async def stop_force(self, target: str | None = None) -> None:
+        """Stop the forces and typed numbers. "Never charge" is not touched."""
+        now = dt_util.utcnow()
+        for kind in SLOTS:
+            if target in (None, "all", kind):
+                self.force.end(kind, "stopped", now)
+        if target in (None, "all"):
+            for key in NUMBERS:
+                self._coordinator._manual_overrides[key] = None
+        await self.persist()
+
+    async def end_never_charge(self) -> None:
+        """Switch "never charge" off; a running force goes on."""
+        record = self.force.record("battery")
+        if record is None:
+            await self.clear("battery")
+            return
+        record.pop("suspended", None)
+        await self.persist()
+
+    def get_never_charge(self) -> dict[str, Any] | None:
+        """Return the "never charge" or "wait" choice, also while it waits."""
+        override = self.get(BATTERY)
+        if is_force(override):
+            override = override.get("suspended")
+        return override if override and override.get("value") is False else None
+
+    async def set_force_target(self, value: float) -> None:
+        """Remember the percentage for the next force."""
+        self.force.choice = float(value)
+        await self.persist()
+
     def apply(self, decision: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
         """Apply active manual overrides to the decision payload."""
         coordinator = self._coordinator
@@ -247,25 +461,34 @@ class ManualOverrideManager:
         augmented_trace = list(base_trace)
         changed_targets: set[str] = set()
 
-        expired_keys: list[str] = []
+        expired_keys = [
+            key
+            for key, override in coordinator._manual_overrides.items()
+            if override
+            and override.get("expires_at")
+            and override["expires_at"] <= now
+        ]
+        for key in expired_keys:
+            self._expire(key)
+            _LOGGER.debug("Removed expired manual override: %s", key)
+        if expired_keys:
+            self.schedule_persist()
 
-        for coordinator_key, override in coordinator._manual_overrides.items():
+        for coordinator_key in coordinator._manual_overrides:
+            override = self.force.effective(coordinator_key)
             if not override:
                 continue
 
             expires_at: datetime | None = override.get("expires_at")
-            if expires_at and expires_at <= now:
-                expired_keys.append(coordinator_key)
-                continue
 
             override_value = override["value"]
             manual_reason: str = override.get("reason", "Manual override")
 
             if coordinator_key in ("charger_limit", "grid_setpoint"):
-                previous_value = decision.get(coordinator_key)
+                # A typed value counts as typed, also when it equals the
+                # automatic value.
                 decision[coordinator_key] = override_value
-                if previous_value != override_value:
-                    changed_targets.add(coordinator_key)
+                changed_targets.add(coordinator_key)
 
                 reason_key = f"{coordinator_key}_reason"
                 existing_reason = decision.get(reason_key)
@@ -298,7 +521,10 @@ class ManualOverrideManager:
                 previous_value = decision.get(coordinator_key)
                 decision[coordinator_key] = override_value
                 if coordinator_key == "battery_grid_charging":
-                    # A manual choice also ends the automatic reserve hold.
+                    # A manual choice also ends the automatic reserve hold. The
+                    # house load still comes before a car that shares the power.
+                    if override_value and decision.get("battery_reserve_hold"):
+                        decision["forced_during_reserve_hold"] = True
                     decision["battery_reserve_hold"] = False
                 if previous_value != override_value or coordinator_key in (
                     "battery_grid_charging",
@@ -335,12 +561,6 @@ class ManualOverrideManager:
                         "target": coordinator_key,
                     }
                 )
-
-        for key in expired_keys:
-            coordinator._manual_overrides[key] = None
-            _LOGGER.debug("Removed expired manual override: %s", key)
-        if expired_keys:
-            self.schedule_persist()
 
         if overrides_info:
             decision["manual_overrides"] = overrides_info
