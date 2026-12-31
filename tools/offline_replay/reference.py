@@ -43,11 +43,9 @@ from unittest.mock import patch
 
 from custom_components.electricity_planner import (
     binary_sensor,
-    number,
-    sensor,
-    switch,
 )
 from custom_components.electricity_planner import coordinator as coordinator_module
+from custom_components.electricity_planner import number, sensor, switch
 from custom_components.electricity_planner import time as time_platform
 from custom_components.electricity_planner.const import DOMAIN
 

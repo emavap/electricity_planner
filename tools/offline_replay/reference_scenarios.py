@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 from datetime import time as clock_time
+from datetime import timedelta
 from typing import Any
 
 from .car_world import CAR_CONFIG, CarWorld

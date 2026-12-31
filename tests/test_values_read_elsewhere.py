@@ -22,7 +22,7 @@ from tests.test_coordinator import (  # noqa: F401 (fixture)
 
 
 @pytest.mark.asyncio
-async def test_diagnostics_show_the_live_ledger(fake_hass, monkeypatch):
+async def test_diagnostics_show_the_live_ledger(fake_hass, monkeypatch):  # noqa: F811
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)
     coordinator.data = {"energy_ledger": {"status": "stale"}}
     fake_hass.data = {DOMAIN: {coordinator.entry.entry_id: coordinator}}
@@ -30,7 +30,7 @@ async def test_diagnostics_show_the_live_ledger(fake_hass, monkeypatch):
     assert report["diagnostics"]["energy_ledger"]["status"] == "uninitialized"
 
 
-def test_the_kept_sun_forecast_is_shown_at_night(fake_hass, monkeypatch):
+def test_the_kept_sun_forecast_is_shown_at_night(fake_hass, monkeypatch):  # noqa: F811
     night = datetime(2026, 6, 14, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(number.dt_util, "now", lambda: night)
     coordinator = _create_coordinator(fake_hass, _base_config(), monkeypatch)

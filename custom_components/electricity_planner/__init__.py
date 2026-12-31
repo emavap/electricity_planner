@@ -14,7 +14,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
 from .const import (
-    CONF_MAIN_BREAKER_LIMIT,
     ATTR_ACTION,
     ATTR_CHARGER_LIMIT_OVERRIDE,
     ATTR_DURATION,
@@ -29,6 +28,7 @@ from .const import (
     CONF_ARBITRAGE_MODE_RESERVE_SOC,
     CONF_ARBITRAGE_MODE_RESERVE_SOC_SUNNY,
     CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
+    CONF_MAIN_BREAKER_LIMIT,
     CONF_MAX_SOC_THRESHOLD,
     CONF_MAX_SOC_THRESHOLD_SOLAR,
     CONF_MAX_SOC_THRESHOLD_SUNNY,

@@ -10,8 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
 
-from .convert import optional_datetime
-from .convert import optional_float
+from .convert import optional_datetime, optional_float
 from .grid_signs import sensor_grid_export_w, sensor_grid_to_planner_power
 
 if TYPE_CHECKING:

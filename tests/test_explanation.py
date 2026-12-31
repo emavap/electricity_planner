@@ -459,10 +459,10 @@ def test_by_hand(world):
     assert out["next"] == "From 23:40 the planner decides again"
 
 
-@pytest.mark.parametrize("smart", [True, False])
-def test_reserve_without_a_plan(world, smart):
+@pytest.mark.parametrize("smart_on", [True, False])
+def test_reserve_without_a_plan(world, smart_on):
     """The reserve for peaks also counts without a plan, and the page says so."""
-    world.data["smart_charge_plan"] = {"enabled": smart, "available": False}
+    world.data["smart_charge_plan"] = {"enabled": smart_on, "available": False}
     world.data["battery_grid_charging"] = False
     world.data["battery_reserve_hold"] = True
     world.data.update(grid_power=-600.0, house_consumption=600.0)
@@ -859,8 +859,8 @@ async def test_real_cycle_car_limit_is_the_one_compared(smart):  # noqa: F811
     assert data["explanation"]["car_price_limit"] == round(limit, 3)
 
 
-async def test_broken_explanation_never_stops_the_planner(  # noqa: F811
-    smart, monkeypatch
+async def test_broken_explanation_never_stops_the_planner(
+    smart, monkeypatch  # noqa: F811
 ):
     before = await _refresh(smart.build())
     monkeypatch.setattr(
