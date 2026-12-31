@@ -6,6 +6,7 @@ True), with a few extra fields:
 ``target_soc``  the battery stops at this level of the main battery
 ``suspended``   the "never charge"/"wait" choice that waits and comes back
 ``paused``      why the force does nothing for the moment
+``still``       the level that does not move, and the energy that went in meanwhile
 ``seen_connected``, ``drew_power``  what the car did during this force
 
 This module decides when a force pauses and ends, and says so in words. How much
@@ -23,8 +24,12 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .batteries import main_battery_capacity, main_battery_level
+from .batteries import main_battery, main_battery_capacity, main_battery_level
 from .const import (
+    BATTERY_CAPACITY_FALLBACK_WEIGHT,
+    CONF_BATTERY_CAPACITIES,
+    CONF_BATTERY_SOC_ENTITIES,
+    CONF_CAR_CHARGING_POWER_ENTITY,
     CONF_CAR_READY_CHARGER_ENTITY,
     CONF_CAR_READY_CONNECTED_ENTITY,
     CONF_CAR_READY_LIMIT_ENTITY,
@@ -73,6 +78,11 @@ _UNUSED_FOR = timedelta(minutes=3)
 
 LEVEL_MISSING = "The level of the main battery is missing"
 LEVEL_WRONG = "The level of the main battery is clearly wrong"
+LEVEL_OLD = "The level of the main battery is old, it did not move while it charged"
+# This share of the capacity may go in before the level must have moved.
+_OLD_AFTER = 0.10
+# A longer gap between two updates does not count as charging.
+_LONGEST_STEP = timedelta(minutes=2)
 
 
 def is_force(record: dict[str, Any] | None) -> bool:
@@ -121,6 +131,7 @@ class ForceCharge:
         self._idle_since: datetime | None = None
         self._unused_since: datetime | None = None
         self._share_extra: float = 0.0
+        self._level_seen: datetime | None = None
         self._status_failed = False
 
     # -- inputs -----------------------------------------------------------
@@ -246,17 +257,92 @@ class ForceCharge:
             paused = LEVEL_MISSING if level is None else None
             if data.get("main_battery_wrong"):
                 paused, level = LEVEL_WRONG, None
+            elif level is not None:
+                old, save = self._level_is_old(battery, level, data, now)
+                changed |= save
+                if old:
+                    paused, level = LEVEL_OLD, None
             if battery.get("paused") != paused:
                 battery["paused"] = paused
                 _LOGGER.info("Force charge of the battery: %s", paused or "continues")
             if level is not None and level >= battery.get("target_soc", FULL_SOC):
                 self.end("battery", "reached", now)
+        else:
+            self._level_seen = None
         if self.record("car"):
-            changed = self._update_car(data, now)
+            changed |= self._update_car(data, now)
         self._update_share(data, now)
         after = [self._slots.get(slot) for slot in SLOTS.values()]
         if changed or any(a is not b for a, b in zip(before, after)):
             self._coordinator._manual_override_manager.schedule_persist()
+
+    def _level_is_old(
+        self, record: dict[str, Any], level: float, data: dict[str, Any], now: datetime
+    ) -> tuple[bool, bool]:
+        """Return whether much energy went in while the level did not move.
+
+        Time alone proves nothing: near full a slow charge may take hours per percent.
+        Also return whether to store it: a restart must not start the count again.
+        """
+        still = record.get("still")
+        others = self._other_batteries(data)
+        before, self._level_seen = self._level_seen or now, now
+        if not still or still["level"] != level:
+            record["still"] = {"level": level, "kwh": 0.0, "others": others}
+            return False, False
+        power = self._battery_power(data)
+        if power is None:
+            # Not measured: count what was asked for the battery.
+            asked = (self._coordinator.data or {}).get("grid_components") or {}
+            power = number(asked.get("battery")) or 0.0
+        hours = min(now - before, _LONGEST_STEP).total_seconds() / 3600
+        capacity = main_battery_capacity(self._coordinator.config)
+        most = _OLD_AFTER * (capacity or BATTERY_CAPACITY_FALLBACK_WEIGHT)
+        steps = int(5 * still["kwh"] / most)
+        still["kwh"] += max(0.0, power) / 1000 * hours
+        # What another battery took did not go into the main one.
+        elsewhere = 0.0
+        if others is not None and still["others"] is not None:
+            elsewhere = max(0.0, others - still["others"])
+        if not still.get("old") and still["kwh"] - elsewhere > most:
+            still["old"] = True
+            return True, True
+        return bool(still.get("old")), int(5 * still["kwh"] / most) != steps
+
+    def _other_batteries(self, data: dict[str, Any]) -> float | None:
+        """Return the energy in the smaller batteries (kWh), None when not known."""
+        main = main_battery(self._coordinator.config)
+        capacities = self._coordinator.config.get(CONF_BATTERY_CAPACITIES) or {}
+        levels = {
+            item.get("entity_id"): number(item.get("soc"))
+            for item in data.get("battery_details") or []
+        }
+        energy = 0.0
+        for entity_id in self._coordinator.config.get(CONF_BATTERY_SOC_ENTITIES) or []:
+            if entity_id == main:
+                continue
+            level, capacity = levels.get(entity_id), number(capacities.get(entity_id))
+            if level is None or capacity is None:
+                return None
+            energy += level / 100 * capacity
+        return energy
+
+    def _battery_power(self, data: dict[str, Any]) -> float | None:
+        """Return the measured power into the batteries (W)."""
+        flows = [
+            number(data.get(key))
+            for key in ("grid_power", "solar_production", "house_consumption")
+        ]
+        car = number(data.get("car_charging_power"))
+        if car is None and not self._coordinator.config.get(
+            CONF_CAR_CHARGING_POWER_ENTITY
+        ):
+            car = 0.0
+        if car is None or any(value is None for value in flows):
+            return None
+        grid, sun, house = flows
+        # The grid sensor counts import as negative.
+        return -grid + sun - house - car
 
     def _update_share(self, data: dict[str, Any], now: datetime) -> None:
         """Share the grid power between a forced battery and a charging car.
@@ -434,6 +520,8 @@ class ForceCharge:
                 and battery["suspended"].get("value") is False
             ),
         }
+        if paused and battery["paused"] == LEVEL_OLD:
+            result["battery_level_old"] = True
         result["battery_text"], result["battery_detail"] = (
             self._battery_words(battery, car, data, now)
             if battery
@@ -491,16 +579,10 @@ class ForceCharge:
     ) -> str:
         """Say the level and, from measured power, when it is ready."""
         now_text = f"The main battery is at {level:.0f} %"
-        flows = [
-            number(data.get(key))
-            for key in ("grid_power", "solar_production", "house_consumption")
-        ]
+        power = self._battery_power(data)
         asked = number((data.get("grid_components") or {}).get("battery")) or 0.0
-        if any(value is None for value in flows):
+        if power is None:
             return f"{now_text}."
-        grid, sun, house = flows
-        # The grid sensor counts import as negative.
-        power = -grid + sun - house - (number(data.get("car_charging_power")) or 0.0)
         if power < _MIN_MEASURED_W:
             if asked < _MIN_MEASURED_W:
                 return f"{now_text}. No grid power is free for it now."

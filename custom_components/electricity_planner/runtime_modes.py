@@ -242,6 +242,7 @@ class RuntimeModeManager:
 
         if (
             not isinstance(stored, dict)
+            and not getattr(self.store, "problem", None)
             and coordinator._manual_override_manager.store is not None
         ):
             try:
@@ -270,7 +271,7 @@ class RuntimeModeManager:
 
         serialized_modes = stored.get("modes", stored)
         if not isinstance(serialized_modes, dict):
-            return
+            raise ValueError("modes")
 
         self.arbitrage_state = self._coerce_runtime_state(
             serialized_modes.get("arbitrage_mode"),

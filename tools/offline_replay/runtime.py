@@ -68,7 +68,8 @@ class ForbiddenServiceCall(AssertionError):
 class _State:
     def __init__(self, state: str, attributes: dict[str, Any] | None = None):
         self.state = state
-        self.attributes = attributes or {}
+        # The power sensors of the simulated house give watts.
+        self.attributes = attributes or {"unit_of_measurement": "W"}
 
 
 class _States:

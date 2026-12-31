@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .force_charge import (
     BATTERY,
+    CAR,
     FULL_SOC,
     MAX_BATTERY_FORCE,
     MAX_NUMBER_OVERRIDE,
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# The reason of the stop that stands in for choices that could not be read.
+UNREAD_CHOICE = "The stored choice could not be read"
+
 _TARGET_MAPPING: dict[str, tuple[str, ...]] = {
     "battery": ("battery_grid_charging",),
     "car": ("car_grid_charging",),
@@ -49,6 +53,24 @@ _TARGET_MAPPING: dict[str, tuple[str, ...]] = {
 }
 
 
+def _is_still(value: Any) -> bool:
+    """Return whether the stored count of an old level can be used."""
+    return value is None or (
+        isinstance(value, dict)
+        and number(value.get("level")) is not None
+        and number(value.get("kwh")) is not None
+        and (value.get("others") is None or number(value["others"]) is not None)
+    )
+
+
+def _is_choice(payload: Any) -> bool:
+    """Return whether a stored choice can be used; None is no choice."""
+    return payload is None or (
+        isinstance(payload, dict)
+        and (payload.get("value") is None or isinstance(payload["value"], bool))
+    )
+
+
 class ManualOverrideManager:
     """Manage persisted manual overrides and apply them to decisions."""
 
@@ -62,6 +84,8 @@ class ManualOverrideManager:
             "grid_setpoint": None,
         }
         self.force = ForceCharge(coordinator)
+        self.choices_read = False
+        self._damaged: list[str] = []
 
     @staticmethod
     def serialize_stored_datetime(value: datetime | None) -> str | None:
@@ -122,12 +146,13 @@ class ManualOverrideManager:
             )
             return
 
-        if not isinstance(stored, dict):
+        if stored is None:
             return
-
+        if not isinstance(stored, dict):
+            raise ValueError("choices")
         serialized_overrides = stored.get("overrides", stored)
         if not isinstance(serialized_overrides, dict):
-            return
+            raise ValueError("choices")
 
         overrides_changed = False
         loaded_overrides: dict[str, dict[str, Any] | None] = {
@@ -135,6 +160,8 @@ class ManualOverrideManager:
         }
 
         for key, payload in serialized_overrides.items():
+            if key in SLOTS.values() and not _is_choice(payload):
+                raise ValueError(f"choice {key}")
             if key not in loaded_overrides or not isinstance(payload, dict):
                 overrides_changed = True
                 continue
@@ -147,7 +174,7 @@ class ManualOverrideManager:
             if key in NUMBERS and not isinstance(value, (int, float)):
                 value = number(value)
             if key in NUMBERS and number(value) is None:
-                _LOGGER.warning("Ignoring the damaged stored value of %s", key)
+                self._damaged.append(key)
                 overrides_changed = True
                 continue
 
@@ -176,14 +203,38 @@ class ManualOverrideManager:
             overrides_changed |= self._load_force(stored.get("force"), loaded_overrides)
         except Exception as err:
             # Never stop the start-up: "never charge" stays, the force is dropped.
-            _LOGGER.warning("Ignoring the damaged stored force charge: %r", err)
+            self._damaged.append(f"force {err!r}")
             loaded_overrides = before
             self.force.choice, self.force.last = None, {}
             overrides_changed = True
         self.slots.update(loaded_overrides)
+        self.choices_read = True
+        if self._damaged:
+            await self.store.async_keep_aside(", ".join(self._damaged))
 
         if overrides_changed:
             await self.persist()
+
+    def block(self) -> None:
+        """Stop all charging from the grid until the owner chooses again."""
+        for slot in SLOTS.values():
+            self.slots[slot] = {
+                "value": False,
+                "reason": UNREAD_CHOICE,
+                "set_at": dt_util.utcnow(),
+                "expires_at": None,
+            }
+
+    def blocked(self) -> bool:
+        """Return whether the owner still has to choose again."""
+        never = self._never_charge(BATTERY)
+        return bool(never) and never.get("reason") == UNREAD_CHOICE
+
+    def _chosen(self) -> None:
+        """End the stop of the car once the owner chose for the battery."""
+        car = self.slots[CAR]
+        if car and car.get("reason") == UNREAD_CHOICE and not self.blocked():
+            self.slots[CAR] = None
 
     def _load_waits(
         self, stored: Any, loaded: dict[str, dict[str, Any] | None]
@@ -213,10 +264,12 @@ class ManualOverrideManager:
         self, stored: Any, loaded: dict[str, dict[str, Any] | None]
     ) -> bool:
         """Read the running forces; return whether something ended meanwhile."""
-        if not isinstance(stored, dict):
+        if stored is None:
             return False
+        if not isinstance(stored, dict):
+            raise ValueError("force")
         now = dt_util.utcnow()
-        damaged = []
+        damaged = self._damaged
         choice = stored.get("choice")
         self.force.choice = number(choice)
         if choice is not None and self.force.choice is None:
@@ -250,6 +303,9 @@ class ManualOverrideManager:
                 "expires_at": self.parse_stored_datetime(payload.get("expires_at")),
             }
             expires_at = record["expires_at"]
+            if not _is_still(record.get("still")):
+                del record["still"]
+                damaged.append("still")
             if target == "battery":
                 record["target_soc"] = number(payload.get("target_soc"))
                 if record["target_soc"] is None or expires_at is None:
@@ -267,11 +323,6 @@ class ManualOverrideManager:
             if loaded.get(slot):
                 record["suspended"] = loaded[slot]
             loaded[slot] = record
-        if damaged:
-            _LOGGER.warning(
-                "Ignoring damaged stored values of the force charge: %s",
-                ", ".join(damaged),
-            )
         return ended or bool(damaged)
 
     def _force_to_save(self) -> dict[str, Any]:
@@ -369,6 +420,8 @@ class ManualOverrideManager:
         resolved_targets = set(self.resolve_targets(target))
 
         if value is not None:
+            if CAR in resolved_targets and self.blocked():
+                self.slots[CAR] = None
             manual_reason = reason or ("force charge" if value else "force wait")
             for coordinator_key in resolved_targets:
                 if coordinator_key in ("battery_grid_charging", "car_grid_charging"):
@@ -435,6 +488,7 @@ class ManualOverrideManager:
                 expires_at.isoformat() if expires_at else "never",
             )
 
+        self._chosen()
         await self.persist()
 
     async def clear(self, target: str | None = None) -> None:
@@ -444,6 +498,7 @@ class ManualOverrideManager:
             if self.slots.get(coordinator_key):
                 _LOGGER.info("Manual override cleared for %s", coordinator_key)
             self.slots[coordinator_key] = None
+        self._chosen()
         await self.persist()
 
     async def start_force(
@@ -489,6 +544,7 @@ class ManualOverrideManager:
                 if record.get("suspended") is never:
                     del record["suspended"]
                 record = record.get("suspended")
+        self._chosen()
         await self.persist()
 
     def _never_charge(self, slot: str) -> dict[str, Any] | None:

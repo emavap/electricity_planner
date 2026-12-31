@@ -1052,7 +1052,7 @@ class DecisionDiagnosticsSensor(ElectricityPlannerSensorBase):
             return False
 
         emergency_soc = config.get("emergency_soc_threshold", 15)
-        return average_soc < emergency_soc
+        return average_soc <= emergency_soc
 
     def _check_predictive_logic(
         self, price_analysis: dict, battery_analysis: dict, config: dict

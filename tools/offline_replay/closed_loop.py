@@ -24,6 +24,7 @@ from pathlib import Path
 from statistics import fmean, median
 from typing import Any
 
+from custom_components.electricity_planner import charger_limit as charger_limit_module
 from custom_components.electricity_planner import strategies as strategies_module
 
 from .car_world import CAR_CONFIG
@@ -292,6 +293,7 @@ async def run(
     # The charger obeys the planner's limit; what it could not take waits.
     car_limit, car_waiting = plant_car_w, 0.0
     saved_time = strategies_module.time
+    saved_car_gap = charger_limit_module._LONGEST_GAP
     saved_gap = strategies_module.SolarPriorityStrategy.MAX_SAMPLE_GAP_SECONDS
     replaced = []
     for name, value in (constants or {}).items():
@@ -306,6 +308,7 @@ async def run(
         # One sample per step instead of one per 10 s: sustained sun is seen
         # after one step.
         strategies_module.SolarPriorityStrategy.MAX_SAMPLE_GAP_SECONDS = site.step * 1.5
+        charger_limit_module._LONGEST_GAP = timedelta(seconds=site.step * 1.5)
         try:
             coordinator = await build_coordinator(hass, config)
             planner = coordinator._smart_charging_planner
@@ -429,6 +432,7 @@ async def run(
                 setattr(module, attribute, value)
             strategies_module.time = saved_time
             strategies_module.SolarPriorityStrategy.MAX_SAMPLE_GAP_SECONDS = saved_gap
+            charger_limit_module._LONGEST_GAP = saved_car_gap
     if hass.services.forbidden_calls:
         raise ForbiddenServiceCall(str(hass.services.forbidden_calls))
     return RunResult(rows, energy, errors)

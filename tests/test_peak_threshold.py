@@ -32,6 +32,7 @@ from custom_components.electricity_planner.coordinator import (
 class FakeState:
     def __init__(self, state: str):
         self.state = state
+        self.attributes = {"unit_of_measurement": "W"}
 
 
 class FakeStates:

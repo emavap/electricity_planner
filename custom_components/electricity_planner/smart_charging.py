@@ -437,10 +437,27 @@ class SmartChargingPlanner:
                     for number, before, after, bought in rows
                 ],
                 "benefit_eur": without - cost,
+                "prices": self._price_summary(slots, params),
             }
         except Exception:
             _LOGGER.debug("No schedule for the explanation", exc_info=True)
             return None
+
+    @staticmethod
+    def _price_summary(
+        slots: list[tuple[datetime, datetime, float, float]], params: SmartChargeParams
+    ) -> dict[str, float]:
+        """Return the numbers that explain why no charge is planned (€/kWh)."""
+        hours: dict[datetime, list[float]] = {}
+        for start, _end, price, _feedin in slots:
+            hours.setdefault(start.replace(minute=0), []).append(price)
+        prices = [slot[2] for slot in slots]
+        return {
+            "cheapest": min(prices),
+            "with_losses": (min(prices) + params.wear_cost) / params.efficiency,
+            "dearest": max(prices),
+            "dearest_hour": max(fmean(items) for items in hours.values()),
+        }
 
     def _decision_from(
         self,
@@ -578,7 +595,7 @@ class SmartChargingPlanner:
             end,
             entity_ids,
             "hour",
-            None,
+            {"power": "W"},
             {"mean"},
         )
         result: dict[str, list[tuple[datetime, float]]] = {}

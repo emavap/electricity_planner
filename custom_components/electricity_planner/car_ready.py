@@ -186,6 +186,15 @@ class CarReadyPlanner:
             return
         if not isinstance(stored, dict):
             return
+        try:
+            self._restore(stored)
+        except Exception:
+            store = self.store
+            self.__init__(self._coordinator)
+            self.store = store
+            raise
+
+    def _restore(self, stored: dict[str, Any]) -> None:
         self.ready_at = _when(stored.get("ready_at"))
         self.enabled = stored.get("enabled") is True and self.ready_at is not None
         self.use_battery = self.enabled and stored.get("use_battery") is True

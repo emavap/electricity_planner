@@ -7,6 +7,7 @@ high import.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
@@ -26,7 +27,14 @@ _GRID_TRACKING_DEADBAND_W = 500
 _GRID_TRACKING_RELEASE_STEP_W = 250
 _GRID_TRACKING_SETTLE_WINDOW = 180
 _GRID_TRACKING_APPLICATION_TOLERANCE_W = 250
+# Per phase: a charger cannot give less than 6 A.
 _LEAST_CHARGER_W = 1400
+# Without room the car starts again only with this much more, for this long: the house
+# load jumps all the time, and a charger must not follow that.
+_START_AGAIN_W = 500
+_START_AGAIN_AFTER = timedelta(minutes=5)
+# Room that was not looked at for longer proves nothing.
+_LONGEST_GAP = timedelta(minutes=2)
 _SHARING_MARGIN_SOC = 3.0
 
 
@@ -45,6 +53,12 @@ class ChargerLimitCalculator:
         self._settings = settings
         self._grid_setpoint = grid_setpoint
         self._sharing = False
+        # After a restart it is not known whether the car was stopped.
+        self._no_room = True
+        self._room_since: datetime | None = None
+        self._room_seen: datetime | None = None
+        # Where the five minutes stood before the last "no", see allow_after_all().
+        self._room_before: datetime | None = None
 
     def refresh(self, settings: "EngineSettings") -> None:
         self._settings = settings
@@ -60,14 +74,15 @@ class ChargerLimitCalculator:
         """Return the import budget for the car.
 
         Without its main battery the grid also supplies the house, so the car gets
-        what is left. It never drops below the least a charger can do: a limit of
-        zero may be read as "keep the present power".
+        what is left. When the house load is not known, nothing is.
         """
         allowance = self._get_grid_allowance(ctx.monthly_grid_peak)
         if not ctx.main_battery_missing:
             return allowance
+        if not ctx.house_known:
+            return 0
         house = max(0.0, ctx.house_consumption - ctx.solar_production)
-        return min(allowance, max(_LEAST_CHARGER_W, allowance - int(house)))
+        return max(0, allowance - int(house))
 
     @staticmethod
     def format_power_sources(sources: list[tuple[float, str]]) -> str:
@@ -234,6 +249,79 @@ class ChargerLimitCalculator:
         return result
 
     def calculate(
+        self,
+        battery_analysis: dict[str, Any],
+        ctx: "CycleContext",
+    ) -> dict[str, Any]:
+        """Return the limit; zero when it is less than a charger can do.
+
+        Only while the main battery is missing: otherwise it covers the difference.
+        """
+        result = self._calculate(battery_analysis, ctx)
+        if not ctx.main_battery_missing:
+            self._no_room = False
+        elif ctx.car_grid_charging and ctx.car_grid_import_allowed:
+            self._room_before = None
+            limit = result["charger_limit"]
+            if self._still_no_room(limit):
+                result = _nothing(
+                    f"Main battery level missing - {limit}W is free for the car, "
+                    f"it needs {self._least}W to go on and "
+                    f"{self._enough_to_start}W for 5 minutes to start"
+                )
+                result["car_room_is_back"] = self._room_since is not None
+        elif not getattr(ctx, "car_no_room", False):
+            self.refuse()
+        return result
+
+    def refuse(self) -> None:
+        """The car may not charge now: the five minutes of room start again."""
+        self._room_before, self._room_since = self._room_since, None
+
+    def allow_after_all(self) -> None:
+        """The owner allows what the automatic decision refused in this update."""
+        self._room_since = self._room_since or self._room_before
+
+    @property
+    def _least(self) -> int:
+        """Return the least power this charger can give."""
+        return _LEAST_CHARGER_W * self._settings.car_phases
+
+    @property
+    def _enough_to_start(self) -> int:
+        """Return the room to start again; the car's own maximum is always enough."""
+        least = self._least
+        return min(least + _START_AGAIN_W, max(least, self._settings.max_car_power))
+
+    def stop_below_minimum(self, result: dict[str, Any], ctx: "CycleContext") -> None:
+        """Stop the car when the meter leaves less than the charger can do."""
+        limit = result.get("charger_limit", 0)
+        stopped_before = self._no_room and limit == 0
+        if ctx.main_battery_missing and limit < self._least and not stopped_before:
+            self._no_room, self._room_since = True, None
+            result.update(
+                _nothing(
+                    f"Main battery level missing - the meter leaves {limit}W for the "
+                    f"car, it needs {self._least}W"
+                )
+            )
+
+    def _still_no_room(self, limit: int) -> bool:
+        """Stop the car at once, but start it again only when there is room to stay."""
+        now = dt_util.utcnow()
+        if self._room_seen is None or now - self._room_seen > _LONGEST_GAP:
+            self._room_since = None
+        self._room_seen = now
+        if not self._no_room:
+            self._no_room, self._room_since = limit < self._least, None
+        elif limit < self._enough_to_start:
+            self._room_since = None
+        else:
+            self._room_since = self._room_since or now
+            self._no_room = now - self._room_since < _START_AGAIN_AFTER
+        return self._no_room
+
+    def _calculate(
         self,
         battery_analysis: dict[str, Any],
         ctx: "CycleContext",

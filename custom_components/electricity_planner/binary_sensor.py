@@ -118,12 +118,12 @@ class LowPriceBinarySensor(ElectricityPlannerBinarySensorBase):
         """Return the state attributes."""
         if "price_analysis" not in self._data:
             return {}
-        return pick(
-            self._part("price_analysis"),
-            "current_price",
-            "price_threshold",
-            "price_ratio",
-        )
+        price = self._part("price_analysis")
+        now, limit = price.get("current_price"), price.get("price_threshold")
+        return {
+            **pick(price, "current_price", "price_threshold"),
+            "price_ratio": round(now / limit, 3) if now is not None and limit else None,
+        }
 
 
 class SolarProductionBinarySensor(ElectricityPlannerBinarySensorBase):

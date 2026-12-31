@@ -332,10 +332,8 @@ def test_plan_without_charging(world):
     assert out["why"] == (
         "Power costs 19 cent now. Charging from the grid does not pay now."
     )
-    assert out["next"] == "No charging from the grid planned"
-    assert out["next_detail"] == (
-        "It does not pay with the prices known until 24:00 tomorrow."
-    )
+    assert out["next"] == "No grid charging until 24:00 tomorrow"
+    assert out["next_detail"] == "It does not pay with the prices known."
     assert out["money"] is None
 
 
@@ -654,7 +652,7 @@ def test_summer_with_full_batteries(world):
     assert out["now"] == "The battery rests"
     assert out["why"] == "The batteries are full enough."
     assert out["sun_now"] == "The solar panels are held back to 0.9 kW"
-    assert out["next_detail"].endswith("known until 24:00 today.")
+    assert out["next"] == "No grid charging until 24:00 today"
     assert out["warning"] is None
 
 

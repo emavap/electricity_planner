@@ -173,6 +173,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await coordinator.async_initialize_persistent_state()
         await coordinator.async_config_entry_first_refresh()
+        coordinator._setup_entity_listeners()
     except BaseException:
         # Home Assistant retries the setup with a new coordinator; this one
         # must not keep refreshing on every entity change.

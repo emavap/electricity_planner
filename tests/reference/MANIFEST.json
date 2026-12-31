@@ -457,6 +457,797 @@
         "scatter_rules_102"
       ],
       "source_sha256": "85a02c66474973e49abc248cfe35aa4e56f6b3535685ec3c02eaea63a3e7ddab"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "no_prices_at_all"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "derating_release"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "battery_lost_rules"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "no_history"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "restarts"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "car_feedback"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "missing_prices"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "month_end"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "negative_prices"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "car_ready_restart"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "car_ready_short"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "arbitrage_evening"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "missing_inputs"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "winter_rules"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "peak_near"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "sunny_rules"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "negative_prices_full_battery"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "reserve_hold"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "car_ready_night"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "second_level_rules"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "derating_matrix"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "sunny_smart"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "daylight_saving"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "second_level_smart"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "overrides"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "winter_smart"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "force_charge"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "transport_sensor"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "three_phase"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "no_battery_site"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "static_threshold"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "scatter_rules_105"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "scatter_rules_103"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "scatter_rules_102"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "scatter_smart_101"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "scatter_smart_104"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: no car minimum without room when the main battery is missing, new texts, price_ratio filled",
+      "scenarios": [
+        "scatter_smart_106"
+      ],
+      "source_sha256": "d3e0a6246570051d006b0f502021e4e1b72460f6928f223ebd4d32716ec16ec2"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "derating_release"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "car_ready_restart"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "negative_prices"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "car_ready_short"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "arbitrage_evening"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "negative_prices_full_battery"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "sunny_rules"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "winter_rules"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "car_feedback"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "car_ready_night"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "derating_matrix"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "sunny_smart"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "no_prices_at_all"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "battery_lost_rules"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "winter_smart"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "restarts"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "missing_prices"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "no_history"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "wait_for_cheaper"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "peak_near"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "missing_inputs"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "month_end"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "reserve_hold"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "second_level_rules"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "second_level_smart"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "daylight_saving"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "force_charge"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "overrides"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "no_battery_site"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "transport_sensor"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "static_threshold"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "three_phase"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "scatter_rules_102"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "scatter_rules_103"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "scatter_rules_105"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "scatter_smart_101"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "scatter_smart_104"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3: a car without room waits five minutes before it starts again",
+      "scenarios": [
+        "scatter_smart_106"
+      ],
+      "source_sha256": "b0e8406451feaddba6c95286c6baff716e923c90e75b86e3732f1f851e3abf4a"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "derating_release"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "car_ready_short"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "negative_prices"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "car_ready_restart"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "arbitrage_evening"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "winter_rules"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "negative_prices_full_battery"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "sunny_rules"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "car_feedback"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "car_ready_night"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "derating_matrix"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "sunny_smart"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "no_prices_at_all"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "battery_lost_rules"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "winter_smart"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "restarts"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "missing_prices"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "no_history"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "wait_for_cheaper"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "missing_inputs"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "month_end"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "peak_near"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "reserve_hold"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "second_level_rules"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "second_level_smart"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "daylight_saving"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "force_charge"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "overrides"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "no_battery_site"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "transport_sensor"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "static_threshold"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "three_phase"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "scatter_rules_102"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "scatter_rules_103"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "scatter_smart_101"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "scatter_rules_105"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "scatter_smart_104"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
+    },
+    {
+      "reason": "6.10.3, second round: the file with sessions says that the choices were stored and the file with choices always exists; a car that the meter leaves nothing is stopped while the main battery is missing; the force counts what went into the main battery",
+      "scenarios": [
+        "scatter_smart_106"
+      ],
+      "source_sha256": "3fae160591a689fa5ba5ace7fbff66a64a6bab65daca02f1d5d5cc1734f0d0ec"
     }
   ]
 }

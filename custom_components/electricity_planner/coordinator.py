@@ -89,6 +89,7 @@ from .readings import Readings
 from .runtime_modes import RuntimeModeManager
 from .smart_charging import SmartChargingPlanner
 from .solar_forecast import SolarForecastService
+from .stored_file import UNREAD, ChoiceFile, StoredFile
 from .threshold_calculator import ThresholdCalculator
 from .transport_cost import TransportCostResolver
 
@@ -144,7 +145,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         self.month_peak = MonthPeak()
         self._saved_month_peak: dict[str, Any] | None = None
         self._previous_car_charging = False
-        self._session_store: Store[dict[str, Any]] | None = None
+        self._session_store: StoredFile | None = None
+        self.stored_files: list[StoredFile] = []
+        self._choices_were_stored = False
 
         self._readings = Readings(self)
         self._battery_level_check = BatteryLevelCheck()
@@ -200,8 +203,6 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             ),  # Maximum 30s updates (minimum 10s via entity changes)
         )
 
-        self._setup_entity_listeners()
-
     # -- Average threshold hysteresis state (proxied to ThresholdCalculator) --
     @property
     def _average_threshold_enabled(self) -> bool:
@@ -217,43 +218,82 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
 
     async def async_initialize_persistent_state(self) -> None:
         """Initialize persisted state used by the coordinator."""
-        self._runtime_mode_manager.car_permissive_store = Store(
-            self.hass,
+        modes, overrides = self._runtime_mode_manager, self._manual_override_manager
+        ledger, car = self.ledger_keeper, self._car_ready_planner
+
+        def stored(kind: type, name: str, version: int, key: str, **options: Any):
+            key = f"{DOMAIN}.{self.entry.entry_id}.{key}"
+            file = kind(self.hass, Store(self.hass, version, key, **options), name)
+            self.stored_files.append(file)
+            return file
+
+        modes.car_permissive_store = stored(
+            ChoiceFile,
+            "the higher price for the car",
             _CAR_PERMISSIVE_MODE_STORE_VERSION,
-            f"{DOMAIN}.{self.entry.entry_id}.car_permissive_mode",
+            "car_permissive_mode",
         )
-        self._manual_override_manager.store = Store(
-            self.hass,
+        overrides.store = stored(
+            ChoiceFile,
+            "your choices",
             _MANUAL_OVERRIDE_STORE_VERSION,
-            f"{DOMAIN}.{self.entry.entry_id}.manual_overrides",
+            "manual_overrides",
         )
-        self._runtime_mode_manager.store = Store(
-            self.hass,
+        modes.store = stored(
+            ChoiceFile,
+            "selling and paid power",
             _RUNTIME_MODE_STORE_VERSION,
-            f"{DOMAIN}.{self.entry.entry_id}.runtime_modes",
+            "runtime_modes",
         )
-        self._session_store = Store(
-            self.hass,
+        self._session_store = stored(
+            StoredFile,
+            "the running charges and the month peak",
             _BATTERY_CHARGING_STATE_STORE_VERSION,
-            f"{DOMAIN}.{self.entry.entry_id}.battery_charging_state",
+            "battery_charging_state",
         )
-        self.ledger_keeper._energy_ledger_store = Store(
-            self.hass,
+        ledger._energy_ledger_store = stored(
+            StoredFile,
+            "the energy in the battery",
             _ENERGY_LEDGER_STORE_VERSION,
-            f"{DOMAIN}.{self.entry.entry_id}.energy_ledger",
+            "energy_ledger",
             atomic_writes=True,
         )
-        await self._runtime_mode_manager.load_car_permissive_mode()
-        await self._runtime_mode_manager.load_runtime_modes()
-        await self._manual_override_manager.load()
-        await self._async_load_sessions()
-        await self.ledger_keeper._async_load_energy_ledger()
-        self._car_ready_planner.store = Store(
-            self.hass,
-            _CAR_READY_STORE_VERSION,
-            f"{DOMAIN}.{self.entry.entry_id}.car_ready",
+        car.store = stored(
+            StoredFile, "the car plan", _CAR_READY_STORE_VERSION, "car_ready"
         )
-        await self._car_ready_planner.async_load()
+        for load, file in (
+            (modes.load_car_permissive_mode, modes.car_permissive_store),
+            (modes.load_runtime_modes, modes.store),
+            (overrides.load, overrides.store),
+            (self._async_load_sessions, self._session_store),
+            (ledger._async_load_energy_ledger, ledger._energy_ledger_store),
+            (car.async_load, car.store),
+        ):
+            try:
+                await load()
+            except Exception as err:
+                # One damaged file never stops the start or the other files.
+                await file.async_keep_aside(repr(err))
+        if ledger.energy_ledger_status == "invalid_storage":
+            await ledger._energy_ledger_store.async_keep_aside("not consistent")
+        await self._async_check_choices()
+
+    async def _async_check_choices(self) -> None:
+        """Buy nothing when a stored "never charge" or force may be lost."""
+        overrides, sessions = self._manual_override_manager, self._session_store
+        file = overrides.store
+        lost = file.missing and (self._choices_were_stored or sessions.problem)
+        if file.problem and not overrides.choices_read or lost:
+            _LOGGER.error("No charging from the grid until the owner chooses again")
+            overrides.block()
+            if file.problem == UNREAD:
+                return
+            await overrides.persist()
+        elif file.missing:
+            # From now on a file that is missing is a lost one.
+            await overrides.persist()
+        if not self._choices_were_stored:
+            await self._async_save_sessions()
 
     @property
     def car_ready(self) -> CarReadyPlanner:
@@ -278,10 +318,21 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         if not isinstance(stored, dict):
             return
 
-        self.battery_session.restore(stored)
-        self.car_session.restore(stored.get("car_charge"))
-        self.month_peak.restore(stored.get("month_peak"))
-        self.grid_feedback.restore(stored)
+        self._choices_were_stored = stored.get("choices_stored") is True
+        damaged = []
+        for part, value in (
+            (self.battery_session, stored),
+            (self.car_session, stored.get("car_charge")),
+            (self.month_peak, stored.get("month_peak")),
+            (self.grid_feedback, stored),
+        ):
+            try:
+                part.restore(value)
+            except Exception as err:
+                # The other parts stay.
+                damaged.append(repr(err))
+        if damaged:
+            raise ValueError(", ".join(damaged))
 
     def _sessions_snapshot(self) -> tuple[Any, ...]:
         """Return what must be written to disk when it changes."""
@@ -296,6 +347,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             **self.battery_session.to_store(),
             "car_charge": self.car_session.stored,
             "month_peak": self.month_peak.to_store(),
+            # The file with the choices exists: if it is missing later, it was lost.
+            "choices_stored": True,
             **self.grid_feedback.to_store(),
         }
 
@@ -377,7 +430,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         )
 
     def _setup_entity_listeners(self):
-        """Set up listeners for entity state changes."""
+        """Update on every change of a sensor.
+
+        Only after the stored files are read: an earlier update would decide without
+        the owner's choices and write over the stored energy.
+        """
         entities_to_track = self._collect_tracked_entity_ids()
         self._tracked_entity_ids = set(entities_to_track)
         if entities_to_track:
@@ -822,7 +879,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         data["phase_mode"] = self.phase_mode
         await self._readings.power(data)
         data["monthly_grid_peak"] = self.month_peak.settle(
-            await self._get_state_value(self.config.get(CONF_MONTHLY_GRID_PEAK_ENTITY))
+            await self._get_power(self.config.get(CONF_MONTHLY_GRID_PEAK_ENTITY))
         )
         await self._read_grid_power(data)
         await self._read_solar_forecast(data)
@@ -845,8 +902,8 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         """Read the meter; add its history and the last limit of the inverter."""
         now = dt_util.utcnow()
         before = self.data or {}
-        grid_power = await self._get_state_value(
-            self.config.get(CONF_GRID_POWER_ENTITY)
+        grid_power = await self._get_power(
+            self.config.get(CONF_GRID_POWER_ENTITY), signed=True
         )
         data["grid_power"] = grid_power
         data["previous_grid_power"] = before.get("grid_power")
@@ -1000,6 +1057,14 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
     async def _get_state_value(self, entity_id: str | None) -> float | None:
         """Delegate to the entity status reporter collaborator."""
         return await self._entity_status_reporter.get_state_value(entity_id)
+
+    async def _get_power(
+        self, entity_id: str | None, signed: bool = False
+    ) -> float | None:
+        """Return a power in watts, whatever unit the sensor uses."""
+        return self._entity_status_reporter.as_watts(
+            entity_id, await self._get_state_value(entity_id), signed
+        )
 
     def get_all_entity_statuses(self) -> dict[str, Any]:
         """Delegate to the entity status reporter collaborator."""

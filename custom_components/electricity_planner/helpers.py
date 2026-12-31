@@ -7,6 +7,7 @@ import re
 from datetime import date, datetime, timedelta
 from datetime import timezone as dt_timezone
 from functools import lru_cache
+from math import isfinite
 from typing import Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
@@ -69,13 +70,13 @@ def extract_price_from_interval(interval: dict[str, Any]) -> float | None:
     """
     for key in ("value", "value_exc_vat", "price"):
         value = interval.get(key)
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
+        if isinstance(value, (int, float, str)):
             try:
-                return float(value)
-            except (ValueError, TypeError):
+                price = float(value)
+            except ValueError:
                 continue
+            if isfinite(price):
+                return price
     return None
 
 

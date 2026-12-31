@@ -159,6 +159,8 @@ class OverrideRecalculator:
             limit = self._engine.grid_charge_limit(ctx.monthly_grid_peak) + int(
                 max(0.0, ctx.solar_production)
             )
+        if typed <= 0:
+            self._engine._charger_limit.refuse()
         limit = max(0, min(int(limit), int(self._settings.max_car_power)))
         self._apply_limit("charger_limit", typed, min(typed, limit), decision)
         combined_data["charger_limit"] = decision["charger_limit"]
@@ -275,6 +277,12 @@ class OverrideRecalculator:
             combined_data["car_grid_import_allowed"] = False
             ctx = self._context(decision, combined_data)
 
+        # The last word about the car counts for its five minutes of room.
+        if ctx.car_grid_charging and ctx.car_grid_import_allowed:
+            self._engine._charger_limit.allow_after_all()
+        elif "car_grid_charging" in override_targets:
+            self._engine._charger_limit.refuse()
+
         if "charger_limit" in override_targets:
             self._limit_typed_car_power(
                 decision,
@@ -374,7 +382,22 @@ class OverrideRecalculator:
                 )
             )
             decision.update(feedback_decision)
-            combined_data.update(feedback_decision)
+            if (
+                self._engine.stop_car_without_room(decision, feedback_ctx)
+                and "grid_setpoint" not in override_targets
+            ):
+                combined_data.update(decision)
+                decision.update(
+                    self._engine._calculate_grid_setpoint(
+                        price_analysis,
+                        battery_analysis,
+                        power_allocation,
+                        combined_data,
+                        0,
+                        ctx=self._context(decision, combined_data),
+                    )
+                )
+            combined_data.update(decision)
 
         if combined_data.get("phase_mode") == PHASE_MODE_THREE and combined_data.get(
             "phase_details"

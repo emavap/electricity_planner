@@ -44,6 +44,9 @@ class Readings:
     async def _value(self, entity_id: str | None) -> float | None:
         return await self._coordinator._get_state_value(entity_id)
 
+    async def _power(self, entity_id: str | None, signed: bool = False) -> float | None:
+        return await self._coordinator._get_power(entity_id, signed)
+
     async def power(self, data: dict[str, Any]) -> None:
         """Read sun, house and car, per phase with three phases."""
         if self._coordinator.phase_mode == PHASE_MODE_THREE and (
@@ -196,7 +199,7 @@ class Readings:
 
             # Solar: Read actual per-phase production from sensor
             solar_entity = phase_config.get(CONF_PHASE_SOLAR_ENTITY)
-            solar_val = await self._value(solar_entity)
+            solar_val = await self._power(solar_entity)
 
             if solar_val is not None and solar_val > 0:
                 solar_present = True
@@ -204,7 +207,7 @@ class Readings:
 
             # Consumption: from per-phase sensor (required)
             consumption_entity = phase_config.get(CONF_PHASE_CONSUMPTION_ENTITY)
-            consumption_val = await self._value(consumption_entity)
+            consumption_val = await self._power(consumption_entity)
             if consumption_val is not None:
                 consumption_present = True
                 total_consumption_value += consumption_val
@@ -213,18 +216,18 @@ class Readings:
 
             # Car: from per-phase sensor (optional)
             car_entity = phase_config.get(CONF_PHASE_CAR_ENTITY)
-            car_val = await self._value(car_entity)
+            car_val = await self._power(car_entity)
             if car_val is not None:
                 car_present = True
                 total_car_value += car_val
 
             # Grid power: from per-phase sensor (optional, positive = import)
             grid_power_entity = phase_config.get(CONF_PHASE_GRID_POWER_ENTITY)
-            grid_power_val = await self._value(grid_power_entity)
+            grid_power_val = await self._power(grid_power_entity, signed=True)
 
             # Battery power: from per-phase sensor (optional, negative = charging)
             battery_power_entity = phase_config.get(CONF_PHASE_BATTERY_POWER_ENTITY)
-            battery_power_val = await self._value(battery_power_entity)
+            battery_power_val = await self._power(battery_power_entity, signed=True)
 
             # Calculate phase surplus - consistent with single-phase mode
             # Allow solar_val to be 0 (not just > 0)
@@ -245,6 +248,8 @@ class Readings:
                 "has_battery_power_sensor": battery_power_entity is not None,
             }
 
+        if consumption_missing:
+            data["house_consumption_incomplete"] = True
         if phase_details:
             data["phase_details"] = phase_details
             _LOGGER.debug("Per-phase power snapshot: %s", phase_details)
@@ -257,7 +262,7 @@ class Readings:
         if car_present:
             data["car_charging_power"] = total_car_value
         else:
-            data["car_charging_power"] = await self._value(
+            data["car_charging_power"] = await self._power(
                 self._coordinator.config.get(CONF_CAR_CHARGING_POWER_ENTITY)
             )
 
@@ -277,10 +282,10 @@ class Readings:
 
     async def _single_phase_power(self, data: dict[str, Any]) -> None:
         """Read sun, house and car."""
-        solar_production = await self._value(
+        solar_production = await self._power(
             self._coordinator.config.get(CONF_SOLAR_PRODUCTION_ENTITY)
         )
-        house_consumption = await self._value(
+        house_consumption = await self._power(
             self._coordinator.config.get(CONF_HOUSE_CONSUMPTION_ENTITY)
         )
         if solar_production and self._is_night():
@@ -309,7 +314,7 @@ class Readings:
         )
 
         data["car_charging_power"] = self._coordinator.car_session.bridge_power(
-            await self._value(
+            await self._power(
                 self._coordinator.config.get(CONF_CAR_CHARGING_POWER_ENTITY)
             )
         )

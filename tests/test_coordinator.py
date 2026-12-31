@@ -88,6 +88,7 @@ from custom_components.electricity_planner.sensor import GridSetpointSensor
 class FakeState:
     def __init__(self, state: str):
         self.state = state
+        self.attributes = {"unit_of_measurement": "W"}
 
 
 class FakeStates:
@@ -4681,6 +4682,9 @@ async def test_energy_ledger_store_uses_atomic_writes(fake_hass, monkeypatch):
 
         async def async_load(self):
             return None
+
+        async def async_save(self, data):
+            pass
 
     monkeypatch.setattr(coordinator_module, "Store", _RecordingStore)
     monkeypatch.setattr(

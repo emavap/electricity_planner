@@ -66,7 +66,10 @@ class _House:
         self.coordinator = await build_coordinator(self.hass, self.config)
         self.coordinator._runtime_mode_manager.car_permissive_active = self.permissive
         self.coordinator._session_store = self.store
-        await self.coordinator._async_load_sessions()
+        try:
+            await self.coordinator._async_load_sessions()
+        except ValueError:
+            pass  # damaged: the start itself keeps the file aside
 
     async def cycles(self, count, **states):
         """Return the data of ``count`` cycles."""
@@ -507,7 +510,7 @@ async def test_a_false_high_reading_is_forgotten(peak):
 async def test_the_new_month_starts_low(peak, last):
     """Also when the sensor shows the old month for some minutes."""
     assert peak.at(31, 23, 4800) == 4800
-    assert peak.at(1, 0, last, month=2) == 4800
+    assert peak.at(1, 0, last, month=2) is None  # the base limit
     assert peak.at(1, 0, 250, month=2, minute=2) == 250
     assert peak.at(1, 1, 0, month=2) == 250
     assert peak.at(1, 18, 3900, month=2) == 250

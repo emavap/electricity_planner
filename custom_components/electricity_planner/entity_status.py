@@ -39,6 +39,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+_WATTS = {"W": 1.0, "kW": 1000.0, "MW": 1_000_000.0}
+# Sensors at rest may read a little below zero.
+_NOISE_W = 50.0
 _NUMERIC_PREFIX_RE = re.compile(r"^\s*([-+]?\d+(?:[.,]\d+)?)")
 
 
@@ -56,6 +59,36 @@ class EntityStatusReporter:
 
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
+        self._power_problems: dict[str, str] = {}
+
+    def as_watts(
+        self, entity_id: str | None, value: float | None, signed: bool
+    ) -> float | None:
+        """Return a reading in watts; None when its unit or sign cannot be right.
+
+        A wrong guess would look like free room on the connection or extra sun.
+        Only the grid and a battery may be negative.
+        """
+        if value is None:
+            return None
+        state = self._coordinator.hass.states.get(entity_id)
+        unit = (getattr(state, "attributes", None) or {}).get("unit_of_measurement")
+        problem = None
+        if unit not in _WATTS:
+            problem = f"the unit is {unit or 'missing'}, it must be W, kW or MW"
+        else:
+            value *= _WATTS[unit]
+            if not signed and value < -_NOISE_W:
+                problem = "it is negative, which is impossible here"
+        if problem != self._power_problems.get(entity_id):
+            if problem:
+                _LOGGER.warning("%s is not used: %s", entity_id, problem)
+                self._power_problems[entity_id] = problem
+            else:
+                del self._power_problems[entity_id]
+        if problem:
+            return None
+        return value if signed else max(0.0, value)
 
     async def get_state_value(self, entity_id: str | None) -> float | None:
         """Get numeric state value from entity."""

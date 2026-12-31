@@ -8,6 +8,7 @@ Charge now, at any price. The import limit, the month peak, the connection setti
 - "Disable Battery Charging" waits during the force and counts again afterwards. Switching it on during a force ends the force.
 - Level of the main battery missing for more than 3 minutes: pause. It goes on when the level is back.
 - A restart keeps the percentage and the end time.
+- When a tenth of the capacity has gone in and the level of the main battery has not moved, the level is old: the force pauses and goes on by itself with the next other level.
 
 ## Car
 - Charges until its own limit, until it is unplugged, until a given end time, or until **Stop**.

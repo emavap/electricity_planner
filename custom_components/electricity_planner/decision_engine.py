@@ -43,7 +43,9 @@ from .const import (
     CONF_MIN_CAR_CHARGING_DURATION,
     CONF_MIN_CAR_CHARGING_THRESHOLD,
     CONF_MIN_SOC_THRESHOLD,
+    CONF_PHASE_CAR_ENTITY,
     CONF_PHASE_MODE,
+    CONF_PHASES,
     CONF_PREDICTIVE_CHARGING_MIN_SOC,
     CONF_PRICE_ADJUSTMENT_MULTIPLIER,
     CONF_PRICE_ADJUSTMENT_OFFSET,
@@ -240,6 +242,14 @@ def _usable_capacities(config: dict[str, Any]) -> dict[str, float]:
     return sanitized_capacities
 
 
+def _car_phases(config: dict[str, Any]) -> int:
+    """Return on how many phases the car is measured, one when not known."""
+    phases = config.get(CONF_PHASES) or {}
+    if config.get(CONF_PHASE_MODE) != PHASE_MODE_THREE:
+        return 1
+    return max(1, sum(bool(p.get(CONF_PHASE_CAR_ENTITY)) for p in phases.values()))
+
+
 @dataclass(frozen=True)
 class EngineSettings:
     """Sanitized configuration values used by the decision engine."""
@@ -253,6 +263,7 @@ class EngineSettings:
     inverter_derating_soc_bypass_threshold: float
     max_battery_power: int
     max_car_power: int
+    car_phases: int
     min_car_charging_threshold: int
     min_car_charging_duration: int
     car_permissive_threshold_multiplier: float
@@ -344,6 +355,7 @@ class EngineSettings:
                 MAX_POWER_VALIDATION_W,
             ),
             max_car_power=max_car_power,
+            car_phases=_car_phases(config),
             min_car_charging_threshold=power(
                 CONF_MIN_CAR_CHARGING_THRESHOLD,
                 DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
@@ -513,7 +525,11 @@ class CycleContext:
     # Battery forced: what it leaves for the car (W); None when nothing is shared.
     forced_share_extra_w: float | None
     main_battery_missing: bool
+    # False when a load sensor gives nothing: the load is then not zero.
+    house_known: bool
     main_battery_wrong: dict[str, Any] | None
+    # The car may charge, but waits for room: that is not a "no".
+    car_no_room: bool
 
     @classmethod
     def from_data(
@@ -752,7 +768,10 @@ class CycleContext:
             smart_charge_plan=dict(data.get("smart_charge_plan") or {}),
             battery_reserve_hold=bool(data.get("battery_reserve_hold", False)),
             main_battery_missing=bool(data.get("main_battery_missing", False)),
+            house_known=data.get("house_consumption") is not None
+            and not data.get("house_consumption_incomplete"),
             main_battery_wrong=data.get("main_battery_wrong"),
+            car_no_room=bool(data.get("car_no_room")),
             car_ready_charge=bool((data.get("car_ready_plan") or {}).get("charge")),
             # The battery never charges and helps at the same moment.
             forced_share_extra_w=optional_float(data.get("forced_share_extra_w")),
@@ -1005,6 +1024,7 @@ class ChargingDecisionEngine:
             ctx=cycle_ctx,
         )
         decision_data.update(charger_limit_decision)
+        self.stop_car_without_room(decision_data, cycle_ctx)
 
         cycle_ctx = context()
 
@@ -1024,6 +1044,17 @@ class ChargingDecisionEngine:
         decision_data = self._charger_limit.apply_negative_import_feedback(
             decision_data, cycle_ctx
         )
+        if self.stop_car_without_room(decision_data, cycle_ctx):
+            decision_data.update(
+                self._calculate_grid_setpoint(
+                    price_analysis,
+                    grid_battery_analysis,
+                    power_allocation,
+                    {**data, **decision_data},
+                    0,
+                    ctx=context(),
+                )
+            )
 
         feedin_decision = self._decide_feedin_solar(
             price_analysis, power_allocation, cycle_ctx
@@ -1173,6 +1204,7 @@ class ChargingDecisionEngine:
         """
         plan = data.get("car_ready_plan") or {}
         if not (plan.get("control") and plan.get("charge")):
+            self._charger_limit.refuse()
             return decision_data
         decision_data.update(
             car_grid_charging=True,
@@ -1193,12 +1225,38 @@ class ChargingDecisionEngine:
             )
 
         decision_data.update(self._charger_limit.calculate(battery, context()))
+        self.stop_car_without_room(decision_data, context())
         decision_data.update(
             self._grid_setpoint.calculate(
                 {}, battery, {}, decision_data["charger_limit"], context()
             )
         )
         return decision_data
+
+    def stop_car_without_room(
+        self, decision: dict[str, Any], ctx: CycleContext
+    ) -> bool:
+        """Forbid the car when the lost main battery leaves it no grid power.
+
+        A charger may read "allowed, 0 W" as "keep the present power".
+        """
+        if not (
+            ctx.main_battery_missing
+            and ctx.car_grid_charging
+            and ctx.car_grid_import_allowed
+        ):
+            return False
+        self._charger_limit.stop_below_minimum(decision, ctx)
+        if decision["charger_limit"]:
+            return False
+        decision.update(
+            car_grid_charging=False,
+            car_grid_import_allowed=False,
+            car_no_room=True,
+            car_grid_charging_reason=f"{decision['car_grid_charging_reason']} | "
+            "no room for the car on the grid connection",
+        )
+        return True
 
     def _analyze_comprehensive_pricing(self, data: dict[str, Any]) -> dict[str, Any]:
         """Delegate to the price analysis calculator collaborator."""

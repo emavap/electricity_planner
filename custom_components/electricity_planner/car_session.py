@@ -85,8 +85,10 @@ class CarSession:
 
     def restore(self, stored: Any) -> None:
         """Go on with a charge that was running shortly before the restart."""
-        if not isinstance(stored, dict):
+        if stored is None:
             return
+        if not isinstance(stored, dict):
+            raise ValueError("car charge")
         limit, seen = stored.get("limit"), stored.get("charging_at")
         charging_at = dt_util.parse_datetime(seen) if isinstance(seen, str) else None
         if (
@@ -94,8 +96,7 @@ class CarSession:
             or not isfinite(limit)
             or charging_at is None
         ):
-            _LOGGER.warning("Ignoring the damaged stored car charge")
-            return
+            raise ValueError("car charge")
         charging_at = dt_util.as_utc(charging_at)
         if not timedelta(0) <= dt_util.utcnow() - charging_at <= _MAX_AGE:
             return

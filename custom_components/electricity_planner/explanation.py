@@ -30,6 +30,8 @@ from .const import (
 from .convert import finite_number
 from .force_charge import FULL_SOC
 from .helpers import device_name
+from .manual_overrides import UNREAD_CHOICE
+from .stored_file import DAMAGED
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -105,6 +107,14 @@ def cents(price: float) -> str:
     """Return a price per kWh as spoken: 19 cent, minus 2 cent."""
     value = round(price * 100)
     return f"minus {-value} cent" if value < 0 else f"{value} cent"
+
+
+def cents_apart(first: float, second: float) -> tuple[str, str]:
+    """Return two prices, with a decimal when they would look the same."""
+    if cents(first) != cents(second):
+        return cents(first), cents(second)
+    one, two = f"{first * 100:.1f} cent", f"{second * 100:.1f} cent"
+    return (one, two) if one != two else (one, "almost the same")
 
 
 def euro(amount: float) -> str:
@@ -191,7 +201,7 @@ class PlanExplainer:
     def _mode(self, data: dict[str, Any]) -> str:
         """Return what decides about the battery now."""
         plan = data.get("smart_charge_plan") or {}
-        if "battery_grid_charging" in (data.get("manual_overrides") or {}):
+        if self._hand(data):
             return "by_hand"
         if not self._has_prices(data):
             return "no_prices"
@@ -202,6 +212,25 @@ class PlanExplainer:
         if plan.get("available"):
             return "plan"
         return "simple_rules" if plan.get("enabled") else "smart_off"
+
+    @staticmethod
+    def _hand(data: dict[str, Any]) -> dict[str, Any] | None:
+        """Return what was set by hand: the battery, else the grid power."""
+        overrides = data.get("manual_overrides") or {}
+        return overrides.get("battery_grid_charging") or overrides.get("grid_setpoint")
+
+    @staticmethod
+    def _typed_power(data: dict[str, Any]) -> str | None:
+        """Say which grid power was set by hand; None when a force decides."""
+        overrides = data.get("manual_overrides") or {}
+        battery = overrides.get("battery_grid_charging") or {}
+        if battery.get("value") or "grid_setpoint" not in overrides:
+            return None
+        watts = finite_number(data.get("grid_setpoint")) or 0.0
+        if watts == 0:
+            return "no power from the grid"
+        way = "from" if watts > 0 else "to"
+        return f"{abs(watts) / 1000:.1f} kW {way} the grid"
 
     @staticmethod
     def _battery_power(data: dict[str, Any]) -> float | None:
@@ -233,13 +262,19 @@ class PlanExplainer:
         return level is not None and level >= _ALMOST_FULL_SOC
 
     def _by_hand(self, override: dict[str, Any], now: datetime) -> str:
+        if override.get("reason") == UNREAD_CHOICE:
+            return f"{UNREAD_CHOICE}."
         until = override.get("expires_at")
         until = dt_util.parse_datetime(str(until)) if until else None
         if until is None:
             return "You chose this by hand, until you change it."
+        return f"You chose this by hand, {self._until(until, now)}."
+
+    @staticmethod
+    def _until(until: datetime, now: datetime) -> str:
         word = day_word(until, now)
         day = "" if word in ("Today", "Tonight") else f"{_lower_day(word)} "
-        return f"You chose this by hand, until {day}{clock(until)}."
+        return f"until {day}{clock(until)}"
 
     @staticmethod
     def _force(data: dict[str, Any], target: str) -> dict[str, Any] | None:
@@ -317,9 +352,9 @@ class PlanExplainer:
             why = f"{why} {kept}" if mode == "by_hand" else kept
         elif state == "powering_house" and allowed:
             why = f"It may charge, but takes no power from the grid now. {why}"
-        elif not asked:
+        elif not asked and not self._typed_power(data) and not self._force_paused(data):
             why = f"The planner did not ask for this. {why}"
-        elif state == "charging_sun" and not allowed:
+        elif state == "charging_sun" and not allowed and not self._typed_power(data):
             why = "There is more sun than the house uses."
         elif state == "unknown":
             missing = "The meter, the sun or the house use cannot be read."
@@ -336,8 +371,20 @@ class PlanExplainer:
     ) -> str:
         price = self._price(data)
         costs = f"Power costs {cents(price)} now." if price is not None else ""
+        if typed := self._typed_power(data):
+            override = data["manual_overrides"]["grid_setpoint"]
+            until = dt_util.parse_datetime(str(override.get("expires_at")))
+            end = f", {self._until(until, now)}" if until else ""
+            return f"Set by hand: {typed}{end}."
+        if self._force_paused(data):
+            fault = "clearly wrong" if data.get("main_battery_wrong") else "missing"
+            if data["force_charge"].get("battery_level_old"):
+                fault = "old. It did not move while the battery charged"
+            return f"Your forced charge is paused: the battery level is {fault}."
         if mode == "by_hand":
-            override = data["manual_overrides"]["battery_grid_charging"]
+            override = self._hand(data)
+            if override.get("reason") == UNREAD_CHOICE:
+                return self._by_hand(override, now)
             if not allowed and not override.get("expires_at"):
                 return "Grid charging is switched off by hand."
             force = self._force(data, "battery")
@@ -345,9 +392,6 @@ class PlanExplainer:
                 # The end stands under "Next".
                 return "You chose this by hand, at any price."
             return self._by_hand(override, now)
-        if self._force_paused(data):
-            fault = "clearly wrong" if data.get("main_battery_wrong") else "missing"
-            return f"Your forced charge is paused: the battery level is {fault}."
         if mode == "no_prices":
             return "There are no prices, so the battery does not charge from the grid."
         if mode == "paid_to_use":
@@ -416,10 +460,16 @@ class PlanExplainer:
         plan = data.get("smart_charge_plan") or {}
         force = self._force(data, "battery")
         if self._force_paused(data):
+            back = "is right again" if data.get("main_battery_wrong") else "is back"
+            meanwhile = ""
+            if force.get("battery_level_old"):
+                back = "moves again"
+                meanwhile = "Until then the planner decides as without it. "
+                if force.get("never_charge_waits"):
+                    meanwhile = "Until then nothing is bought for the battery. "
             return {
-                "next": "Goes on when the battery level is "
-                + ("right again" if data.get("main_battery_wrong") else "back"),
-                "next_detail": f"It stops {self._force_stop(force, now)}. "
+                "next": f"Goes on when the battery level {back}",
+                "next_detail": f"{meanwhile}It stops {self._force_stop(force, now)}. "
                 "“Stop” on the page Settings ends it now.",
             }
         if mode == "no_prices":
@@ -434,7 +484,7 @@ class PlanExplainer:
                     "next_detail": f"{force.get('battery_detail') or ''} "
                     "“Stop” on the page Settings ends it now.".strip(),
                 }
-            override = data["manual_overrides"]["battery_grid_charging"]
+            override = self._hand(data)
             until = override.get("expires_at")
             until = dt_util.parse_datetime(str(until)) if until else None
             if until is None and override.get("value") is False:
@@ -498,10 +548,30 @@ class PlanExplainer:
                 ends = clock(until).replace("00:00", "24:00")
                 known = f" until {ends} {day}"
             return {
-                "next": "No charging from the grid planned",
-                "next_detail": f"It does not pay with the prices known{known}.",
+                "next": f"No grid charging{known or ' planned'}",
+                "next_detail": self._no_charge_reason(plan),
             }
         return self._charge_text(data, now, rows)
+
+    def _no_charge_reason(self, plan: dict[str, Any]) -> str:
+        """Say with numbers why the plan buys nothing."""
+        planner = self._coordinator._smart_charging_planner
+        prices = (planner.schedule or {}).get("prices")
+        if not prices:
+            return "It does not pay with the prices known."
+        full, dear = cents_apart(prices["with_losses"], prices["dearest_hour"])
+        text = (
+            f"Cheapest power {cents(prices['cheapest'])}, with losses and wear {full}. "
+            f"Dearest hour {dear}."
+        )
+        if prices["with_losses"] >= prices["dearest"]:
+            return text
+        soc = finite_number(plan.get("battery_soc"))
+        if soc is not None and soc >= planner.setting("smart_charge_max_soc") - 3:
+            return f"{text} The battery is full enough."
+        if plan.get("planned_slots"):
+            return text
+        return f"{text} With the expected sun and house use that saves nothing."
 
     @staticmethod
     def _no_plan(plan: dict[str, Any]) -> str:
@@ -737,6 +807,13 @@ class PlanExplainer:
             state, text = "waiting", "The car waits"
 
         why = self._car_why(data, now, plan, override, allowed, sun_only, limit)
+        if data.get("car_no_room") and not allowed:
+            why = (
+                "There is no room for it on the grid connection now: the level of the "
+                f"{self._main_battery()} is missing."
+            )
+        if data.get("car_room_is_back") and not allowed:
+            why = "There is room again. It starts when that lasts for 5 minutes."
         if charging and not allowed:
             why = f"The planner did not ask for this. {why}"
         elif state == "no_cable" and not ready.enabled and why:
@@ -835,6 +912,28 @@ class PlanExplainer:
         return text
 
     # -- warning ----------------------------------------------------------
+    def _stored_files(self) -> list[tuple[str, str]]:
+        """Say which stored files could not be read at the start."""
+        found = []
+        overrides = getattr(self._coordinator, "_manual_override_manager", None)
+        if overrides and overrides.blocked():
+            found.append(
+                (
+                    "Your stored choice about charging could not be read",
+                    "Nothing is charged from the grid until you choose again. On the "
+                    "page Settings, switch “Never charge from the grid” off, or off "
+                    "and on again to keep it.",
+                )
+            )
+        for file in getattr(self._coordinator, "stored_files", ()):
+            if file.problem == DAMAGED:
+                what = "It is kept in the folder .storage, with .corrupt in its name."
+            else:
+                what = "It is not changed, and read again at the next start."
+            if file.problem:
+                found.append((f"The file with {file.name} could not be read", what))
+        return found
+
     def _warning(self, data: dict[str, Any], now: datetime) -> dict[str, Any]:
         """Return a warning only when the user must do something."""
         found: list[tuple[str, str]] = []
@@ -843,6 +942,7 @@ class PlanExplainer:
             lasted = self._for(key, active, now)
             return self._since[key] if lasted is not None and lasted >= wait else None
 
+        found.extend(self._stored_files())
         prices = self._has_prices(data)
         config = self._coordinator.config
         plan = data.get("smart_charge_plan") or {}
@@ -922,6 +1022,23 @@ class PlanExplainer:
                 (
                     "The battery should charge, but takes no power",
                     "Look whether the battery system limits or stops charging.",
+                )
+            )
+        peak = getattr(self._coordinator, "month_peak", None)
+        if peak and peak.waits():
+            found.append(
+                (
+                    "The meter still shows the month peak of last month",
+                    "The starting value limits the import until the meter shows a "
+                    "lower peak.",
+                )
+            )
+        elif peak and peak.doubts():
+            found.append(
+                (
+                    "The month peak is exactly that of last month",
+                    "It may be an old reading. If it stays, it counts 36 hours after "
+                    "the meter started again.",
                 )
             )
         if not found:

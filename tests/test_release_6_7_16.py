@@ -79,7 +79,10 @@ def site(monkeypatch):
     hass = FakeHass()
 
     def set_state(entity_id, value):
-        hass.states._states[entity_id] = _State(value, {"unit_of_measurement": "%"})
+        hass.states._states[entity_id] = _State(
+            value,
+            {"unit_of_measurement": "%" if "soc" in entity_id else "W"},
+        )
 
     for entity_id, value in {
         "sensor.current_price": 0.10,

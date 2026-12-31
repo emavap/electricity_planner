@@ -135,7 +135,7 @@ def test_without_the_main_battery_house_and_car_share_the_limit(ready_by):
     [
         (1200, 0, True, 2400),
         (1200, 1000, True, 3400),
-        (5000, 0, True, 1400),  # zero would mean "keep the present power"
+        (5000, 0, True, 0),  # see test_release_6_10_3.py for what the car gets
         (0, 3000, True, 3600),  # never more than before
         (1200, 0, False, 3600),
     ],
@@ -153,5 +153,6 @@ def test_car_allowance_without_the_main_battery(house, solar, missing, expected)
         main_battery_missing=missing,
         house_consumption=house,
         solar_production=solar,
+        house_known=True,
     )
     assert ChargerLimitCalculator(None, setpoint)._car_allowance(ctx) == expected

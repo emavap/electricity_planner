@@ -91,7 +91,7 @@ CASES = {
     "force: last text": (_force(last={"battery": "x"}), True),
     "force: last incomplete": (_force(last={"battery": {"at": _iso(-1)}}), True),
     "force: last odd soc": (_force(last={"battery": _LAST}), True),
-    "force: list": ({"manual_overrides": {"overrides": {}, "force": [1]}}, False),
+    "force: list": ({"manual_overrides": {"overrides": {}, "force": [1]}}, True),
     "old true, no end": (
         _overrides({"battery_grid_charging": {"value": True, "set_at": _iso(-9)}}),
         False,
@@ -103,9 +103,9 @@ CASES = {
         _overrides({"charger_limit": {"value": 1500, "reason": None}}),
         False,
     ),
-    "overrides list": (_overrides([1]), False),
+    "overrides list": (_overrides([1]), True),
     "peak bad": (_peak(applied="x"), True),
-    "peak bool": (_peak(applied=True, rose_at="x"), False),
+    "peak bool": (_peak(applied=True, rose_at="x"), True),
     "peak naive": (_peak(rose_at="2026-01-13T09:00:00"), False),
     "peak future": (_peak(month="2027-01", rose_at=_iso(99)), False),
     "peak nan": (_peak(applied=float("nan")), True),
@@ -117,8 +117,8 @@ CASES = {
         _state(car_charge={"limit": "x", "charging_at": _iso(0)}),
         True,
     ),
-    "car charge list": (_state(car_charge=[1]), False),
-    "state list": ({"battery_charging_state": [1]}, False),
+    "car charge list": (_state(car_charge=[1]), True),
+    "state list": ({"battery_charging_state": [1]}, True),
     "file of 6.9.1": (
         {
             **_overrides({"battery_grid_charging": NEVER}),

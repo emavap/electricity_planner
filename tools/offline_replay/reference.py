@@ -252,7 +252,8 @@ class Run:
             self.coordinator = coordinator_module.ElectricityPlannerCoordinator(
                 self.hass, entry
             )
-        await self.coordinator.async_initialize_persistent_state()
+            await self.coordinator.async_initialize_persistent_state()
+            self.coordinator._setup_entity_listeners()
         self.hass.data[DOMAIN] = {ENTRY_ID: self.coordinator}
         self.entities = []
         for platform in (sensor, binary_sensor, switch, number, time_platform):
