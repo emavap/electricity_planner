@@ -360,6 +360,7 @@ async def test_whole_dashboard_with_and_without_hacs_cards(monkeypatch, cards):
     monkeypatch.setattr(dashboard, "_register_dashboard_panel", lambda *args: None)
     monkeypatch.setattr(dashboard, "_battery_power_entity", lambda hass, entity: None)
     monkeypatch.setattr(dashboard, "_power_sign", lambda hass, entity: None)
+    monkeypatch.setattr(dashboard, "_battery_names", lambda h, e: ["B"] * len(e))
     monkeypatch.setattr(dashboard, "device_name", lambda hass, entity, name: name)
 
     await dashboard.async_setup_or_update_dashboard(hass, entry)

@@ -142,9 +142,9 @@ def test_managed_dashboard_template_splits_heavy_cards_into_secondary_views():
     diagnostics_text = json.dumps(views[3])
 
     assert "custom:apexcharts-card" not in overview_text
-    assert "Buying" in prices_text
-    assert "Selling" in prices_text
-    assert "Last 24 hours" in prices_text
+    assert "Buying, ct/kWh" in prices_text
+    assert "Selling, ct/kWh" in prices_text
+    assert "Last 24 hours: ct/kWh, on/off" in prices_text
     assert views[4]["subview"] is True
     assert "Why (texts of the planner)" in diagnostics_text
 
@@ -342,12 +342,12 @@ def test_managed_dashboard_template_includes_negative_buy_threshold_line_on_buy_
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
     buy_section = template.split("title: Buying", 1)[1].split("title: Selling")[0]
     sell_section = template.split("title: Selling", 1)[1]
-    negative_threshold_section = buy_section.split("name: Paid to use\n", 1)[1].split(
-        "data_generator:", 1
-    )[0]
+    negative_threshold_section = buy_section.split("name: Paid to use, ct/kWh", 1)[
+        1
+    ].split("data_generator:", 1)[0]
 
-    assert "name: Paid to use\n" in buy_section
-    assert "name: Paid to use\n" not in sell_section
+    assert "name: Paid to use, ct/kWh" in buy_section
+    assert "name: Paid to use, ct/kWh" not in sell_section
     assert 'color: "#16a085"' in negative_threshold_section
     assert 'color: "#c0392b"' not in negative_threshold_section
     assert "switch.electricity_planner_negative_arbitrage_buy_mode" in buy_section
@@ -1181,12 +1181,13 @@ def test_drawn_cards_know_the_batteries_and_the_car():
             dashboard, "_battery_power_entity", side_effect=["sensor.watts", None]
         ),
         patch.object(dashboard, "_power_sign", side_effect=[1, None]),
+        patch.object(dashboard, "_battery_names", return_value=["Big", "Small"]),
     ):
         dashboard._add_devices(None, entry, templates)
     base = templates["electricity_planner"]
     assert base["variables"]["batteries"] == [
-        {"soc": "sensor.large", "power": "sensor.watts", "sign": 1},
-        {"soc": "sensor.small", "power": None, "sign": None},
+        {"soc": "sensor.large", "power": "sensor.watts", "sign": 1, "name": "Big"},
+        {"soc": "sensor.small", "power": None, "sign": None, "name": "Small"},
     ]
     assert base["variables"]["car"] == "sensor.car"
     assert base["triggers_update"][-4:] == [

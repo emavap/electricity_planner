@@ -942,7 +942,7 @@ def test_short_texts_of_an_evening_and_a_night(world):
 
 def test_short_text_without_a_planned_charge(world):
     world.smart.schedule = {"rows": [], "benefit_eur": 0}
-    assert _brief(world)[1] in ("No charging today", "No charging planned")
+    assert _brief(world)[1] in ("No grid charging today", "No grid charging planned")
 
 
 def test_short_text_from_the_sun(world):

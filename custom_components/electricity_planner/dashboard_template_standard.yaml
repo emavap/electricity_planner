@@ -63,7 +63,7 @@ prices:
   - type: markdown
     content: |
       {%- set data = state_attr('sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices', 'data') or [] -%}
-      {%- set ns = namespace(rows=[], out='') -%}
+      {%- set ns = namespace(rows=[], out='', axis='') -%}
       {%- for d in data if d.price is number and as_datetime(d.start) > now() - timedelta(hours=2) -%}
         {%- set ns.rows = ns.rows + [(as_datetime(d.start) | as_local, d.price * 100)] -%}
       {%- endfor -%}
@@ -79,11 +79,16 @@ prices:
       {%- for row in ns.rows[1:] -%}
         {%- set gaps.least = [gaps.least, (row[0] | as_timestamp) - (ns.rows[loop.index0][0] | as_timestamp)] | min -%}
       {%- endfor -%}
-      {%- set step = 350 * gaps.least / ((ns.rows | last)[0] | as_timestamp - first + gaps.least) -%}
+      {%- set step = 328 * gaps.least / ((ns.rows | last)[0] | as_timestamp - first + gaps.least) -%}
       {%- set windows = state_attr('sensor.electricity_planner_plan', 'windows') or [] -%}
       {%- set zero = 110 + low / (high - low) * 90 -%}
+      {%- set ns.axis = '<text x="4" y="-6" font-size="13" font-family="sans-serif" fill="#888">Price, ct/kWh</text>' -%}
+      {%- for value in ([low, 0] if low < 0 and values | max < 2 else [low, 0, high] if low < 0 else [0, high / 2, high]) -%}
+        {%- set level = (110 - (value - low) / (high - low) * 90) | round(1) -%}
+        {%- set ns.axis = ns.axis ~ '<path d="M34 ' ~ level ~ 'H366" stroke="#888" stroke-opacity=".4"/><text x="30" y="' ~ (level + 4) ~ '" font-size="12" text-anchor="end" font-family="sans-serif" fill="#888">' ~ value | round | int ~ ' ct</text>' -%}
+      {%- endfor -%}
       {%- for at, price in ns.rows -%}
-        {%- set x = (12 + ((at | as_timestamp) - first) / gaps.least * step) | round(1) -%}
+        {%- set x = (34 + ((at | as_timestamp) - first) / gaps.least * step) | round(1) -%}
         {%- set top = 110 - (price - low) / (high - low) * 90 -%}
         {%- set color = '#43a047' if price - mean < -0.33 * spread else '#e53935' if price - mean > 0.33 * spread else '#fdb52a' -%}
         {%- set ns.out = ns.out ~ '<rect x="' ~ x ~ '" y="' ~ [top, zero] | min | round(1) ~ '" width="' ~ (step * 0.9) | round(1) ~ '" height="' ~ [(top - zero) | abs, 2] | max | round(1) ~ '" fill="' ~ color ~ '"/>' -%}
@@ -94,10 +99,10 @@ prices:
           {%- set ns.out = ns.out ~ '<text x="' ~ x ~ '" y="139" font-size="13" font-family="sans-serif" fill="#888">' ~ at.strftime('%H') ~ '</text>' -%}
         {%- endif -%}
         {%- if at <= now() < at + timedelta(seconds=gaps.least) -%}
-          {%- set ns.out = ns.out ~ '<path d="M' ~ x ~ ' 6V112" stroke="#888" stroke-width="2"/><text x="' ~ (x + 5) ~ '" y="15" font-size="15" font-weight="bold" font-family="sans-serif" fill="#888">' ~ price | round | int ~ ' ct</text>' -%}
+          {%- set ns.out = ns.out ~ '<path d="M' ~ x ~ ' 6V112" stroke="#888" stroke-width="2"/><text x="' ~ (x + 5) ~ '" y="15" font-size="15" font-weight="bold" font-family="sans-serif" fill="#888">' ~ price | round | int ~ ' ct/kWh</text>' -%}
         {%- endif -%}
       {%- endfor -%}
-      <img width="100%" alt="Price per hour" src="data:image/svg+xml;charset=utf-8,{{ ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 374 146">' ~ ns.out ~ '</svg>') | urlencode }}">
+      <img width="100%" alt="Price per hour" src="data:image/svg+xml;charset=utf-8,{{ ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -20 374 166">' ~ ns.axis ~ ns.out ~ '</svg>') | urlencode }}">
       {%- else -%}
       No prices
       {%- endif -%}

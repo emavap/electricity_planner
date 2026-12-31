@@ -1292,6 +1292,24 @@
         "winter_smart"
       ],
       "source_sha256": "036865e95ae628cc806f73d54192de96449f435f2e5ff7f86f4be7525f95942d"
+    },
+    {
+      "reason": "6.11.1: No charging today is now No grid charging today; no decision changes",
+      "scenarios": [
+        "car_ready_night",
+        "car_ready_restart",
+        "car_ready_short",
+        "daylight_saving",
+        "derating_release",
+        "missing_inputs",
+        "missing_prices",
+        "negative_prices",
+        "negative_prices_full_battery",
+        "scatter_smart_101",
+        "sunny_smart",
+        "winter_smart"
+      ],
+      "source_sha256": "7a8562e618174566244625cfdf6e49c91155b46d1b141d5485e117985a8a1a3b"
     }
   ]
 }

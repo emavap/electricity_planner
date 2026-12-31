@@ -50,6 +50,9 @@ The templates hold markers, `type: electricity_planner:...`, that `dashboard.py`
 cards for the configured batteries, the car and the installed cards.
 Replace them yourself when you copy the template by hand.
 
+The names of the batteries are those you gave the devices in Home Assistant, else their brand, in at
+most 10 characters.
+
 The planner only writes to a dashboard with its own mark (`electricity_planner_managed`), or one it
 made itself since the start. That one is written again at every start of the integration: changes
 made by hand in it are lost. Copy it to a new dashboard first if you want to change it.

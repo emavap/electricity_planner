@@ -30,6 +30,7 @@ from homeassistant.components.lovelace import dashboard as ll_dashboard
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
@@ -63,7 +64,7 @@ MANAGED_KEY = "electricity_planner_managed"
 # MUST be bumped whenever dashboard_template.yaml or the 3-phase appendix
 # changes so existing installs re-save on next reload. The deep-diff in
 # _save_dashboard is a defence-in-depth; this stamp is the primary signal.
-MANAGED_VERSION = 40  # The first page as pictures
+MANAGED_VERSION = 41  # Prices and units in the graphs
 TEMPLATE_FILENAME = "dashboard_template.yaml"
 THREE_PHASE_APPENDIX_FILENAME = "dashboard_template_3phase_appendix.yaml"
 FORCE_FILENAME = "dashboard_template_force.yaml"
@@ -81,6 +82,8 @@ APEXCHARTS_CARD = "apexcharts-card"
 # Integrations whose battery power is known to be above zero while charging.
 CHARGING_IS_POSITIVE = ("huawei_solar", "victron_gx")
 CREATED_KEY = "dashboard_created"
+# Longer names of batteries do not fit beside the picture on a phone.
+NAME_LENGTH = 10
 
 ENTITY_WAIT_TIMEOUT = 30
 ENTITY_WAIT_INTERVAL = 1.0
@@ -1014,7 +1017,7 @@ def _add_device_cards(
             name += f", {float(capacities[entity_id]):g} kWh"
         width = 6 if len(batteries) > 1 else 12
         battery_tiles.append(
-            _level_tile(entity_id, name, "mdi:home-battery", "green", width)
+            _level_tile(entity_id, name, "mdi:battery-medium", "teal", width)
         )
     car = config.get(CONF_CAR_READY_SOC_ENTITY)
     flows = (
@@ -1073,6 +1076,40 @@ def _battery_power_entity(hass: HomeAssistant, soc_entity: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def _battery_names(hass: HomeAssistant, entities: list[str]) -> list[str]:
+    """Return short names, all different: your own name of the device, else its brand."""
+    short = []
+    for entity_id in entities:
+        level = er.async_get(hass).async_get(entity_id)
+        device = (
+            dr.async_get(hass).async_get(level.device_id)
+            if level and level.device_id
+            else None
+        )
+        brand = str((device and device.manufacturer) or "").split()
+        name = ""
+        for found in (device and device.name_by_user, brand[0] if brand else ""):
+            name = name or " ".join(re.sub(r"[<>&]", "", str(found or "")).split())
+        name = name or device_name(hass, entity_id, "Battery")
+        if len(name) > NAME_LENGTH:
+            words = name[: NAME_LENGTH + 1].rsplit(" ", 1)[0].strip()
+            name = words if len(words) <= NAME_LENGTH else f"{name[:NAME_LENGTH - 1]}…"
+        short.append(name)
+    # Names that are the same get the first number that makes them different.
+    names: list[str] = []
+    for name in short:
+        number, label = 0, name
+        while (
+            label in names
+            or (number == 0 and short.count(name) > 1)
+            or (number and label in short)
+        ):
+            number += 1
+            label = f"{name[:NAME_LENGTH - 1 - len(str(number))].strip()} {number}"
+        names.append(label)
+    return names
+
+
 def _power_sign(hass: HomeAssistant, entity_id: str | None) -> int | None:
     """Return 1 when above zero is known to mean charging, else None."""
     found = er.async_get(hass).async_get(entity_id) if entity_id else None
@@ -1116,12 +1153,20 @@ def _add_devices(hass: HomeAssistant, entry, templates: dict[str, Any]) -> None:
     """Tell the drawn cards which batteries and car there are."""
     config = _entry_config(entry)
     car = config.get(CONF_CAR_READY_SOC_ENTITY)
-    batteries = []
+    batteries: list[dict[str, Any]] = []
     for entity_id in _sorted_batteries(config):
         power = _battery_power_entity(hass, entity_id)
         batteries.append(
-            {"soc": entity_id, "power": power, "sign": _power_sign(hass, power)}
+            {
+                "soc": entity_id,
+                "power": power,
+                "sign": _power_sign(hass, power),
+            }
         )
+    for battery, name in zip(
+        batteries, _battery_names(hass, [item["soc"] for item in batteries])
+    ):
+        battery["name"] = name
     sources = _power_sources(config)
     base = templates["electricity_planner"]
     base["variables"].update(batteries=batteries, car=car, sources=sources)

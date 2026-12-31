@@ -12,7 +12,7 @@ button_card_templates:
       - sensor.electricity_planner_solar_surplus_power
       - sensor.electricity_planner_force_charge
     variables:
-      # Filled in by dashboard.py: [{soc, power, sign}], the largest first. The sign is
+      # Filled in by dashboard.py: [{soc, power, sign, name}], the largest first. The sign is
       # 1 when more than zero is known to mean charging, else null.
       batteries: []
       # The configured power sensors. A reading that is missing is not zero.
@@ -80,7 +80,22 @@ cards:
         [[[
           const a = entity?.attributes ?? {};
           const {icon, warning} = variables.look;
-          const main = variables.batteries[0];
+          // The ring is the largest battery. When that one hardly takes part, the title
+          // names the battery that really charges.
+          const list = variables.batteries;
+          const into = list.map((b) => {
+            const s = b.power ? states[b.power] : null, f = {W: 1, kW: 1000, MW: 1000000}[s?.attributes?.unit_of_measurement];
+            const v = b.sign && f ? Number.parseFloat(s.state) * f * b.sign : NaN;
+            return Number.isFinite(v) ? v : -Infinity;
+          });
+          const main = list[0];
+          let title = a.short ?? 'Not known';
+          if (['charging', 'charging_sun'].includes(entity?.state) && Number.isFinite(into[0])) {
+            const best = into.indexOf(Math.max(...into));
+            if (best > 0 && into[best] >= 100 && into[0] < .2 * into[best]) {
+              title = `${list[best].name} charges${title.match(/ from (sun|grid)$/)?.[0] ?? ''}`;
+            }
+          }
           const level = main ? Number.parseFloat(states[main.soc]?.state) : NaN;
           const known = Number.isFinite(level);
           const round = 2 * Math.PI * 48;
@@ -93,11 +108,14 @@ cards:
                   <circle cx="54" cy="54" r="48" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round"
                     stroke-dasharray="${known ? round * level / 100 : 0} ${round}" transform="rotate(-90 54 54)"/>
                 </svg>
-                <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:700">${known ? Math.round(level) + '<span style="font-size:18px;margin-top:8px">%</span>' : '–'}</div>
+                <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center">
+                  <div style="display:flex;align-items:center;font-size:34px;line-height:36px;font-weight:700">${known ? Math.round(level) + '<span style="font-size:18px;margin-top:8px">%</span>' : '–'}</div>
+                  ${list.length > 1 ? `<div class="which" style="font-size:12px;line-height:14px;font-weight:500">${main.name}</div>` : ''}
+                </div>
               </div>
               <div style="flex:1;min-width:0">
                 <ha-icon icon="${icon}" style="--mdc-icon-size:28px;display:block;height:28px;margin-bottom:4px"></ha-icon>
-                <div style="font-size:25px;line-height:29px;font-weight:700">${a.short ?? 'Not known'}</div>
+                <div style="font-size:25px;line-height:29px;font-weight:700">${title}</div>
                 <div style="font-size:16px;line-height:21px;margin-top:4px;font-weight:500">${second}</div>
               </div>
             </div>`;
@@ -137,17 +155,19 @@ cards:
             const fits = list.length === 1 && total !== null && Math.abs(Math.abs(v) - Math.abs(total)) <= .3 * Math.abs(total);
             return {v: fits ? Math.sign(total) * Math.abs(v) : v, way: fits};
           });
-          const W = 374, H = 232, C = [187, 110];
+          const three = list.length > 2, W = 374, H = three ? 282 : 232, C = [187, 110];
           const nodes = [
             {x: 187, y: 31, icon: 'mdi:white-balance-sunny', color: '#fb8c00', flow: sun, missing: sun === null, side: 'r'},
             {x: 48, y: 110, icon: 'mdi:transmission-tower', color: '#1e88e5', flow: grid, missing: grid === null, side: 'b'},
             {x: 326, y: 110, icon: 'mdi:car-electric', color: '#8e5bd0', flow: car === null ? null : -car, missing: car === null, side: 'b'},
           ];
-          const places = variables.batteries.length > 1 ? [[104, 197], [270, 197]] : [[187, 199]];
-          variables.batteries.slice(0, 2).forEach((b, i) => nodes.push({
-            x: places[i][0], y: places[i][1], icon: i ? 'mdi:battery' : 'mdi:home-battery', color: '#43a047',
+          // More than three do not fit on a phone: the largest three.
+          const places = three ? [[62, 209], [187, 209], [312, 209]] : list.length > 1 ? [[104, 197], [270, 197]] : [[187, 199]];
+          list.slice(0, 3).forEach((b, i) => nodes.push({
+            x: places[i][0], y: places[i][1], icon: 'mdi:battery-medium', color: 'var(--teal-color, #009688)',
             flow: own[i].v === null ? null : -own[i].v, still: !own[i].way, about: own[i].about,
-            missing: own[i].v === null && !own[i].none, side: i || places.length === 1 ? 'r' : 'l',
+            missing: own[i].v === null && !own[i].none, side: three ? 'u' : i || places.length === 1 ? 'r' : 'l',
+            name: list.length > 1 ? b.name : null,
             level: num(states[b.soc]?.state),
           }));
           let lines = '', marks = '';
@@ -157,15 +177,22 @@ cards:
             const [x1, y1, x2, y2] = n.flow > 0 ? [n.x, n.y, ...C] : [...C, n.x, n.y];
             const path = `M${x1} ${y1} L${x2} ${y2}`;
             lines += `<path d="${path}" fill="none" stroke="${on ? n.color : 'var(--divider-color)'}" stroke-width="${on ? 3 + Math.min(4, Math.abs(n.flow) / 900) : 2}" stroke-opacity="${on ? .4 : 1}"/>`;
+            if (on && !n.still) {
+              // The head of the arrow, just before the circle where the power goes.
+              const far = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / far, uy = (y2 - y1) / far, edge = (n.flow > 0 ? 36 : 25) + 4;
+              const tx = x2 - ux * edge, ty = y2 - uy * edge, bx = tx - ux * 13, by = ty - uy * 13;
+              lines += `<path class="head" d="M${tx} ${ty} L${bx - uy * 8} ${by + ux * 8} L${bx + uy * 8} ${by - ux * 8} Z" fill="${n.color}"/>`;
+            }
             if (on && !n.still) lines += [0, .5].map((d) => `<circle r="5" fill="${n.color}"><animateMotion dur="2s" begin="-${d * 2}s" repeatCount="indefinite" path="${path}"/></circle>`).join('');
             const ring = n.level != null ? `<circle cx="${n.x}" cy="${n.y}" r="25" fill="none" stroke="${n.color}" stroke-width="4" stroke-dasharray="${n.level / 100 * 157} 157" transform="rotate(-90 ${n.x} ${n.y})"/>` : '';
             lines += `<circle cx="${n.x}" cy="${n.y}" r="25" fill="var(--ha-card-background, var(--card-background-color, #fff))" stroke="${on && n.level == null ? n.color : 'var(--divider-color)'}" stroke-width="${n.level != null ? 4 : 2}"/>${ring}`;
             marks += at(n.x, n.y, 50, 'c', `<ha-icon icon="${n.icon}" style="--mdc-icon-size:27px;display:block;height:27px;color:${on || n.level != null ? n.color : 'var(--disabled-text-color)'}"></ha-icon>`);
-            const label = `${n.level != null ? `<span style="font-size:14px;color:var(--secondary-text-color)">${Math.round(n.level)}%</span>` : ''}${on ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--primary-text-color)">${n.about ? '≈ ' : ''}${watts(n.flow)}</b>` : n.missing ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--secondary-text-color)">?</b>` : ''}`;
-            marks += n.side === 'b' ? at(n.x, n.y + 38, 80, 'c', label) : at(n.x + (n.side === 'r' ? 34 : -34), n.y, 66, n.side === 'r' ? 'l' : 'r', label);
+            const name = n.name ? `<span class="which" style="font-size:12px;color:var(--primary-text-color)">${n.name}</span><br>` : '';
+            const label = name + `${n.level != null ? `<span style="font-size:14px;color:var(--secondary-text-color)">${Math.round(n.level)}%</span>` : ''}${on ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--primary-text-color)">${n.about ? '≈ ' : ''}${watts(n.flow)}</b>` : n.missing ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--secondary-text-color)">?</b>` : ''}`;
+            marks += n.side === 'b' ? at(n.x, n.y + 38, 80, 'c', label) : n.side === 'u' ? at(n.x, n.y + 48, 120, 'c', label.replace(/%<\/span><br>/, '%</span> ')) : at(n.x + (n.side === 'r' ? 34 : -34), n.y, 66, n.side === 'r' ? 'l' : 'r', label);
           }
           // Several batteries without a power sensor: one estimate for all of them.
-          if (!measured && list.length > 1 && total !== null) marks += at(187, 197, 90, 'c', `<b style="font-size:16px;color:#43a047">≈ ${watts(total)} ${total > 0 ? '↓' : '↑'}</b>`);
+          if (!measured && list.length > 1 && total !== null) marks += at(three ? 262 : 187, three ? 138 : 197, 90, 'c', `<b style="font-size:16px;color:var(--teal-color, #009688)">≈ ${watts(total)} ${total > 0 ? '↓' : '↑'}</b>`);
           lines += `<circle cx="${C[0]}" cy="${C[1]}" r="36" fill="var(--ha-card-background, var(--card-background-color, #fff))" stroke="var(--primary-text-color)" stroke-width="2.5"/>`;
           marks += at(C[0], C[1], 66, 'c', `<ha-icon icon="mdi:home" style="--mdc-icon-size:26px;display:block;height:24px;color:var(--primary-text-color)"></ha-icon><b style="font-size:15px;color:var(--primary-text-color)">${house === null ? '?' : watts(house)}</b>`);
           return `<div style="position:relative;width:100%;aspect-ratio:${W}/${H}"><svg viewBox="0 0 ${W} ${H}" style="position:absolute;inset:0;width:100%;height:100%">${lines}</svg>${marks}</div>`;
@@ -191,7 +218,7 @@ cards:
             if (h < now - 2 * HOUR || !Number.isFinite(d.price)) continue;
             const s = sums.get(h) ?? [0, 0]; s[0] += d.price * 100; s[1] += 1; sums.set(h, s);
           }
-          if (!sums.size) return '<div style="height:152px;display:flex;align-items:center;justify-content:center;color:var(--secondary-text-color)">No prices</div>';
+          if (!sums.size) return '<div style="height:180px;display:flex;align-items:center;justify-content:center;color:var(--secondary-text-color)">No prices</div>';
           // One place per hour; an hour without a price stays empty. Height, colour and
           // label of a bar are all the average of its hour.
           const first = Math.min(now, ...sums.keys()), last = Math.max(...sums.keys()), hours = [];
@@ -205,26 +232,57 @@ cards:
           // Close to the average stays yellow: on a flat day waiting hardly pays.
           const spread = Math.max(high - mean, mean - low, Math.abs(mean) * .2, 1);
           const tint = (p) => { const t = (p - mean) / spread; return t < -.33 ? '#43a047' : t > .33 ? '#e53935' : '#fdb52a'; };
-          const W = 374, H = 152, L = 12, T = 32, B = 114, step = (W - 2 * L) / hours.length, gap = Math.min(4, step * .22);
-          const top = Math.max(high, 1), bottom = Math.min(low, 0), y = (p) => B - (p - bottom) / (top - bottom) * (B - T);
+          const W = 374, H = 180, L = 42, R = 4, T = 64, B = 146, step = (W - L - R) / hours.length, gap = Math.min(4, step * .22);
+          // The scale starts just below the cheapest hour, so that hours differ to the eye;
+          // the axis says so. With prices around zero it contains zero.
+          const under = low - Math.max(1, (high - low) * .25);
+          const bottom = low < 0 ? Math.min(Math.floor(low), Math.max(high, 0) - 4) : Math.max(0, Math.floor(under));
+          const top = Math.max(high, low < 0 ? 0 : bottom + 4), y = (p) => B - (p - bottom) / (top - bottom) * (B - T);
+          const base = y(Math.max(bottom, 0));
           const text = (x, yy, t, more = '') => `<text x="${x}" y="${yy}" font-size="13" text-anchor="middle" fill="var(--secondary-text-color)" ${more}>${t}</text>`;
-          let out = '';
+          let out = text(L - 24, 18, 'Price, ct/kWh', 'class="head" style="text-anchor:start;font-weight:500"');
+          const ticks = [];
+          for (const v of [Math.ceil(bottom), Math.floor(Math.max(high, bottom < 0 ? 0 : high)), ...(bottom < 0 ? [0] : []), Math.round((bottom + top) / 2)]) {
+            if (ticks.every((t) => Math.abs(y(t) - y(v)) >= 17)) ticks.push(v);
+          }
+          for (const v of ticks) {
+            out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--divider-color)" stroke-width="1"/>`;
+            out += `<text class="axis" x="${L - 4}" y="${y(v) + 4}" font-size="12" text-anchor="end" fill="var(--secondary-text-color)">${v} ct</text>`;
+          }
+          // A broken axis: the bars do not start at zero.
+          if (bottom > 0) out += `<path class="broken" d="M${L - 4} ${B + 7} l4 -3 l4 6 l4 -6 l4 3" fill="none" stroke="var(--secondary-text-color)" stroke-width="1.5"/>`;
           const place = (t) => L + Math.min(hours.length, Math.max(0, (t - first) / HOUR)) * step;
           for (const [s, e] of windows) {
             const x = place(s), w = place(e) - x;
-            if (w > 0) out += `<rect x="${x}" y="10" width="${w}" height="${B - 2}" fill="#1e88e5" opacity=".25"/><rect x="${x}" y="${B + 4}" width="${w}" height="7" fill="#1e88e5"/>`;
+            if (w > 0) out += `<rect x="${x}" y="44" width="${w}" height="${B - 44}" fill="#1e88e5" opacity=".25"/><rect x="${x}" y="${B + 4}" width="${w}" height="7" fill="#1e88e5"/>`;
           }
+          // A price above every bar where there is room: with many bars about every second
+          // one, and always the cheapest and the dearest. The present hour has a large one.
+          const labels = [], number = (b) => String(Math.round(b.p) || 0);
+          const size = bars.some((b) => number(b).length > 2) ? 12 : 13, middle = (b) => place(b.h) + b.w * step / 2;
+          const say = (b) => {
+            const half = (number(b).replace('-', '').length * .57 + (b.p <= -.5 ? .38 : 0)) * size / 2 + .7;
+            if (b.h === now || labels.some((o) => Math.abs(middle(o.b) - middle(b)) < o.half + half)) return;
+            labels.push({b, half});
+          };
+          say(bars.find((b) => b.p === low)); say(bars.find((b) => b.p === high));
+          bars.forEach(say);
           for (const b of bars) {
-            const x = place(b.h), top1 = Math.min(y(b.p), y(0)), h = Math.max(2, Math.abs(y(b.p) - y(0)));
+            const x = place(b.h), top1 = Math.min(y(b.p), base), h = Math.max(2, Math.abs(y(b.p) - base));
             out += `<rect x="${x + gap / 2}" y="${top1}" width="${b.w * step - gap}" height="${h}" rx="2" fill="${tint(b.p)}" opacity="${b.h < now ? .3 : 1}"/>`;
             if (b.h !== now) continue;
             out += `<rect x="${x + gap / 2 - 2}" y="${top1 - 2}" width="${b.w * step - gap + 4}" height="${h + 4}" rx="3" fill="none" stroke="var(--primary-text-color)" stroke-width="2"/>`;
-            out += `<text x="${Math.max(L + 24, x + step / 2)}" y="${top1 - 8}" font-size="15" font-weight="700" text-anchor="middle" fill="var(--primary-text-color)">${Math.round(b.p)} ct</text>`;
+            out += `<line x1="${middle(b)}" x2="${middle(b)}" y1="43" y2="${top1 - 3}" stroke="var(--primary-text-color)" stroke-width="1.5"/>`;
+            out += `<text class="now" x="${Math.min(W - 44, Math.max(L + 10, middle(b)))}" y="38" font-size="17" font-weight="700" text-anchor="middle" fill="var(--primary-text-color)">${number(b)} ct/kWh</text>`;
+          }
+          for (const {b} of labels) {
+            const top1 = Math.min(y(b.p), base);
+            out += `<text class="price" x="${middle(b)}" y="${top1 - 4}" font-size="${size}" font-weight="500" text-anchor="middle" fill="var(--primary-text-color)" opacity="${b.h < now ? .7 : 1}" style="paint-order:stroke;stroke:var(--ha-card-background, var(--card-background-color, #fff));stroke-width:3px;stroke-linejoin:round">${number(b)}</text>`;
           }
           hours.forEach((t, i) => {
             const x = place(hourOf(t)), hour = Number(at(t).hour);
-            if (hour % (hours.length > 20 ? 6 : 3) === 0 && x < W - 20) out += text(x + 1, H - 9, hour === 0 ? at(t).weekday : String(hour).padStart(2, '0'), hour === 0 ? 'font-weight="700"' : '');
-            if (hour === 0 && i) out += `<line x1="${x}" x2="${x}" y1="${T - 12}" y2="${B + 10}" stroke="var(--divider-color)" stroke-width="1.5"/>`;
+            if (hour % (hours.length > 20 ? 6 : 3) === 0 && x < W - 20) out += text(x + step / 2, H - 8, hour === 0 ? at(t).weekday : String(hour).padStart(2, '0'), hour === 0 ? 'font-weight="700"' : '');
+            if (hour === 0 && i) out += `<line x1="${x}" x2="${x}" y1="44" y2="${B + 10}" stroke="var(--divider-color)" stroke-width="1.5"/>`;
           });
           return `<svg viewBox="0 0 ${W} ${H}" style="display:block;width:100%">${out}</svg>`;
         ]]]

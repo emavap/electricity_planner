@@ -778,11 +778,11 @@ class PlanExplainer:
                 str((data.get("smart_charge_plan") or {}).get("known_until"))
             )
             if until is None:
-                return "No charging planned"
+                return "No grid charging planned"
             # Midnight at the end of a day belongs to that day.
             last = dt_util.as_local(until - timedelta(seconds=1)).date()
             today = last <= dt_util.as_local(now).date()
-            return "No charging today" if today else "No charging planned"
+            return "No grid charging today" if today else "No grid charging planned"
         first = _groups(rows, _SAME_CHARGE)[0]
         start, end = first[0]["start"], first[-1]["end"]
         if start <= now:

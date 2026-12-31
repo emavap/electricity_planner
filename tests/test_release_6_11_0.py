@@ -39,8 +39,8 @@ def _draw(index, states, variables=None, now="2026-12-31T12:20:00Z", zone="UTC")
     script = card["custom_fields"]["body"].strip()
     assert script.startswith("[[[") and script.endswith("]]]")
     values = {**page["button_card_templates"]["electricity_planner"]["variables"]}
-    values.update(variables or {})
     values.pop("look")
+    values.update(variables or {})
     given = {
         "states": states,
         "entity": states.get(card.get("entity")),
@@ -95,8 +95,8 @@ def test_label_height_and_colour_of_a_bar_are_the_average_of_its_hour():
     data = _quarters("2026-12-31T12:00:00+00:00", 0.10, 0.90, 0.10, 0.90)
     data += _quarters("2026-12-31T13:00:00+00:00", *[0.50] * 4)
     html = _draw(2, _price_states(data))
-    assert ">50 ct<" in html
-    assert "90 ct" not in html
+    assert ">50 ct/kWh<" in html
+    assert ">90" not in html
     bars = _bars(html)
     assert bars[0][1] == pytest.approx(bars[1][1])
     assert len(set(re.findall(r'rx="2" fill="(#\w+)"', html))) == 1
@@ -114,7 +114,7 @@ def test_a_missing_hour_keeps_its_place():
 @needs_node
 def test_a_price_that_is_missing_is_not_zero():
     data = _quarters("2026-12-31T12:00:00+00:00", None, 0.3, 0.3, 0.3)
-    assert ">30 ct<" in _draw(2, _price_states(data))
+    assert ">30 ct/kWh<" in _draw(2, _price_states(data))
     assert "No prices" in _draw(2, _price_states([]))
 
 
@@ -126,14 +126,15 @@ def test_hours_are_those_of_home_assistant_also_with_half_an_hour_offset():
         2, _price_states(data), now="2026-12-31T13:20:00Z", zone="Asia/Kolkata"
     )
     assert len(_bars(html)) == 6
-    assert re.findall(r">(\d\d|[A-Z][a-z]{2})</text>", html) == ["18", "21"]
+    clock = r'y="172" font-size="13"[^>]*>(\w+)<'
+    assert re.findall(clock, html) == ["18", "21"]
 
 
 @needs_node
 def test_the_frame_moves_on_by_itself():
     data = _quarters("2026-12-31T12:00:00+00:00", *[0.2] * 4, *[0.3] * 4)
-    assert ">20 ct<" in _draw(2, _price_states(data), now="2026-12-31T12:59:00Z")
-    assert ">30 ct<" in _draw(2, _price_states(data), now="2026-12-31T13:01:00Z")
+    assert ">20 ct/kWh<" in _draw(2, _price_states(data), now="2026-12-31T12:59:00Z")
+    assert ">30 ct/kWh<" in _draw(2, _price_states(data), now="2026-12-31T13:01:00Z")
     page = yaml.safe_load(dashboard._load_template_text(dashboard.VISUAL_FILENAME))
     assert page["cards"][2]["update_timer"] == "30s"
 
@@ -144,10 +145,10 @@ def test_the_planned_charging_stands_at_its_real_time():
     window = {"start": "2026-12-31T13:30:00Z", "end": "2026-12-31T14:00:00Z"}
     html = _draw(2, _price_states(data, [window]))
     x, width = re.search(
-        r'<rect x="([\d.]+)" y="118" width="([\d.]+)" height="7"', html
+        r'<rect x="([\d.]+)" y="150" width="([\d.]+)" height="7"', html
     ).groups()
-    step = 350 / 4
-    assert float(x) == pytest.approx(12 + 1.5 * step)
+    step = (374 - 42 - 4) / 4
+    assert float(x) == pytest.approx(42 + 1.5 * step)
     assert float(width) == pytest.approx(0.5 * step)
 
 
@@ -185,7 +186,7 @@ def _flow(sun=0, house=0, grid=0, car=0, batteries=(), sources=None, **readings)
         **{f"sensor.{name}": state for name, state in readings.items()},
     }
     batteries = [
-        {"soc": f"sensor.level{i}", "power": power, "sign": sign}
+        {"soc": f"sensor.level{i}", "power": power, "sign": sign, "name": f"B{i}"}
         for i, (power, sign) in enumerate(batteries)
     ]
     return _draw(1, states, {"batteries": batteries, "sources": sources or SOURCES})
@@ -199,10 +200,11 @@ def _watts(html):
 HOUSE = "187 110"
 
 
-def _moves(html, color="#43a047"):
+def _moves(html, color="var(--teal-color, #009688)"):
     """Return where the moving dots of one colour start."""
     return re.findall(
-        rf'<circle r="5" fill="{color}"><animateMotion[^>]*path="M(\d+ \d+)', html
+        rf'<circle r="5" fill="{re.escape(color)}"><animateMotion[^>]*path="M(\d+ \d+)',
+        html,
     )
 
 
@@ -396,7 +398,7 @@ def test_the_standard_chart_keeps_the_place_of_a_missing_quarter(hass, freezer):
     page = yaml.safe_load(dashboard._load_template_text(dashboard.STANDARD_FILENAME))
     html = Template(page["prices"][0]["content"], hass).async_render(parse_result=False)
     x = [float(v) for v in re.findall(r"rect%20x%3D%22([\d.]+)%22", html)]
-    assert x == pytest.approx([12, 99.5, 274.5])
+    assert x == pytest.approx([34, 116, 280])
 
 
 # --- only entities of this entry ----------------------------------------------
@@ -433,6 +435,7 @@ def _setup(monkeypatch, *, entity_map=None, texts=None, storage=None, cards=True
     monkeypatch.setattr(
         dashboard.er, "async_get", lambda h: SimpleNamespace(async_get=lambda e: None)
     )
+    monkeypatch.setattr(dashboard, "_battery_names", lambda h, e: ["B"] * len(e))
     return hass, entry, storage
 
 

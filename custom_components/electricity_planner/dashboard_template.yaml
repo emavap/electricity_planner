@@ -28,7 +28,7 @@ views:
         cards:
           - type: custom:apexcharts-card
             header:
-              title: Buying
+              title: Buying, ct/kWh
               show_states: false
               show: true
             graph_span: 38h
@@ -62,7 +62,7 @@ views:
                     }
             series:
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Network
+                name: Network, ct/kWh
                 type: line
                 stroke_width: 1
                 color: "#b9770e"
@@ -77,7 +77,7 @@ views:
                 show:
                   legend_value: false
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Market price
+                name: Market price, ct/kWh
                 type: line
                 stroke_width: 1
                 color: "#566573"
@@ -92,7 +92,7 @@ views:
                     return [new Date(interval.start).getTime(), interval.raw_price ?? null];
                   });
               - entity: sensor.electricity_planner_plan
-                name: Planned charging
+                name: Planned charging hours
                 type: area
                 curve: stepline
                 extend_to: false
@@ -108,7 +108,7 @@ views:
                     return [[start - 1, null], [start, w.price], [end, w.price], [end + 1, null]];
                   });
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Buy price
+                name: Buy price, ct/kWh
                 type: line
                 stroke_width: 3
                 color: "#1f618d"
@@ -122,7 +122,7 @@ views:
                     return [new Date(interval.start).getTime(), interval.price ?? null];
                   });
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Car limit
+                name: Car limit, ct/kWh
                 type: line
                 stroke_width: 2
                 color: "#c0392b"
@@ -162,7 +162,7 @@ views:
                     [endTime, maxThreshold]
                   ];
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Paid to use
+                name: Paid to use, ct/kWh
                 type: line
                 stroke_width: 2
                 color: "#16a085"
@@ -191,7 +191,7 @@ views:
         cards:
           - type: custom:apexcharts-card
             header:
-              title: Selling
+              title: Selling, ct/kWh
               show_states: false
               show: true
             graph_span: 38h
@@ -225,7 +225,7 @@ views:
                     }
             series:
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Market price
+                name: Market price, ct/kWh
                 type: line
                 stroke_width: 1
                 color: "#566573"
@@ -240,7 +240,7 @@ views:
                     return [new Date(interval.start).getTime(), interval.raw_price ?? null];
                   });
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Sell price
+                name: Sell price, ct/kWh
                 type: line
                 stroke_width: 3
                 color: "#1d8348"
@@ -258,7 +258,7 @@ views:
                     return [new Date(interval.start).getTime(), rawPrice === null ? null : (rawPrice * multiplier) + offset];
                   });
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Sell limit
+                name: Sell limit, ct/kWh
                 type: line
                 stroke_width: 2
                 color: "#d4ac0d"
@@ -284,7 +284,7 @@ views:
                     [endTime, threshold]
                   ];
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
-                name: Battery sells above
+                name: Battery sells above, ct/kWh
                 type: line
                 stroke_width: 2
                 color: "#7d3c98"
@@ -314,7 +314,7 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
-              title: Last 24 hours
+              title: "Last 24 hours: ct/kWh, on/off"
               show_states: false
             graph_span: 24h
             span:
@@ -354,7 +354,7 @@ views:
                       }
             series:
               - entity: sensor.electricity_planner_current_electricity_price
-                name: Buy price
+                name: Buy price, ct/kWh
                 type: line
                 curve: smooth
                 stroke_width: 2
@@ -364,7 +364,7 @@ views:
                 show:
                   legend_value: false
               - entity: sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price
-                name: Sell price
+                name: Sell price, ct/kWh
                 type: line
                 curve: smooth
                 stroke_width: 2
@@ -374,7 +374,7 @@ views:
                 show:
                   legend_value: false
               - entity: binary_sensor.electricity_planner_battery_charge_from_grid
-                name: Battery may charge
+                name: Battery may charge, on/off
                 type: line
                 yaxis_id: decisions
                 curve: stepline
@@ -386,7 +386,7 @@ views:
                 show:
                   legend_value: false
               - entity: binary_sensor.electricity_planner_car_charge_from_grid
-                name: Car may charge
+                name: Car may charge, on/off
                 type: line
                 yaxis_id: decisions
                 curve: stepline
@@ -398,7 +398,7 @@ views:
                 show:
                   legend_value: false
               - entity: binary_sensor.electricity_planner_solar_feed_in_grid
-                name: Sun may be sold
+                name: Sun may be sold, on/off
                 type: line
                 yaxis_id: decisions
                 curve: stepline
@@ -410,7 +410,7 @@ views:
                 show:
                   legend_value: false
               - entity: binary_sensor.electricity_planner_solar_derating_alarm
-                name: Inverter alarm
+                name: Inverter alarm, on/off
                 type: line
                 yaxis_id: decisions
                 curve: stepline
