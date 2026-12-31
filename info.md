@@ -1,9 +1,11 @@
 # Electricity Planner – Project Summary
 
-**Version 6.10.3** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.11.0** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 A Home Assistant custom integration that analyses live Nord Pool prices, battery SOC, and solar production to recommend when you should charge from the grid. It never controls hardware directly—instead it exposes boolean decisions, grid power limits, and human-readable reasons that you wire into your own automations.
 
+> Release note for v6.11.0: The first page of the dashboard is now a picture: one tile with what the battery does and the next step, the power flow, the price per hour with the planned charging, and three buttons. The reasons are one tap away. *Prices* and *Settings* say the same with fewer words. No decision changes. Details: `docs/release-6.11.0.md`. No config migration is required.
+>
 > Release note for v6.10.3: Repairs. No decision before the stored choices are read, no minimum for the car when the connection has no room, no old month peak in a new month, and clearer reasons on the page *Now*. **Power sensors must have the unit W, kW or MW**; one without a unit is no longer used. Details: `docs/release-6.10.3.md`. No config migration is required.
 >
 > Release note for v6.10.2: The page *Now* only says that the battery is full when it is. Behind that, a large clean-up of the code that changes no decision. Details: `docs/release-6.10.2.md`. No config migration is required.

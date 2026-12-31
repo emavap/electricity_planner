@@ -1,0 +1,300 @@
+# The first page as pictures. Needs one card from HACS: button-card
+# (https://github.com/custom-cards/button-card). Without it dashboard.py uses
+# dashboard_template_standard.yaml. These cards only draw what the sensors say:
+# they decide nothing. The words come ready-made from sensor.electricity_planner_plan.
+button_card_templates:
+  electricity_planner:
+    show_name: false
+    show_icon: false
+    show_state: false
+    triggers_update:
+      - sensor.electricity_planner_plan
+      - sensor.electricity_planner_solar_surplus_power
+      - sensor.electricity_planner_force_charge
+    variables:
+      # Filled in by dashboard.py: [{soc, power, sign}], the largest first. The sign is
+      # 1 when more than zero is known to mean charging, else null.
+      batteries: []
+      # The configured power sensors. A reading that is missing is not zero.
+      sources: {sun: [], house: [], grid: [], car: []}
+      car: null
+      look: |
+        [[[
+          const plan = states['sensor.electricity_planner_plan'];
+          const looks = {
+            charging: ['#1565c0', 'mdi:transmission-tower'],
+            charging_sun: ['#d97706', 'mdi:white-balance-sunny'],
+            powering_house: ['#2e7d32', 'mdi:home-lightning-bolt'],
+            selling: ['#00796b', 'mdi:cash-plus'],
+          };
+          const [color, icon] = looks[plan?.state] ?? ['#546e7a', 'mdi:pause'];
+          const warning = plan && plan.state !== 'unavailable' ? plan.attributes.warning : 'The planner is not running';
+          return warning
+            ? {color: '#c62828', icon: 'mdi:alert', warning}
+            : {color, icon, warning: null};
+        ]]]
+    styles:
+      card:
+        - padding: 0
+        - overflow: hidden
+        - cursor: pointer
+      grid:
+        - grid-template-areas: '"body"'
+        - grid-template-columns: 100%
+        - grid-template-rows: 100%
+      custom_fields:
+        body:
+          - width: 100%
+          - height: 100%
+          - text-align: left
+  electricity_planner_button:
+    template: electricity_planner
+    show_name: true
+    show_icon: true
+    styles:
+      card:
+        - height: 64px
+        - padding: 8px 4px
+      grid:
+        - grid-template-areas: '"i" "n"'
+        - grid-template-columns: 100%
+        - grid-template-rows: 1fr auto
+      icon:
+        - width: 26px
+        - height: 26px
+      name:
+        - font-size: 13px
+        - font-weight: 500
+cards:
+  # 1. What happens now, and the next step. One tap: why.
+  - type: custom:button-card
+    template: electricity_planner
+    entity: sensor.electricity_planner_plan
+    tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
+    styles:
+      card:
+        - background: "[[[ return variables.look.color ]]]"
+        - border-color: transparent
+    custom_fields:
+      body: |
+        [[[
+          const a = entity?.attributes ?? {};
+          const {icon, warning} = variables.look;
+          const main = variables.batteries[0];
+          const level = main ? Number.parseFloat(states[main.soc]?.state) : NaN;
+          const known = Number.isFinite(level);
+          const round = 2 * Math.PI * 48;
+          const second = warning ?? a.next_short ?? '';
+          return `
+            <div style="display:flex;align-items:center;gap:16px;box-sizing:border-box;min-height:144px;padding:14px 16px;white-space:normal;color:#fff">
+              <div style="position:relative;width:108px;height:108px;flex:none">
+                <svg viewBox="0 0 108 108" style="display:block">
+                  <circle cx="54" cy="54" r="48" fill="none" stroke="#fff" stroke-opacity=".25" stroke-width="11"/>
+                  <circle cx="54" cy="54" r="48" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round"
+                    stroke-dasharray="${known ? round * level / 100 : 0} ${round}" transform="rotate(-90 54 54)"/>
+                </svg>
+                <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:700">${known ? Math.round(level) + '<span style="font-size:18px;margin-top:8px">%</span>' : '–'}</div>
+              </div>
+              <div style="flex:1;min-width:0">
+                <ha-icon icon="${icon}" style="--mdc-icon-size:28px;display:block;height:28px;margin-bottom:4px"></ha-icon>
+                <div style="font-size:25px;line-height:29px;font-weight:700">${a.short ?? 'Not known'}</div>
+                <div style="font-size:16px;line-height:21px;margin-top:4px;font-weight:500">${second}</div>
+              </div>
+            </div>`;
+        ]]]
+  # 2. Where the power goes.
+  - type: custom:button-card
+    template: electricity_planner
+    tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
+    custom_fields:
+      body: |
+        [[[
+          const p = states['sensor.electricity_planner_solar_surplus_power']?.attributes ?? {};
+          const num = (v) => Number.isFinite(Number.parseFloat(v)) ? Number.parseFloat(v) : null;
+          const watts = (v) => Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1) + ' kW' : Math.round(Math.abs(v)) + ' W';
+          // The planner counts a missing reading as zero: ask the sensors themselves.
+          const factor = {W: 1, kW: 1000, MW: 1000000};
+          const read = (id) => {
+            const s = states[id], v = num(s?.state), f = factor[s?.attributes?.unit_of_measurement];
+            return v === null || !f ? null : v * f;
+          };
+          const all = (...names) => names.every((n) => variables.sources[n].every((id) => read(id) !== null));
+          const sun = all('sun') ? num(p.solar_production) : null, car = all('car') ? num(p.car_charging_power) : null;
+          const house = all('house') ? num(p.house_consumption) : null;
+          const grid = !all('grid') || num(p.grid_import) === null ? null : num(p.grid_import) - (num(p.grid_export) ?? 0);
+          // What is left over goes into the batteries. Small values are noise. The house
+          // sensor should not contain the car, but no setting says so: while the car takes
+          // power there is no estimate, because the car could be counted twice.
+          const rest = [sun, house, grid, car].includes(null) || Math.abs(car) >= 25 ? null : sun + grid - house;
+          const total = rest !== null && Math.abs(rest) >= 250 ? rest : null;
+          const list = variables.batteries, measured = list.some((b) => b.power);
+          // Into the battery is positive. "way" is false when the direction is not known.
+          const own = list.map((b) => {
+            const v = b.power ? read(b.power) : null;
+            if (v === null && list.length === 1 && total !== null) return {v: total, way: true, about: true};
+            if (!b.power) return {v: null, none: true};
+            if (v === null || b.sign) return {v: v === null ? null : v * b.sign, way: true};
+            const fits = list.length === 1 && total !== null && Math.abs(Math.abs(v) - Math.abs(total)) <= .3 * Math.abs(total);
+            return {v: fits ? Math.sign(total) * Math.abs(v) : v, way: fits};
+          });
+          const W = 374, H = 232, C = [187, 110];
+          const nodes = [
+            {x: 187, y: 31, icon: 'mdi:white-balance-sunny', color: '#fb8c00', flow: sun, missing: sun === null, side: 'r'},
+            {x: 48, y: 110, icon: 'mdi:transmission-tower', color: '#1e88e5', flow: grid, missing: grid === null, side: 'b'},
+            {x: 326, y: 110, icon: 'mdi:car-electric', color: '#8e5bd0', flow: car === null ? null : -car, missing: car === null, side: 'b'},
+          ];
+          const places = variables.batteries.length > 1 ? [[104, 197], [270, 197]] : [[187, 199]];
+          variables.batteries.slice(0, 2).forEach((b, i) => nodes.push({
+            x: places[i][0], y: places[i][1], icon: i ? 'mdi:battery' : 'mdi:home-battery', color: '#43a047',
+            flow: own[i].v === null ? null : -own[i].v, still: !own[i].way, about: own[i].about,
+            missing: own[i].v === null && !own[i].none, side: i || places.length === 1 ? 'r' : 'l',
+            level: num(states[b.soc]?.state),
+          }));
+          let lines = '', marks = '';
+          const at = (x, y, w, align, html) => `<div style="position:absolute;left:${x / W * 100}%;top:${y / H * 100}%;width:${w}px;transform:translate(${align === 'l' ? '0' : align === 'r' ? '-100%' : '-50%'},-50%);text-align:${align === 'l' ? 'left' : align === 'r' ? 'right' : 'center'};line-height:17px">${html}</div>`;
+          for (const n of nodes) {
+            const on = n.flow !== null && Math.abs(n.flow) >= 25;
+            const [x1, y1, x2, y2] = n.flow > 0 ? [n.x, n.y, ...C] : [...C, n.x, n.y];
+            const path = `M${x1} ${y1} L${x2} ${y2}`;
+            lines += `<path d="${path}" fill="none" stroke="${on ? n.color : 'var(--divider-color)'}" stroke-width="${on ? 3 + Math.min(4, Math.abs(n.flow) / 900) : 2}" stroke-opacity="${on ? .4 : 1}"/>`;
+            if (on && !n.still) lines += [0, .5].map((d) => `<circle r="5" fill="${n.color}"><animateMotion dur="2s" begin="-${d * 2}s" repeatCount="indefinite" path="${path}"/></circle>`).join('');
+            const ring = n.level != null ? `<circle cx="${n.x}" cy="${n.y}" r="25" fill="none" stroke="${n.color}" stroke-width="4" stroke-dasharray="${n.level / 100 * 157} 157" transform="rotate(-90 ${n.x} ${n.y})"/>` : '';
+            lines += `<circle cx="${n.x}" cy="${n.y}" r="25" fill="var(--ha-card-background, var(--card-background-color, #fff))" stroke="${on && n.level == null ? n.color : 'var(--divider-color)'}" stroke-width="${n.level != null ? 4 : 2}"/>${ring}`;
+            marks += at(n.x, n.y, 50, 'c', `<ha-icon icon="${n.icon}" style="--mdc-icon-size:27px;display:block;height:27px;color:${on || n.level != null ? n.color : 'var(--disabled-text-color)'}"></ha-icon>`);
+            const label = `${n.level != null ? `<span style="font-size:14px;color:var(--secondary-text-color)">${Math.round(n.level)}%</span>` : ''}${on ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--primary-text-color)">${n.about ? '≈ ' : ''}${watts(n.flow)}</b>` : n.missing ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--secondary-text-color)">?</b>` : ''}`;
+            marks += n.side === 'b' ? at(n.x, n.y + 38, 80, 'c', label) : at(n.x + (n.side === 'r' ? 34 : -34), n.y, 66, n.side === 'r' ? 'l' : 'r', label);
+          }
+          // Several batteries without a power sensor: one estimate for all of them.
+          if (!measured && list.length > 1 && total !== null) marks += at(187, 197, 90, 'c', `<b style="font-size:16px;color:#43a047">≈ ${watts(total)} ${total > 0 ? '↓' : '↑'}</b>`);
+          lines += `<circle cx="${C[0]}" cy="${C[1]}" r="36" fill="var(--ha-card-background, var(--card-background-color, #fff))" stroke="var(--primary-text-color)" stroke-width="2.5"/>`;
+          marks += at(C[0], C[1], 66, 'c', `<ha-icon icon="mdi:home" style="--mdc-icon-size:26px;display:block;height:24px;color:var(--primary-text-color)"></ha-icon><b style="font-size:15px;color:var(--primary-text-color)">${house === null ? '?' : watts(house)}</b>`);
+          return `<div style="position:relative;width:100%;aspect-ratio:${W}/${H}"><svg viewBox="0 0 ${W} ${H}" style="position:absolute;inset:0;width:100%;height:100%">${lines}</svg>${marks}</div>`;
+        ]]]
+  # 3. The price per hour, and the hours in which the plan charges.
+  - type: custom:button-card
+    template: electricity_planner
+    entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
+    # The frame moves on when no sensor changes.
+    update_timer: 30s
+    tap_action: {action: navigate, navigation_path: /electricity_planner_url/prices}
+    custom_fields:
+      body: |
+        [[[
+          const HOUR = 3600000, sums = new Map();
+          // Hours of the place where Home Assistant stands, not of this phone.
+          const clock = new Intl.DateTimeFormat('en-GB', {timeZone: hass?.config?.time_zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+          const at = (t) => Object.fromEntries(clock.formatToParts(t).map((x) => [x.type, x.value]));
+          const hourOf = (t) => t - t % 60000 - Number(at(t).minute) * 60000;
+          const now = hourOf(Date.now());
+          for (const d of entity?.attributes?.data ?? []) {
+            const h = hourOf(new Date(d.start).getTime());
+            if (h < now - 2 * HOUR || !Number.isFinite(d.price)) continue;
+            const s = sums.get(h) ?? [0, 0]; s[0] += d.price * 100; s[1] += 1; sums.set(h, s);
+          }
+          if (!sums.size) return '<div style="height:152px;display:flex;align-items:center;justify-content:center;color:var(--secondary-text-color)">No prices</div>';
+          // One place per hour; an hour without a price stays empty. Height, colour and
+          // label of a bar are all the average of its hour.
+          const first = Math.min(now, ...sums.keys()), last = Math.max(...sums.keys()), hours = [];
+          for (let h = first; h < last + HOUR; h += HOUR) hours.push(h);
+          const bars = [...sums].map(([h, s]) => ({h, p: s[0] / s[1]})).sort((a, b) => a.h - b.h);
+          // Shorter than an hour only where the clock changes by half an hour.
+          bars.forEach((b, i) => { b.w = Math.min(1, ((bars[i + 1]?.h ?? Infinity) - b.h) / HOUR); });
+          const windows = (states['sensor.electricity_planner_plan']?.attributes?.windows ?? []).map((w) => [new Date(w.start).getTime(), new Date(w.end).getTime()]);
+          const values = bars.map((b) => b.p), low = Math.min(...values), high = Math.max(...values);
+          const mean = values.reduce((x, y) => x + y, 0) / values.length;
+          // Close to the average stays yellow: on a flat day waiting hardly pays.
+          const spread = Math.max(high - mean, mean - low, Math.abs(mean) * .2, 1);
+          const tint = (p) => { const t = (p - mean) / spread; return t < -.33 ? '#43a047' : t > .33 ? '#e53935' : '#fdb52a'; };
+          const W = 374, H = 152, L = 12, T = 32, B = 114, step = (W - 2 * L) / hours.length, gap = Math.min(4, step * .22);
+          const top = Math.max(high, 1), bottom = Math.min(low, 0), y = (p) => B - (p - bottom) / (top - bottom) * (B - T);
+          const text = (x, yy, t, more = '') => `<text x="${x}" y="${yy}" font-size="13" text-anchor="middle" fill="var(--secondary-text-color)" ${more}>${t}</text>`;
+          let out = '';
+          const place = (t) => L + Math.min(hours.length, Math.max(0, (t - first) / HOUR)) * step;
+          for (const [s, e] of windows) {
+            const x = place(s), w = place(e) - x;
+            if (w > 0) out += `<rect x="${x}" y="10" width="${w}" height="${B - 2}" fill="#1e88e5" opacity=".25"/><rect x="${x}" y="${B + 4}" width="${w}" height="7" fill="#1e88e5"/>`;
+          }
+          for (const b of bars) {
+            const x = place(b.h), top1 = Math.min(y(b.p), y(0)), h = Math.max(2, Math.abs(y(b.p) - y(0)));
+            out += `<rect x="${x + gap / 2}" y="${top1}" width="${b.w * step - gap}" height="${h}" rx="2" fill="${tint(b.p)}" opacity="${b.h < now ? .3 : 1}"/>`;
+            if (b.h !== now) continue;
+            out += `<rect x="${x + gap / 2 - 2}" y="${top1 - 2}" width="${b.w * step - gap + 4}" height="${h + 4}" rx="3" fill="none" stroke="var(--primary-text-color)" stroke-width="2"/>`;
+            out += `<text x="${Math.max(L + 24, x + step / 2)}" y="${top1 - 8}" font-size="15" font-weight="700" text-anchor="middle" fill="var(--primary-text-color)">${Math.round(b.p)} ct</text>`;
+          }
+          hours.forEach((t, i) => {
+            const x = place(hourOf(t)), hour = Number(at(t).hour);
+            if (hour % (hours.length > 20 ? 6 : 3) === 0 && x < W - 20) out += text(x + 1, H - 9, hour === 0 ? at(t).weekday : String(hour).padStart(2, '0'), hour === 0 ? 'font-weight="700"' : '');
+            if (hour === 0 && i) out += `<line x1="${x}" x2="${x}" y1="${T - 12}" y2="${B + 10}" stroke="var(--divider-color)" stroke-width="1.5"/>`;
+          });
+          return `<svg viewBox="0 0 ${W} ${H}" style="display:block;width:100%">${out}</svg>`;
+        ]]]
+  # 4. The car, only when a cable is in it or it charges.
+  - type: custom:button-card
+    template: electricity_planner
+    entity: sensor.electricity_planner_plan
+    tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
+    hidden: "[[[ const a = entity?.attributes ?? {}; return !(a.car_connected || a.car_state === 'charging'); ]]]"
+    custom_fields:
+      body: |
+        [[[
+          const a = entity?.attributes ?? {}, on = a.car_state === 'charging';
+          const level = variables.car ? Number.parseFloat(states[variables.car]?.state) : NaN, known = Number.isFinite(level);
+          const word = on ? 'Car charges' : a.car_state === 'may_charge' ? 'Car may charge' : 'Car waits';
+          return `<div style="position:relative;height:52px;display:flex;align-items:center;gap:12px;padding:0 16px">
+            <div style="position:absolute;inset:0;width:${known ? level : 0}%;background:#8e5bd0;opacity:.22"></div>
+            <ha-icon icon="mdi:car-electric" style="position:relative;--mdc-icon-size:28px;color:#8e5bd0"></ha-icon>
+            <b style="position:relative;flex:1;font-size:17px;color:var(--primary-text-color)">${word}</b>
+            <b style="position:relative;font-size:20px;color:var(--primary-text-color)">${known ? Math.round(level) + '%' : ''}</b></div>`;
+        ]]]
+  # 5. The buttons. Each one asks first.
+  - type: custom:button-card
+    template: electricity_planner_button
+    grid_options: {columns: 4, rows: auto}
+    entity: sensor.electricity_planner_force_charge
+    name: Charge now
+    icon: mdi:battery-charging-high
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target: {entity_id: button.electricity_planner_force_battery_start}
+      confirmation: {text: "Charge the battery now, at any price?"}
+    styles:
+      card:
+        - background: "[[[ return entity?.attributes?.battery_active ? '#1e88e5' : '' ]]]"
+        - color: "[[[ return entity?.attributes?.battery_active ? '#fff' : 'var(--primary-text-color)' ]]]"
+      icon:
+        - color: "[[[ return entity?.attributes?.battery_active ? '#fff' : '#1e88e5' ]]]"
+  - type: custom:button-card
+    template: electricity_planner_button
+    grid_options: {columns: 4, rows: auto}
+    entity: switch.electricity_planner_disable_battery_charging
+    name: Never charge
+    icon: mdi:battery-off
+    tap_action:
+      action: toggle
+      confirmation:
+        text: "[[[ return entity?.state === 'on' ? 'Allow charging from the grid again?' : 'Never charge the battery from the grid, until you switch this off?' ]]]"
+    styles:
+      card:
+        - background: "[[[ return entity?.state === 'on' ? '#6d4c41' : '' ]]]"
+        - color: "[[[ return entity?.state === 'on' ? '#fff' : 'var(--primary-text-color)' ]]]"
+      icon:
+        - color: "[[[ return entity?.state === 'on' ? '#fff' : 'var(--secondary-text-color)' ]]]"
+  # Grey and dead while nothing is forced.
+  - type: custom:button-card
+    template: electricity_planner_button
+    grid_options: {columns: 4, rows: auto}
+    entity: sensor.electricity_planner_force_charge
+    name: Stop
+    icon: mdi:stop-circle
+    tap_action:
+      action: "[[[ return ['battery', 'car', 'both', 'paused'].includes(entity?.state) ? 'perform-action' : 'none' ]]]"
+      perform_action: button.press
+      target: {entity_id: button.electricity_planner_force_stop}
+      confirmation: {text: "Stop the forced charge?"}
+    styles:
+      card:
+        - background: "[[[ return ['battery', 'car', 'both', 'paused'].includes(entity?.state) ? '#c62828' : '' ]]]"
+        - color: "[[[ return ['battery', 'car', 'both', 'paused'].includes(entity?.state) ? '#fff' : 'var(--disabled-text-color)' ]]]"
+      icon:
+        - color: "[[[ return ['battery', 'car', 'both', 'paused'].includes(entity?.state) ? '#fff' : 'var(--disabled-text-color)' ]]]"

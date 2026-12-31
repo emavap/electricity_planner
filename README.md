@@ -1,9 +1,11 @@
 # Electricity Planner
 
-**Version 6.10.3** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.11.0** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
+> Release note for v6.11.0: The first page of the dashboard is now a picture: one tile with what the battery does and the next step, the power flow, the price per hour with the planned charging, and three buttons. The reasons are one tap away. *Prices* and *Settings* say the same with fewer words. No decision changes. Details: `docs/release-6.11.0.md`. No config migration is required.
+>
 > Release note for v6.10.3: Repairs. No decision before the stored choices are read, no minimum for the car when the connection has no room, no old month peak in a new month, and clearer reasons on the page *Now*. **Power sensors must have the unit W, kW or MW**; one without a unit is no longer used. Details: `docs/release-6.10.3.md`. No config migration is required.
 >
 > Release note for v6.10.2: The page *Now* only says that the battery is full when it is. Behind that, a large clean-up of the code that changes no decision. Details: `docs/release-6.10.2.md`. No config migration is required.
@@ -746,13 +748,13 @@ automation:
 
 ### Prerequisites
 
-Install these HACS frontend cards:
+Install these HACS frontend cards. The managed dashboard also works without them, with standard cards:
 
 | Card | Purpose | Installation |
 |------|---------|--------------|
 | [**Gauge Card Pro**](https://github.com/benjamin-dcs/gauge-card-pro) | Price gauges of the static examples | HACS → Frontend → Search "Gauge Card Pro" |
+| [**Button Card**](https://github.com/custom-cards/button-card) | First page as pictures, buttons of the static examples | HACS → Frontend → Search "button-card", then reload this integration |
 | [**ApexCharts Card**](https://github.com/RomRider/apexcharts-card) | Historical price charts | HACS → Frontend → Search "ApexCharts Card" |
-| [**Button Card**](https://github.com/custom-cards/button-card) | Manual override buttons of the static examples | HACS → Frontend → Search "Button Card" |
 
 ### Dashboard Template
 

@@ -61,6 +61,8 @@ _MAX_WINDOWS = 24
 
 ATTRIBUTES = (
     "mode",
+    "short",
+    "next_short",
     "now",
     "why",
     "next",
@@ -180,6 +182,11 @@ class PlanExplainer:
                 _LOGGER.debug("Explanation incomplete", exc_info=True)
         if result["now"] is None:
             result["now"] = "Not known what the battery does"
+        for name, brief in (("short", self._short), ("next_short", self._next_short)):
+            try:
+                result[name] = brief(data, result)
+            except Exception:
+                _LOGGER.debug("Short text incomplete", exc_info=True)
         return result
 
     # -- shared readings --------------------------------------------------
@@ -719,6 +726,70 @@ class PlanExplainer:
             return "battery"
         hass = getattr(self._coordinator, "hass", None)
         return device_name(hass, main_battery(config), "main battery")
+
+    # -- the same in at most four words, for the picture on the first page -
+    def _short(self, data: dict[str, Any], result: dict[str, Any]) -> str:
+        """Return what the battery does."""
+        state = result["state"]
+        if state == "charging":
+            power = self._battery_power(data) or 0.0
+            imported = -(finite_number(data.get("grid_power")) or 0.0)
+            from_grid = imported >= 0.5 * power
+            return "Charging from grid" if from_grid else "Battery charges"
+        if state == "may_charge":
+            full = self._almost_full(data) and not data.get("main_battery_wrong")
+            return "Battery is full" if full else "Waiting"
+        if state == "resting" and data.get("battery_reserve_hold"):
+            return "Grid powers house"
+        return {
+            "charging_sun": "Charging from sun",
+            "powering_house": "Battery powers house",
+            "selling": "Battery sells power",
+            "resting": "Waiting",
+        }.get(state, "Not known")
+
+    def _next_short(self, data: dict[str, Any], result: dict[str, Any]) -> str | None:
+        """Return the next step."""
+        now = dt_util.utcnow()
+        mode = self._mode(data)
+        allowed = bool(data.get("battery_grid_charging"))
+        faulty = data.get("main_battery_wrong") or data.get("main_battery_missing")
+        if self._force_paused(data) or (
+            faulty and not allowed and mode not in ("no_prices", "by_hand")
+        ):
+            return "Check the battery level"
+        if mode == "no_prices":
+            return "Waiting for prices"
+        if mode == "by_hand":
+            if force := self._force(data, "battery"):
+                return f"Charges to {force['battery_target']:.0f}%"
+            until = (self._hand(data) or {}).get("expires_at")
+            until = dt_util.parse_datetime(str(until)) if until else None
+            if until is None:
+                return "Changed by hand" if allowed else "Never charge is on"
+            return f"By hand {self._until(until, now)}"
+        if mode in ("simple_rules", "smart_off"):
+            return "No plan now"
+        if mode != "plan":
+            return "Then the plan again"
+        rows = self._rows(data)
+        if not rows:
+            until = dt_util.parse_datetime(
+                str((data.get("smart_charge_plan") or {}).get("known_until"))
+            )
+            if until is None:
+                return "No charging planned"
+            # Midnight at the end of a day belongs to that day.
+            last = dt_util.as_local(until - timedelta(seconds=1)).date()
+            today = last <= dt_util.as_local(now).date()
+            return "No charging today" if today else "No charging planned"
+        first = _groups(rows, _SAME_CHARGE)[0]
+        start, end = first[0]["start"], first[-1]["end"]
+        if start <= now:
+            return f"Until {self._end(end, now)}, to {result['target_soc']}%"
+        word = day_word(start, now)
+        day = "" if word in ("Today", "Tonight") else f"{_lower_day(word)} "
+        return f"Next: charges {day}{clock(start)}-{self._end(end, start)}"
 
     # -- sun --------------------------------------------------------------
     def _sun(self, data: dict[str, Any], now: datetime) -> dict[str, Any]:

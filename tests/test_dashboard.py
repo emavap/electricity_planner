@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -99,18 +100,17 @@ def test_dashboard_template_splits_buy_and_sell_price_graphs():
     """The managed dashboard should keep buy and sell concerns on separate charts."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
 
-    assert "title: Electricity Buy Prices (History + Future)" in template
-    assert "title: Electricity Sell Prices (History + Future)" in template
-    assert "name: Net feed-in price" in template
-    assert "name: Feed-in Threshold" in template
+    assert "title: Buying" in template
+    assert "title: Selling" in template
+    assert "name: Sell price" in template
+    assert "name: Sell limit" in template
     assert "annotations:" in template
-    assert "text: Break-even" in template
     assert "attributes?.price_threshold" in template
     assert "lastInterval.end ?? lastInterval.start" in template
-    assert "interval.raw_price ?? 0" in template
+    assert "interval.raw_price ?? null" in template
     assert "interval.adjusted_energy_price ?? 0" not in template
     assert "name: Contract energy price" not in template
-    assert "name: Raw market price" in template
+    assert "name: Market price" in template
     assert "type: column" not in template
     assert "name: Buy price" in template
     assert "name: Sell price" in template
@@ -124,25 +124,28 @@ def test_managed_dashboard_template_splits_heavy_cards_into_secondary_views():
 
     assert [view["title"] for view in views] == [
         "Now",
-        "Settings",
         "Prices",
+        "Settings",
         "Technical",
+        "Why",
     ]
-    # Links to the first three pages of older versions keep working.
-    assert [view["path"] for view in views[:3]] == [
+    # Links to the pages of older versions keep working.
+    assert [view["path"] for view in views[:4]] == [
         "electricity-planner",
-        "controls",
         "prices",
+        "controls",
+        "technical",
     ]
 
     overview_text = json.dumps(views[0])
-    prices_text = json.dumps(views[2])
+    prices_text = json.dumps(views[1])
     diagnostics_text = json.dumps(views[3])
 
     assert "custom:apexcharts-card" not in overview_text
-    assert "Electricity Buy Prices (History + Future)" in prices_text
-    assert "Electricity Sell Prices (History + Future)" in prices_text
-    assert "Price & Decisions (24h)" in prices_text
+    assert "Buying" in prices_text
+    assert "Selling" in prices_text
+    assert "Last 24 hours" in prices_text
+    assert views[4]["subview"] is True
     assert "Why (texts of the planner)" in diagnostics_text
 
 
@@ -150,16 +153,12 @@ def test_dashboard_template_keeps_dump_threshold_on_sell_graph():
     """The managed dashboard should surface the arbitrage threshold only on the sell chart."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
 
-    sell_section = template.split(
-        "title: Electricity Sell Prices (History + Future)", 1
-    )[1]
-    buy_section = template.split("title: Electricity Buy Prices (History + Future)", 1)[
-        1
-    ].split("title: Electricity Sell Prices (History + Future)", 1)[0]
+    sell_section = template.split("title: Selling", 1)[1]
+    buy_section = template.split("title: Buying", 1)[1].split("title: Selling")[0]
 
-    assert "name: Arbitrage Threshold" in template
-    assert "name: Arbitrage Threshold" in sell_section
-    assert "name: Arbitrage Threshold" not in buy_section
+    assert "name: Battery sells above" in template
+    assert "name: Battery sells above" in sell_section
+    assert "name: Battery sells above" not in buy_section
     assert "arbitrage_price_threshold" in template
     assert "title: Battery Dump Plan" not in template
     assert "number.electricity_planner_arbitrage_mode_max_export_power" not in template
@@ -341,18 +340,14 @@ def test_bundled_dashboards_include_negative_buy_threshold_line_on_buy_chart():
 def test_managed_dashboard_template_includes_negative_buy_threshold_line_on_buy_chart():
     """Managed dashboard should show the Negative Arbitrage Buy threshold only on the buy chart."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
-    buy_section = template.split("title: Electricity Buy Prices (History + Future)", 1)[
-        1
-    ].split("title: Electricity Sell Prices (History + Future)", 1)[0]
-    sell_section = template.split(
-        "title: Electricity Sell Prices (History + Future)", 1
-    )[1]
-    negative_threshold_section = buy_section.split(
-        "name: Negative Arbitrage Buy Threshold", 1
-    )[1].split("data_generator:", 1)[0]
+    buy_section = template.split("title: Buying", 1)[1].split("title: Selling")[0]
+    sell_section = template.split("title: Selling", 1)[1]
+    negative_threshold_section = buy_section.split("name: Paid to use\n", 1)[1].split(
+        "data_generator:", 1
+    )[0]
 
-    assert "name: Negative Arbitrage Buy Threshold" in buy_section
-    assert "name: Negative Arbitrage Buy Threshold" not in sell_section
+    assert "name: Paid to use\n" in buy_section
+    assert "name: Paid to use\n" not in sell_section
     assert 'color: "#16a085"' in negative_threshold_section
     assert 'color: "#c0392b"' not in negative_threshold_section
     assert "switch.electricity_planner_negative_arbitrage_buy_mode" in buy_section
@@ -423,10 +418,10 @@ def test_bundled_dashboards_include_battery_controls_quick_reference():
 def test_managed_settings_page_separates_the_fallback():
     """Settings that only act without a plan stand apart, and nothing is untrue."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
-    settings = yaml.safe_load(template)["views"][1]
+    settings = yaml.safe_load(template)["views"][2]
     texts = [json.dumps(section) for section in settings["sections"]]
     fallback = texts[-1]
-    assert "Fallback, only used without a plan" in fallback
+    assert "Only without a plan" in fallback
     for key in (
         "max_soc_threshold",
         "max_soc_threshold_sunny",
@@ -1007,8 +1002,10 @@ def test_every_setting_has_a_place_on_the_pages():
     # 27 and the two of the force charge: its percentage and the breaker limit.
     assert len(settings) == 29
     page = yaml.safe_load(template)
-    dashboard._insert_force_cards(
-        page, yaml.safe_load(dashboard._load_template_text(dashboard.FORCE_FILENAME))
+    dashboard._replace_cards(
+        page,
+        dashboard.FORCE_CARD,
+        yaml.safe_load(dashboard._load_template_text(dashboard.FORCE_FILENAME)),
     )
     used = {entity for view in page["views"] for entity in _entities(view)}
     assert settings <= used
@@ -1029,12 +1026,172 @@ def _entities(node):
 
 def test_settings_tiles_use_the_full_width():
     """At half width a phone cuts the names off."""
-    settings = yaml.safe_load(dashboard._load_template_text())["views"][1]
+    settings = yaml.safe_load(dashboard._load_template_text())["views"][2]
     tiles = [
         card
         for section in settings["sections"]
         for card in section["cards"]
         if card["type"] == "tile"
     ]
-    assert len(tiles) == 11
-    assert all(tile["grid_options"] == {"columns": 12} for tile in tiles)
+    assert len(tiles) == 13
+    # Only the two short names of the car's time stand side by side.
+    half = [tile for tile in tiles if tile["grid_options"] != {"columns": 12}]
+    assert [tile["name"] for tile in half] == ["Car ready by", "Ready at"]
+
+
+# --- the first page as pictures ---------------------------------------------
+
+
+def _with_resources(*urls):
+    """Return a Home Assistant that loads these dashboard resources."""
+    resources = SimpleNamespace(
+        async_get_info=AsyncMock(return_value={"resources": len(urls)}),
+        async_items=lambda: [{"url": url} for url in urls],
+    )
+    data = {dashboard.ll_const.LOVELACE_DATA: SimpleNamespace(resources=resources)}
+
+    async def run(func, *args):
+        return func(*args)
+
+    config = SimpleNamespace(path=lambda: "/nowhere")
+    return SimpleNamespace(data=data, config=config, async_add_executor_job=run)
+
+
+@pytest.mark.asyncio
+async def test_installed_cards_are_found_by_their_file():
+    """The two HACS cards are recognised, other cards are not taken for them."""
+    hass = _with_resources(
+        "/files/button-card/button-card.js?v=1",
+        "/files/apexcharts-card/apexcharts-card.js",
+    )
+    assert await dashboard._installed_cards(hass) == {
+        dashboard.BUTTON_CARD,
+        dashboard.APEXCHARTS_CARD,
+    }
+    other = _with_resources("/files/my-button-card.js", "/files/button-card/other.js")
+    assert await dashboard._installed_cards(other) == set()
+    assert await dashboard._installed_cards(SimpleNamespace(data={})) == set()
+
+
+def _page(filename):
+    return yaml.safe_load(dashboard._load_template_text(filename))
+
+
+@pytest.mark.parametrize("filename", ["VISUAL_FILENAME", "STANDARD_FILENAME"])
+def test_first_page_has_the_three_buttons_and_each_asks_first(filename):
+    """Nothing on the first page acts on one accidental touch."""
+    cards = _page(getattr(dashboard, filename))["cards"]
+    acting = [
+        card
+        for card in cards
+        if (card.get("tap_action") or {}).get("action", "navigate") != "navigate"
+    ]
+    assert [card["name"] for card in acting] == ["Charge now", "Never charge", "Stop"]
+    assert all(card["tap_action"]["confirmation"]["text"] for card in acting)
+
+
+def test_standard_first_page_needs_no_hacs_card():
+    """Without HACS cards the first page still works."""
+    assert "custom:" not in dashboard._load_template_text(dashboard.STANDARD_FILENAME)
+
+
+def test_first_page_only_uses_known_entities():
+    """Every planner entity on the first page is replaced by the real one."""
+    known = {ref.placeholder for ref in dashboard.ENTITY_REFERENCES}
+    pattern = re.compile(r"\b(?:sensor|switch|button|number)\.electricity_planner_\w+")
+    for filename in (dashboard.VISUAL_FILENAME, dashboard.STANDARD_FILENAME):
+        text = dashboard._load_template_text(filename).split("views:")[-1]
+        found = set(pattern.findall(text)) - {"sensor.electricity_planner_plan"}
+        assert found
+        assert found <= known
+
+
+def test_one_simple_chart_replaces_the_charts_when_the_card_is_missing():
+    """The page Prices keeps one chart, its tables, and no empty section."""
+    page = _page(dashboard.TEMPLATE_FILENAME)
+    dashboard._replace_charts(page)
+    prices = page["views"][1]
+    assert "custom:apexcharts-card" not in json.dumps(page)
+    assert json.dumps(prices).count(dashboard.PRICES_CARD) == 1
+    assert all(section["cards"] for section in prices["sections"])
+    assert "Now, per kWh" in json.dumps(prices)
+
+
+def _registry(*rows):
+    entries = {
+        row[0]: SimpleNamespace(
+            entity_id=row[0],
+            device_id=row[1],
+            unique_id=row[2],
+            domain="sensor",
+            device_class=None,
+            original_device_class=row[3],
+        )
+        for row in rows
+    }
+    return SimpleNamespace(async_get=entries.get), entries
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ([], "sensor.power"),
+        # Two candidates: rather no power than a wrong one.
+        ([("sensor.second", "one", "b_battery_power", "power")], None),
+    ],
+)
+def test_battery_power_is_found_on_the_same_device(extra, expected):
+    """The power of a battery comes from its own device, when that is clear."""
+    registry, entries = _registry(
+        ("sensor.level", "one", "a_soc", "battery"),
+        ("sensor.power", "one", "a_charge_discharge_power", "power"),
+        ("sensor.limit", "one", "a_maximum_battery_power", "power"),
+        ("sensor.grid", "one", "a_grid_power", "power"),
+        ("sensor.alone", None, "c_soc", "battery"),
+        *extra,
+    )
+    with (
+        patch.object(dashboard.er, "async_get", return_value=registry),
+        patch.object(
+            dashboard.er,
+            "async_entries_for_device",
+            lambda _registry, device: [
+                item for item in entries.values() if item.device_id == device
+            ],
+        ),
+    ):
+        assert dashboard._battery_power_entity(None, "sensor.level") == expected
+        assert dashboard._battery_power_entity(None, "sensor.alone") is None
+        assert dashboard._battery_power_entity(None, "sensor.gone") is None
+
+
+def test_drawn_cards_know_the_batteries_and_the_car():
+    """The largest battery comes first and a change of each one redraws."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "battery_soc_entities": ["sensor.small", "sensor.large"],
+            "battery_capacities": {"sensor.small": 10, "sensor.large": 30},
+            "car_ready_soc_entity": "sensor.car",
+        },
+    )
+    templates = _page(dashboard.VISUAL_FILENAME)["button_card_templates"]
+    with (
+        patch.object(
+            dashboard, "_battery_power_entity", side_effect=["sensor.watts", None]
+        ),
+        patch.object(dashboard, "_power_sign", side_effect=[1, None]),
+    ):
+        dashboard._add_devices(None, entry, templates)
+    base = templates["electricity_planner"]
+    assert base["variables"]["batteries"] == [
+        {"soc": "sensor.large", "power": "sensor.watts", "sign": 1},
+        {"soc": "sensor.small", "power": None, "sign": None},
+    ]
+    assert base["variables"]["car"] == "sensor.car"
+    assert base["triggers_update"][-4:] == [
+        "sensor.large",
+        "sensor.watts",
+        "sensor.small",
+        "sensor.car",
+    ]

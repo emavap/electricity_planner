@@ -1,0 +1,103 @@
+# The first page with only cards of Home Assistant itself, for installations
+# without button-card. The card "electricity_planner:prices" is also used on the
+# page Prices when apexcharts-card is missing.
+cards:
+  - type: markdown
+    content: |
+      {% set p = 'sensor.electricity_planner_plan' %}
+      {% set icon = {'charging': 'transmission-tower', 'charging_sun': 'white-balance-sunny', 'powering_house': 'home-lightning-bolt', 'selling': 'cash-plus'}.get(states(p), 'pause') %}
+      {% if state_attr(p, 'warning') %}
+      <ha-alert alert-type="error">{{ state_attr(p, 'warning') }}</ha-alert>
+      {% endif %}
+      # <ha-icon icon="mdi:{{ icon }}"></ha-icon> {{ state_attr(p, 'short') or 'Not known' }}
+      {{ state_attr(p, 'next_short') or '' }}
+    tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
+  - type: electricity_planner:batteries
+  - type: electricity_planner:flows
+  - type: electricity_planner:prices
+  - type: markdown
+    show_empty: false
+    content: |
+      {% set p = 'sensor.electricity_planner_plan' %}
+      {% if state_attr(p, 'car_connected') or state_attr(p, 'car_state') == 'charging' %}
+      ## <ha-icon icon="mdi:car-electric"></ha-icon> {{ {'charging': 'Car charges', 'may_charge': 'Car may charge'}.get(state_attr(p, 'car_state'), 'Car waits') }}
+      {% endif %}
+  - type: button
+    grid_options: {columns: 4, rows: 2}
+    name: Charge now
+    icon: mdi:battery-charging-high
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target: {entity_id: button.electricity_planner_force_battery_start}
+      confirmation: {text: "Charge the battery now, at any price?"}
+  - type: button
+    grid_options: {columns: 4, rows: 2}
+    entity: switch.electricity_planner_disable_battery_charging
+    name: Never charge
+    icon: mdi:battery-off
+    show_state: false
+    tap_action:
+      action: toggle
+      confirmation: {text: "Change the choice never to charge from the grid?"}
+  - type: button
+    grid_options: {columns: 4, rows: 2}
+    name: Stop
+    # Only there while something is forced.
+    visibility:
+      - condition: or
+        conditions:
+          - {condition: state, entity: sensor.electricity_planner_force_charge, state: battery}
+          - {condition: state, entity: sensor.electricity_planner_force_charge, state: car}
+          - {condition: state, entity: sensor.electricity_planner_force_charge, state: both}
+          - {condition: state, entity: sensor.electricity_planner_force_charge, state: paused}
+    icon: mdi:stop-circle
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target: {entity_id: button.electricity_planner_force_stop}
+      confirmation: {text: "Stop the forced charge?"}
+prices:
+  # A picture made by the template: the price per quarter or hour, with the
+  # present moment and the planned charging in blue.
+  - type: markdown
+    content: |
+      {%- set data = state_attr('sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices', 'data') or [] -%}
+      {%- set ns = namespace(rows=[], out='') -%}
+      {%- for d in data if d.price is number and as_datetime(d.start) > now() - timedelta(hours=2) -%}
+        {%- set ns.rows = ns.rows + [(as_datetime(d.start) | as_local, d.price * 100)] -%}
+      {%- endfor -%}
+      {%- if ns.rows | count > 1 -%}
+      {%- set values = ns.rows | map(attribute=1) | list -%}
+      {%- set mean = values | sum / values | count -%}
+      {%- set high = [values | max, 1] | max -%}
+      {%- set low = [values | min, 0] | min -%}
+      {%- set spread = [values | max - mean, mean - values | min, mean | abs * 0.2, 1] | max -%}
+      {#- Every price stands at its time: a missing one leaves its place empty. -#}
+      {%- set first = ns.rows[0][0] | as_timestamp -%}
+      {%- set gaps = namespace(least=3600) -%}
+      {%- for row in ns.rows[1:] -%}
+        {%- set gaps.least = [gaps.least, (row[0] | as_timestamp) - (ns.rows[loop.index0][0] | as_timestamp)] | min -%}
+      {%- endfor -%}
+      {%- set step = 350 * gaps.least / ((ns.rows | last)[0] | as_timestamp - first + gaps.least) -%}
+      {%- set windows = state_attr('sensor.electricity_planner_plan', 'windows') or [] -%}
+      {%- set zero = 110 + low / (high - low) * 90 -%}
+      {%- for at, price in ns.rows -%}
+        {%- set x = (12 + ((at | as_timestamp) - first) / gaps.least * step) | round(1) -%}
+        {%- set top = 110 - (price - low) / (high - low) * 90 -%}
+        {%- set color = '#43a047' if price - mean < -0.33 * spread else '#e53935' if price - mean > 0.33 * spread else '#fdb52a' -%}
+        {%- set ns.out = ns.out ~ '<rect x="' ~ x ~ '" y="' ~ [top, zero] | min | round(1) ~ '" width="' ~ (step * 0.9) | round(1) ~ '" height="' ~ [(top - zero) | abs, 2] | max | round(1) ~ '" fill="' ~ color ~ '"/>' -%}
+        {%- for w in windows if as_datetime(w.start) <= at < as_datetime(w.end) -%}
+          {%- set ns.out = ns.out ~ '<rect x="' ~ x ~ '" y="114" width="' ~ (step + 0.3) | round(1) ~ '" height="7" fill="#1e88e5"/>' -%}
+        {%- endfor -%}
+        {%- if at.minute == 0 and at.hour % 6 == 0 -%}
+          {%- set ns.out = ns.out ~ '<text x="' ~ x ~ '" y="139" font-size="13" font-family="sans-serif" fill="#888">' ~ at.strftime('%H') ~ '</text>' -%}
+        {%- endif -%}
+        {%- if at <= now() < at + timedelta(seconds=gaps.least) -%}
+          {%- set ns.out = ns.out ~ '<path d="M' ~ x ~ ' 6V112" stroke="#888" stroke-width="2"/><text x="' ~ (x + 5) ~ '" y="15" font-size="15" font-weight="bold" font-family="sans-serif" fill="#888">' ~ price | round | int ~ ' ct</text>' -%}
+        {%- endif -%}
+      {%- endfor -%}
+      <img width="100%" alt="Price per hour" src="data:image/svg+xml;charset=utf-8,{{ ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 374 146">' ~ ns.out ~ '</svg>') | urlencode }}">
+      {%- else -%}
+      No prices
+      {%- endif -%}

@@ -963,7 +963,7 @@ def test_the_page_gets_the_force_cards():
     page = yaml.safe_load(dashboard._load_template_text())
     cards = yaml.safe_load(dashboard._load_template_text(dashboard.FORCE_FILENAME))
     assert dashboard.FORCE_CARD in json.dumps(page)
-    dashboard._insert_force_cards(page, cards)
+    dashboard._replace_cards(page, dashboard.FORCE_CARD, cards)
     text = json.dumps(page)
     assert dashboard.FORCE_CARD not in text
     known = {ref.placeholder for ref in dashboard.ENTITY_REFERENCES}

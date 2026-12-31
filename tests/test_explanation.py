@@ -901,17 +901,77 @@ def test_pages_get_the_configured_batteries_and_car():
         },
     )
     dashboard._add_device_cards(SimpleNamespace(data={}), entry, config)
-    cards = [c for s in config["views"][0]["sections"] for c in s["cards"]]
+    cards = [c for s in config["views"][4]["sections"] for c in s["cards"]]
     tiles = [c for c in cards if c.get("features")]
-    assert [c["entity"] for c in tiles] == ["sensor.big", "sensor.small", "sensor.car"]
-    assert tiles[0]["name"] == "Battery, 30 kWh"
+    assert [c["entity"] for c in tiles] == ["sensor.car", "sensor.big", "sensor.small"]
+    assert tiles[1]["name"] == "Battery, 30 kWh"
     assert not [c for c in cards if c["type"].startswith("electricity_planner:")]
 
     config = yaml.safe_load(dashboard._load_template_text())
     dashboard._add_device_cards(SimpleNamespace(data={}), MockConfigEntry(), config)
-    dashboard._insert_force_cards(
-        config, yaml.safe_load(dashboard._load_template_text(dashboard.FORCE_FILENAME))
+    force = yaml.safe_load(dashboard._load_template_text(dashboard.FORCE_FILENAME))
+    dashboard._replace_cards(config, dashboard.FORCE_CARD, force)
+    standard = yaml.safe_load(
+        dashboard._load_template_text(dashboard.STANDARD_FILENAME)
     )
+    dashboard._replace_cards(config, dashboard.FIRST_PAGE_CARD, standard["cards"])
+    dashboard._replace_cards(config, dashboard.PRICES_CARD, standard["prices"])
+    dashboard._add_device_cards(SimpleNamespace(data={}), MockConfigEntry(), config)
     assert "electricity_planner:" not in str(config).replace(
         "electricity_planner:.", ""
     )
+
+
+# --- the same in a few words -------------------------------------------------
+
+
+def _brief(world):
+    out = world.text()
+    assert len(out["short"].split()) <= 4
+    return out["short"], out["next_short"]
+
+
+def test_short_texts_of_an_evening_and_a_night(world):
+    world.plan_tonight()
+    assert _brief(world) == ("Battery powers house", "Next: charges 00:00-06:30")
+    world.charge()
+    short, following = _brief(world)
+    assert short == "Charging from grid"
+    assert following == "Until 06:30, to 100%"
+
+
+def test_short_text_without_a_planned_charge(world):
+    world.smart.schedule = {"rows": [], "benefit_eur": 0}
+    assert _brief(world)[1] in ("No charging today", "No charging planned")
+
+
+def test_short_text_from_the_sun(world):
+    world.data.update(solar_production=4000, house_consumption=500, grid_power=0)
+    assert _brief(world)[0] == "Charging from sun"
+
+
+def test_short_text_never_charge(world):
+    world.data["manual_overrides"] = {
+        "battery_grid_charging": {"value": False, "expires_at": None}
+    }
+    assert _brief(world)[1] == "Never charge is on"
+
+
+def test_short_text_without_prices(world):
+    world.data["price_analysis"]["data_available"] = False
+    assert _brief(world)[1] == "Waiting for prices"
+
+
+def test_short_text_when_nothing_can_be_read(world):
+    world.data["grid_power"] = None
+    assert _brief(world)[0] == "Not known"
+
+
+def test_short_text_of_a_battery_that_keeps_its_rest(world):
+    world.data.update(
+        solar_production=0,
+        house_consumption=600,
+        grid_power=-600,
+        battery_reserve_hold=True,
+    )
+    assert _brief(world)[0] == "Grid powers house"

@@ -5,8 +5,9 @@ storage-backed collection. The dashboard mirrors the bundled YAML template but
 is rewritten with the entity ids that the user actually configured, so every
 installation gets a working view without manual edits.
 
-The page with the price charts needs the HACS card apexcharts-card; the other
-pages use only cards of Home Assistant itself.
+The first page is drawn with the HACS card button-card and the page with the price
+charts with apexcharts-card. Where one of them is not installed, cards of Home
+Assistant itself take its place.
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ import asyncio
 import copy
 import json
 import logging
+import re
 from dataclasses import dataclass
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
@@ -36,8 +39,17 @@ from .const import (
     CONF_ARBITRAGE_ROUND_TRIP_EFFICIENCY,
     CONF_BATTERY_CAPACITIES,
     CONF_BATTERY_SOC_ENTITIES,
+    CONF_CAR_CHARGING_POWER_ENTITY,
     CONF_CAR_READY_SOC_ENTITY,
+    CONF_GRID_POWER_ENTITY,
+    CONF_HOUSE_CONSUMPTION_ENTITY,
+    CONF_PHASE_CAR_ENTITY,
+    CONF_PHASE_CONSUMPTION_ENTITY,
+    CONF_PHASE_GRID_POWER_ENTITY,
     CONF_PHASE_MODE,
+    CONF_PHASE_SOLAR_ENTITY,
+    CONF_PHASES,
+    CONF_SOLAR_PRODUCTION_ENTITY,
     DOMAIN,
     PHASE_MODE_SINGLE,
     PHASE_MODE_THREE,
@@ -51,11 +63,24 @@ MANAGED_KEY = "electricity_planner_managed"
 # MUST be bumped whenever dashboard_template.yaml or the 3-phase appendix
 # changes so existing installs re-save on next reload. The deep-diff in
 # _save_dashboard is a defence-in-depth; this stamp is the primary signal.
-MANAGED_VERSION = 39  # New pages, with force charge to a percentage
+MANAGED_VERSION = 40  # The first page as pictures
 TEMPLATE_FILENAME = "dashboard_template.yaml"
 THREE_PHASE_APPENDIX_FILENAME = "dashboard_template_3phase_appendix.yaml"
 FORCE_FILENAME = "dashboard_template_force.yaml"
 FORCE_CARD = "electricity_planner:force"
+VISUAL_FILENAME = "dashboard_template_visual.yaml"
+STANDARD_FILENAME = "dashboard_template_standard.yaml"
+FIRST_PAGE_CARD = "electricity_planner:first_page"
+PRICES_CARD = "electricity_planner:prices"
+# Stands in the templates for the address of this dashboard.
+URL_PLACEHOLDER = "electricity_planner_url"
+# Stands there for the id of the config entry, in the actions of this integration.
+ENTRY_PLACEHOLDER = "electricity_planner_entry"
+BUTTON_CARD = "button-card"
+APEXCHARTS_CARD = "apexcharts-card"
+# Integrations whose battery power is known to be above zero while charging.
+CHARGING_IS_POSITIVE = ("huawei_solar", "victron_gx")
+CREATED_KEY = "dashboard_created"
 
 ENTITY_WAIT_TIMEOUT = 30
 ENTITY_WAIT_INTERVAL = 1.0
@@ -313,6 +338,7 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
         )
         return
 
+    installed = await _installed_cards(hass)
     template_text = await _async_load_template_text(hass, TEMPLATE_FILENAME)
     if not template_text:
         _LOGGER.error(
@@ -324,7 +350,10 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
         "Dashboard template loaded successfully (%d chars)", len(template_text)
     )
 
+    url_path = _dashboard_url_path(entry)
     replacements = _build_replacements(entry, entity_map)
+    replacements[URL_PLACEHOLDER] = url_path
+    replacements[ENTRY_PLACEHOLDER] = entry.entry_id
     _LOGGER.debug("Built %d entity replacements", len(replacements))
     unresolved_placeholders = _find_unresolved_placeholders(template_text, replacements)
     rendered_template = _apply_replacements(template_text, replacements)
@@ -364,6 +393,23 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
         )
         return
 
+    standard, missing = await _async_load_page(hass, STANDARD_FILENAME, replacements)
+    first_page = standard.get("cards") or []
+    if BUTTON_CARD in installed:
+        visual, missing_visual = await _async_load_page(
+            hass, VISUAL_FILENAME, replacements
+        )
+        if _is_drawn_page(visual):
+            missing = missing_visual
+            _add_devices(hass, entry, visual["button_card_templates"])
+            dashboard_config["button_card_templates"] = visual["button_card_templates"]
+            first_page = visual["cards"]
+        else:
+            _LOGGER.error("The drawn first page is not usable; using standard cards")
+    _replace_cards(dashboard_config, FIRST_PAGE_CARD, first_page)
+    if APEXCHARTS_CARD not in installed:
+        _replace_charts(dashboard_config)
+    _replace_cards(dashboard_config, PRICES_CARD, standard.get("prices") or [])
     _add_device_cards(hass, entry, dashboard_config)
 
     if _entry_phase_mode(entry) == PHASE_MODE_THREE:
@@ -405,19 +451,26 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
             )
             return
 
-    force_text = await _async_load_template_text(hass, FORCE_FILENAME)
-    _insert_force_cards(
-        dashboard_config,
-        yaml.safe_load(_apply_replacements(force_text, replacements)) or [],
-    )
+    force, missing_force = await _async_load_page(hass, FORCE_FILENAME, replacements)
+    _replace_cards(dashboard_config, FORCE_CARD, force.get("cards") or [])
+    missing = sorted({*missing, *missing_force})
+
+    if problem := _page_problem(dashboard_config):
+        _LOGGER.error("Dashboard not saved, the present one stays: %s", problem)
+        return
 
     dashboard_config[MANAGED_KEY] = {
         "entry_id": entry.entry_id,
         "version": MANAGED_VERSION,
     }
-    _clear_entity_map_retry_state(hass, entry.entry_id)
+    if missing:
+        # Saved without these buttons; complete as soon as they are registered.
+        _schedule_entity_map_retry(
+            hass, entry, f"cards left out, no own entity: {', '.join(missing)}"
+        )
+    else:
+        _clear_entity_map_retry_state(hass, entry.entry_id)
 
-    url_path = _dashboard_url_path(entry)
     _LOGGER.debug("Dashboard URL path: %s", url_path)
 
     try:
@@ -427,7 +480,7 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
         return
 
     if storage is None:
-        _LOGGER.error("Failed to ensure dashboard record - storage is None")
+        _LOGGER.error("No dashboard of this entry to write to; nothing is changed")
         return
 
     _LOGGER.info("Dashboard record created successfully, storage: %s", type(storage))
@@ -523,6 +576,17 @@ async def _ensure_dashboard_record(
             _LOGGER.debug("Found existing dashboard item with id=%s", existing_item_id)
             break
 
+    present = handles.dashboards.get(url_path)
+    if (dashboard_item or present) and not await _is_own_dashboard(
+        hass, entry, url_path, dashboard_item, present
+    ):
+        _LOGGER.error(
+            "The dashboard %s was not made by this entry, or cannot be read. It is not "
+            "changed. Remove or rename it to get the dashboard of the planner",
+            url_path,
+        )
+        return None
+
     if dashboard_item is None:
         try:
             _LOGGER.debug(
@@ -531,6 +595,9 @@ async def _ensure_dashboard_record(
             _LOGGER.debug("Create data: %s", create_data)
             dashboard_item = await handles.collection.async_create_item(create_data)
             existing_item_id = dashboard_item.get("id")
+            hass.data.setdefault(DOMAIN, {}).setdefault(CREATED_KEY, set()).add(
+                url_path
+            )
             _LOGGER.info(
                 "Successfully created dashboard item: %s (id=%s)",
                 title,
@@ -604,6 +671,26 @@ async def _ensure_dashboard_record(
     return storage
 
 
+async def _is_own_dashboard(
+    hass: HomeAssistant, entry, url_path: str, item: dict[str, Any] | None, present: Any
+) -> bool:
+    """Return whether the stored dashboard carries the mark of this entry.
+
+    An empty one is only ours when it was created since Home Assistant started.
+    """
+    if present is None and item is not None:
+        present = ll_dashboard.LovelaceStorage(hass, item)
+    try:
+        config = await present.async_load(False)
+    except ll_dashboard.ConfigNotFound:
+        return url_path in (hass.data.get(DOMAIN) or {}).get(CREATED_KEY, ())
+    except (HomeAssistantError, OSError, ValueError) as error:
+        _LOGGER.warning("Unable to read the dashboard %s: %s", url_path, error)
+        return False
+    mark = config.get(MANAGED_KEY) if isinstance(config, dict) else None
+    return isinstance(mark, dict) and mark.get("entry_id") == entry.entry_id
+
+
 async def _save_dashboard(
     storage: ll_dashboard.LovelaceStorage, config: dict[str, Any]
 ) -> None:
@@ -616,7 +703,7 @@ async def _save_dashboard(
         existing = None
     except HomeAssistantError as error:
         _LOGGER.warning("Unable to load existing dashboard state: %s", error)
-        existing = None
+        return
 
     if existing is not None and _configs_equal(existing, config):
         _LOGGER.debug("Dashboard config unchanged, skipping save")
@@ -919,8 +1006,7 @@ def _add_device_cards(
     """Put tiles of the configured batteries and car in place of the markers."""
     config = _entry_config(entry)
     capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
-    batteries = list(config.get(CONF_BATTERY_SOC_ENTITIES) or [])
-    batteries.sort(key=lambda item: -float(capacities.get(item) or 0))
+    batteries = _sorted_batteries(config)
     battery_tiles = []
     for entity_id in batteries:
         name = device_name(hass, entity_id, "Battery")
@@ -931,7 +1017,25 @@ def _add_device_cards(
             _level_tile(entity_id, name, "mdi:home-battery", "green", width)
         )
     car = config.get(CONF_CAR_READY_SOC_ENTITY)
+    flows = (
+        (CONF_SOLAR_PRODUCTION_ENTITY, "Sun", "mdi:white-balance-sunny", "orange"),
+        (CONF_GRID_POWER_ENTITY, "Grid", "mdi:transmission-tower", "blue"),
+        (CONF_HOUSE_CONSUMPTION_ENTITY, "House", "mdi:home", "grey"),
+        (CONF_CAR_CHARGING_POWER_ENTITY, "Car", "mdi:car-electric", "purple"),
+    )
     tiles = {
+        "electricity_planner:flows": [
+            {
+                "type": "tile",
+                "entity": config[key],
+                "name": name,
+                "icon": icon,
+                "color": color,
+                "grid_options": {"columns": 6, "rows": 1},
+            }
+            for key, name, icon, color in flows
+            if config.get(key)
+        ],
         "electricity_planner:batteries": battery_tiles,
         "electricity_planner:car": (
             [
@@ -952,18 +1056,180 @@ def _add_device_cards(
             ]
 
 
-def _insert_force_cards(node: Any, cards: list[dict[str, Any]]) -> None:
-    """Replace every force charge card in a page by its real cards."""
+def _battery_power_entity(hass: HomeAssistant, soc_entity: str) -> str | None:
+    """Return the power sensor on the same device as a battery level, when clear."""
+    registry = er.async_get(hass)
+    level = registry.async_get(soc_entity)
+    if level is None or not level.device_id:
+        return None
+    found = [
+        item.entity_id
+        for item in er.async_entries_for_device(registry, level.device_id)
+        if item.domain == "sensor"
+        and (item.device_class or item.original_device_class) == "power"
+        and re.search(r"(battery|charge_discharge)_power$", item.unique_id)
+        and not re.search(r"max|limit|rated", item.unique_id)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _power_sign(hass: HomeAssistant, entity_id: str | None) -> int | None:
+    """Return 1 when above zero is known to mean charging, else None."""
+    found = er.async_get(hass).async_get(entity_id) if entity_id else None
+    return 1 if found and found.platform in CHARGING_IS_POSITIVE else None
+
+
+def _power_sources(config: dict[str, Any]) -> dict[str, list[str]]:
+    """Return the configured power sensors, of the house or of its phases."""
+    if (config.get(CONF_PHASE_MODE) or PHASE_MODE_SINGLE) == PHASE_MODE_THREE:
+        parts = [part or {} for part in (config.get(CONF_PHASES) or {}).values()]
+        keys = (
+            ("sun", CONF_PHASE_SOLAR_ENTITY),
+            ("house", CONF_PHASE_CONSUMPTION_ENTITY),
+            ("grid", CONF_PHASE_GRID_POWER_ENTITY),
+            ("car", CONF_PHASE_CAR_ENTITY),
+        )
+    else:
+        parts = [config]
+        keys = (
+            ("sun", CONF_SOLAR_PRODUCTION_ENTITY),
+            ("house", CONF_HOUSE_CONSUMPTION_ENTITY),
+            ("grid", CONF_GRID_POWER_ENTITY),
+            ("car", CONF_CAR_CHARGING_POWER_ENTITY),
+        )
+    return {
+        name: [part[key] for part in parts if isinstance(part.get(key), str)]
+        for name, key in keys
+    }
+
+
+def _sorted_batteries(config: dict[str, Any]) -> list[str]:
+    """Return the battery level sensors, the largest battery first."""
+    capacities = config.get(CONF_BATTERY_CAPACITIES) or {}
+    return sorted(
+        config.get(CONF_BATTERY_SOC_ENTITIES) or [],
+        key=lambda item: -float(capacities.get(item) or 0),
+    )
+
+
+def _add_devices(hass: HomeAssistant, entry, templates: dict[str, Any]) -> None:
+    """Tell the drawn cards which batteries and car there are."""
+    config = _entry_config(entry)
+    car = config.get(CONF_CAR_READY_SOC_ENTITY)
+    batteries = []
+    for entity_id in _sorted_batteries(config):
+        power = _battery_power_entity(hass, entity_id)
+        batteries.append(
+            {"soc": entity_id, "power": power, "sign": _power_sign(hass, power)}
+        )
+    sources = _power_sources(config)
+    base = templates["electricity_planner"]
+    base["variables"].update(batteries=batteries, car=car, sources=sources)
+    used = [battery[key] for battery in batteries for key in ("soc", "power")]
+    used += [car, *(item for items in sources.values() for item in items)]
+    base["triggers_update"] += [item for item in used if item]
+
+
+async def _installed_cards(hass: HomeAssistant) -> set[str]:
+    """Return which of the two HACS cards this Home Assistant loads."""
+    data: Any = hass.data.get(getattr(ll_const, "LOVELACE_DATA", "lovelace"))
+    try:
+        resources = data.resources
+        # Also loads the list when nobody asked for it yet.
+        await resources.async_get_info()
+        urls = [str(item.get("url")) for item in resources.async_items() or []]
+    except (AttributeError, KeyError, HomeAssistantError) as err:
+        _LOGGER.debug("Installed cards not known, standard cards used: %s", err)
+        return set()
+    paths = [url.split("?")[0] for url in urls]
+    gone = await hass.async_add_executor_job(_missing_files, hass.config.path(), paths)
+    return {
+        card
+        for card in (BUTTON_CARD, APEXCHARTS_CARD)
+        if any(
+            path.rsplit("/", 1)[-1].startswith(card) and path not in gone
+            for path in paths
+        )
+    }
+
+
+def _missing_files(config_dir: str, paths: list[str]) -> set[str]:
+    """Return the resources in the folder www whose file does not exist."""
+    gone = set()
+    for path in paths:
+        for prefix, folder in (("/local/", "www"), ("/hacsfiles/", "www/community")):
+            if path.startswith(prefix):
+                file = Path(config_dir, folder, path.removeprefix(prefix))
+                if not file.is_file() and not Path(f"{file}.gz").is_file():
+                    gone.add(path)
+    return gone
+
+
+def _is_card(card: Any) -> bool:
+    return isinstance(card, dict) and isinstance(card.get("type"), str)
+
+
+def _is_drawn_page(page: dict[str, Any]) -> bool:
+    """Return whether the drawn first page is complete enough to be used."""
+    cards, templates = page.get("cards"), page.get("button_card_templates")
+    if not isinstance(cards, list) or not isinstance(templates, dict):
+        return False
+    base = templates.get("electricity_planner")
+    return (
+        isinstance(base, dict)
+        and isinstance(base.get("variables"), dict)
+        and isinstance(base.get("triggers_update"), list)
+        and all(_is_card(card) for card in cards)
+        # The decision and at least one more picture, not only buttons.
+        and sum("body" in (card.get("custom_fields") or {}) for card in cards) >= 2
+        and all(card.get("template") in templates for card in cards)
+    )
+
+
+def _page_problem(dashboard_config: dict[str, Any]) -> str | None:
+    """Return why this dashboard must not be saved, or None."""
+    views = dashboard_config.get("views")
+    if not isinstance(views, list) or not views or not isinstance(views[0], dict):
+        return "it has no pages"
+    cards = list(views[0].get("cards") or [])
+    for section in views[0].get("sections") or []:
+        cards += section.get("cards") or []
+    if not cards or not all(isinstance(card, dict) for card in cards):
+        return "its first page is empty"
+    if '"type": "electricity_planner:' in json.dumps(dashboard_config):
+        return "a card is not filled in"
+    return None
+
+
+def _replace_charts(dashboard_config: dict[str, Any]) -> None:
+    """Put one simple price chart in place of all charts of apexcharts-card."""
+    placed = False
+    for view in dashboard_config["views"]:
+        for section in view.get("sections") or []:
+            cards = []
+            for card in section.get("cards") or []:
+                if card.get("type") != f"custom:{APEXCHARTS_CARD}":
+                    cards.append(card)
+                elif not placed:
+                    placed = True
+                    cards.append({"type": PRICES_CARD})
+            section["cards"] = cards
+        if view.get("sections"):
+            view["sections"] = [item for item in view["sections"] if item["cards"]]
+
+
+def _replace_cards(node: Any, marker: str, cards: list[dict[str, Any]]) -> None:
+    """Replace every card with this type in a page by its real cards."""
     for value in node.values() if isinstance(node, dict) else node:
         if isinstance(value, (dict, list)):
-            _insert_force_cards(value, cards)
+            _replace_cards(value, marker, cards)
     if isinstance(node, list):
         node[:] = [
             new
             for item in node
             for new in (
                 copy.deepcopy(cards)
-                if isinstance(item, dict) and item.get("type") == FORCE_CARD
+                if isinstance(item, dict) and item.get("type") == marker
                 else [item]
             )
         ]
@@ -1020,6 +1286,35 @@ async def _async_load_template_text(
 ) -> str:
     """Async wrapper for loading the dashboard template without blocking."""
     return await hass.async_add_executor_job(_load_template_text, template_filename)
+
+
+async def _async_load_page(
+    hass: HomeAssistant, template_filename: str, replacements: dict[str, str]
+) -> tuple[dict[str, Any], list[str]]:
+    """Return a bundled part of the dashboard, with only entities of this entry.
+
+    A card that needs an entity which this entry does not have is left out: its
+    placeholder could be the real entity of another entry. Those are named too.
+    """
+    text = await _async_load_template_text(hass, template_filename)
+    missing = _find_unresolved_placeholders(text, replacements)
+    try:
+        page = yaml.safe_load(_apply_replacements(text, replacements))
+    except yaml.YAMLError as error:
+        _LOGGER.error("Failed to parse %s: %s", template_filename, error)
+        return {}, missing
+    if isinstance(page, list):
+        page = {"cards": page}
+    if not isinstance(page, dict):
+        return {}, missing
+    for key, value in page.items():
+        if isinstance(value, list):
+            page[key] = [
+                card
+                for card in value
+                if not any(item in json.dumps(card) for item in missing)
+            ]
+    return page, missing
 
 
 def _apply_replacements(template: str, replacements: dict[str, str]) -> str:

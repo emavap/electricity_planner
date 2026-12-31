@@ -1,6 +1,7 @@
 """Additional unit coverage for managed dashboard helpers."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -209,7 +210,7 @@ async def test_setup_dashboard_three_phase_appendix_and_invalid_branches(monkeyp
     async def template_loader(hass, filename=dashboard.TEMPLATE_FILENAME):
         if filename == dashboard.THREE_PHASE_APPENDIX_FILENAME:
             return "- type: markdown\n  content: phase\n"
-        return "views:\n  - title: Overview\n    cards: []\n"
+        return "views:\n  - title: Overview\n    cards: [{type: markdown}]\n"
 
     monkeypatch.setattr(dashboard, "_async_load_template_text", template_loader)
     await dashboard.async_setup_or_update_dashboard(hass, entry)
@@ -271,7 +272,8 @@ async def test_ensure_record_save_and_panel_error_branches(monkeypatch):
 
     class LovelaceStorageStub(_Storage):
         def __init__(self, hass, item):
-            super().__init__(config=item)
+            mark = {"entry_id": entry.entry_id}
+            super().__init__(config=item, existing={dashboard.MANAGED_KEY: mark})
 
     monkeypatch.setattr(dashboard.ll_dashboard, "LovelaceStorage", LovelaceStorageStub)
     storage = await dashboard._ensure_dashboard_record(hass, handles, entry, url_path)
@@ -324,3 +326,49 @@ def test_retry_state_and_replacement_helpers():
     handle = hass.data[DOMAIN][dashboard.ENTITY_MAP_RETRY_HANDLES_KEY][entry.entry_id]
     dashboard._clear_entity_map_retry_state(hass, entry.entry_id)
     assert handle.cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cards", [[], ["button-card", "apexcharts-card"]])
+async def test_whole_dashboard_with_and_without_hacs_cards(monkeypatch, cards):
+    """The real templates become a complete dashboard in both cases."""
+    hass = _Hass()
+    hass.config = SimpleNamespace(path=lambda: "/nowhere")
+    hass.data[dashboard.ll_const.LOVELACE_DATA] = SimpleNamespace(
+        resources=SimpleNamespace(
+            async_get_info=lambda: asyncio.sleep(0, {}),
+            async_items=lambda: [{"url": f"/files/{card}.js?v=1"} for card in cards],
+        )
+    )
+    entry = _entry(data={"battery_soc_entities": ["sensor.level"]})
+    storage = _Storage()
+    monkeypatch.setattr(
+        dashboard,
+        "_get_lovelace_handles",
+        lambda hass: dashboard.DashboardHandles(_Collection(), {}),
+    )
+    monkeypatch.setattr(
+        dashboard,
+        "_async_wait_for_entity_map",
+        lambda hass, entry: asyncio.sleep(0, _entity_map(entry)),
+    )
+    monkeypatch.setattr(
+        dashboard,
+        "_ensure_dashboard_record",
+        lambda hass, handles, entry, url_path: asyncio.sleep(0, storage),
+    )
+    monkeypatch.setattr(dashboard, "_register_dashboard_panel", lambda *args: None)
+    monkeypatch.setattr(dashboard, "_battery_power_entity", lambda hass, entity: None)
+    monkeypatch.setattr(dashboard, "_power_sign", lambda hass, entity: None)
+    monkeypatch.setattr(dashboard, "device_name", lambda hass, entity, name: name)
+
+    await dashboard.async_setup_or_update_dashboard(hass, entry)
+
+    text = json.dumps(storage.saved)
+    for card in ("button-card", "apexcharts-card"):
+        assert (f"custom:{card}" in text) is (card in cards)
+    assert ("button_card_templates" in storage.saved) is bool(cards)
+    # No marker and no stand-in for the address is left.
+    assert '"type": "electricity_planner:' not in text
+    assert dashboard.URL_PLACEHOLDER not in text
+    assert f"/{dashboard._dashboard_url_path(entry)}/why" in text

@@ -1,42 +1,58 @@
 # Electricity Planner Dashboards
 
-This repository ships four dashboard assets:
+This repository ships these dashboard assets:
 
 1. `custom_components/electricity_planner/dashboard_template.yaml`
    The canonical shared managed dashboard template used by the integration.
-2. `custom_components/electricity_planner/dashboard_template_3phase_appendix.yaml`
+2. `custom_components/electricity_planner/dashboard_template_visual.yaml` and
+   `dashboard_template_standard.yaml`
+   The first page as pictures, and the same page with standard cards only.
+3. `custom_components/electricity_planner/dashboard_template_3phase_appendix.yaml`
    The managed three-phase appendix that is appended automatically for three-phase entries.
-3. `electricity_planner_dashboard.yaml`
+4. `electricity_planner_dashboard.yaml`
    A bundled static single-phase example for manual dashboards.
-4. `electricity_planner_3phase_dashboard.yaml`
+5. `electricity_planner_3phase_dashboard.yaml`
    A bundled static three-phase example with the shared single-phase sections plus per-phase status.
 
 ## Card Requirements
 
-The managed dashboard needs one card from HACS, only for the page Prices:
+The managed dashboard is at its best with two cards from HACS:
 
-- [ApexCharts Card](https://github.com/RomRider/apexcharts-card)
+- [Button Card](https://github.com/custom-cards/button-card) draws the first page.
+- [ApexCharts Card](https://github.com/RomRider/apexcharts-card) draws the page Prices.
+
+It works without them: the first page then uses standard cards, and the page Prices shows
+one simple chart. After installing a card, reload the integration to use it.
 
 The static examples also need [Gauge Card Pro](https://github.com/benjamin-dcs/gauge-card-pro)
-and [Button Card](https://github.com/custom-cards/button-card).
+and both cards above.
 
 ## Pages of the managed dashboard
 
 | Page | Path | Content |
 |---|---|---|
-| Now | `electricity-planner` | What the battery does (measured), why, what comes next, both batteries, the car |
-| Settings | `controls` | Settings that act, force charge, buttons to wait for two hours, and apart from them the fallback |
-| Prices | `prices` | Buy and sell prices with the planned charging |
+| Now | `electricity-planner` | In pictures: what the battery does and the next step, where the power goes, the price per hour with the planned charging, the car when it is connected, three buttons |
+| Prices | `prices` | Buy and sell prices, the last 24 hours, and how the price is calculated |
+| Settings | `controls` | Settings that act, choices by hand, and apart from them the settings for when there is no plan |
 | Technical | `technical` | Reasons, permissions, values sent, fine tuning, selling |
+| Why | `why` | Opens with a tap on the decision: the reasons in words and numbers |
 
-All sentences on the page Now are attributes of `sensor.electricity_planner_plan`
-(`explanation.py`). The template holds three markers. `electricity_planner:batteries` and
-`electricity_planner:car` become tiles of the configured entities, `electricity_planner:force`
-becomes the cards of `dashboard_template_force.yaml`.
+All words about the plan are attributes of `sensor.electricity_planner_plan`
+(`explanation.py`): `short` and `next_short` for the first page, the sentences for the page Why.
+The pages only draw them. Each button of the first page asks for a confirmation.
+
+The power per battery comes from the power sensor on the same device as its level, when there is
+exactly one. The moving dots need a known direction. Without any such sensor the page shows an
+estimate for all batteries together, with ≈. While the car charges there is no estimate, because no
+setting says whether the house sensor contains the car (it should not). A reading that is missing is shown as "?", not as zero.
+
+The templates hold markers, `type: electricity_planner:...`, that `dashboard.py` replaces by the
+cards for the configured batteries, the car and the installed cards.
 Replace them yourself when you copy the template by hand.
 
-The managed dashboard is written again at every start of the integration: changes made by hand
-in it are lost. Copy it to a new dashboard first if you want to change it.
+The planner only writes to a dashboard with its own mark (`electricity_planner_managed`), or one it
+made itself since the start. That one is written again at every start of the integration: changes
+made by hand in it are lost. Copy it to a new dashboard first if you want to change it.
 
 ## Recommended Usage
 
