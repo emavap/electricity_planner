@@ -33,7 +33,7 @@ test: ## Run pytest
 	pytest tests/
 
 test-coverage: ## Run pytest with coverage (term + html)
-	pytest --cov=$(PKG) tests/ --cov-report=term --cov-report=html
+	pytest -n auto --timeout=900 --cov=$(PKG) tests/ --cov-report=term --cov-report=html
 
 test-file: ## Run a single test file: make test-file f=tests/test_x.py
 	@if [ -z "$(f)" ]; then echo "Usage: make test-file f=tests/test_x.py"; exit 1; fi
