@@ -10,8 +10,12 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
 from .const import (
+    CAR_READY_ENTITIES,
     CONF_BATTERY_SOC_ENTITIES,
     CONF_CAR_CHARGING_POWER_ENTITY,
+    CONF_CAR_READY_ENERGY_ENTITY,
+    CONF_CAR_READY_LIMIT_ENTITY,
+    CONF_CAR_READY_SOC_ENTITY,
     CONF_CURRENT_PRICE_ENTITY,
     CONF_GRID_POWER_ENTITY,
     CONF_HIGHEST_PRICE_ENTITY,
@@ -33,6 +37,7 @@ from .const import (
     PHASE_MODE_SINGLE,
     PHASE_MODE_THREE,
 )
+from .convert import finite_number
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -148,7 +153,7 @@ class EntityStatusReporter:
                 "reason": "Entity is unavailable",
             }
 
-        if state.state == STATE_UNKNOWN:
+        if state.state in (STATE_UNKNOWN, None, ""):
             return {
                 "configured": True,
                 "entity_id": entity_id,
@@ -157,10 +162,6 @@ class EntityStatusReporter:
                 "reason": "Entity state is unknown",
             }
 
-        try:
-            float(state.state)
-        except (ValueError, TypeError):
-            pass
         return {
             "configured": True,
             "entity_id": entity_id,
@@ -168,6 +169,25 @@ class EntityStatusReporter:
             "is_required": is_required,
             "current_value": state.state,
         }
+
+    def _car_status(self, key: str, entity_id: str) -> dict[str, Any]:
+        status = self.get_entity_status(entity_id)
+        if status["status"] != "available":
+            return status
+        if key in (
+            CONF_CAR_READY_SOC_ENTITY,
+            CONF_CAR_READY_LIMIT_ENTITY,
+            CONF_CAR_READY_ENERGY_ENTITY,
+        ):
+            value = finite_number(status["current_value"])
+            invalid = value is None or value < 0
+            if value is not None and key != CONF_CAR_READY_ENERGY_ENTITY:
+                invalid |= value > 100 or (
+                    value == 0 and key == CONF_CAR_READY_LIMIT_ENTITY
+                )
+            if invalid:
+                status.update(status="unknown", reason="Entity has no usable number")
+        return status
 
     def get_all_entity_statuses(self) -> dict[str, Any]:
         """Get status of all configured entities, organized by category."""
@@ -244,12 +264,18 @@ class EntityStatusReporter:
                 config.get(CONF_TRANSPORT_COST_ENTITY), is_required=False
             )
 
+        car_entities = {
+            key: self._car_status(key, config[key])
+            for key in CAR_READY_ENTITIES
+            if config.get(key)
+        }
         all_entities: list[dict[str, Any]] = []
         for category in [
             price_entities,
             battery_entities,
             power_entities,
             optional_entities,
+            car_entities,
         ]:
             all_entities.extend(category.values())
 
@@ -274,6 +300,7 @@ class EntityStatusReporter:
             "battery_entities": battery_entities,
             "power_entities": power_entities,
             "optional_entities": optional_entities,
+            "car_entities": car_entities,
             "summary": {
                 "total_configured": len(configured_entities),
                 "available": available_count,

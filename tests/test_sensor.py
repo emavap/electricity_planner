@@ -8,6 +8,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.electricity_planner.binary_sensor import FeedinSolarBinarySensor
 from custom_components.electricity_planner.const import DOMAIN
+from custom_components.electricity_planner.entity_status import EntityStatusReporter
 from custom_components.electricity_planner.sensor import (
     BatteryAnalysisSensor,
     BuyPriceMarginSensor,
@@ -407,6 +408,37 @@ def test_entity_status_sensor_summarizes_and_flattens_categories():
         "total_configured": 3,
     }
     assert sensor.native_value == "all_unavailable"
+
+
+def test_entity_status_names_configured_car_sensors_without_a_value():
+    coordinator = _coordinator({})
+    coordinator.config = {
+        "car_ready_connected_entity": "binary_sensor.plug",
+        "car_ready_soc_entity": "sensor.car_level",
+        "car_ready_limit_entity": "sensor.car_limit",
+        "car_ready_report_entity": "sensor.car_report",
+    }
+    coordinator.hass = SimpleNamespace(
+        states={
+            "binary_sensor.plug": SimpleNamespace(state="on"),
+            "sensor.car_level": SimpleNamespace(state="unavailable"),
+            "sensor.car_limit": SimpleNamespace(state="nan"),
+            "sensor.car_report": SimpleNamespace(state=""),
+        }
+    )
+    coordinator._transport_cost_resolver = SimpleNamespace(has_builtin=lambda: False)
+    coordinator.data["entity_status"] = EntityStatusReporter(
+        coordinator
+    ).get_all_entity_statuses()
+    sensor = EntityStatusSensor(coordinator, _entry())
+    assert sensor.native_value == "3_unavailable"
+    attrs = sensor.extra_state_attributes
+    assert {item["entity_id"] for item in attrs["unavailable_entities"]} == {
+        "sensor.car_level",
+        "sensor.car_limit",
+        "sensor.car_report",
+    }
+    assert attrs["summary"]["all_required_available"]
 
 
 def test_limit_and_setpoint_sensors_include_override_context():

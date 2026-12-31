@@ -1,10 +1,10 @@
 # Electricity Planner
 
-**Version 6.11.1** | **Config Schema Version 24** | **Home Assistant 2024.4+**
+**Version 6.11.2** | **Config Schema Version 24** | **Home Assistant 2024.4+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
-> Release note for v6.11.1: The graphs say what they show. The price per hour stands above the bars, every graph has its unit, arrows show where the power goes, and the first tile names the battery that charges. No decision changes. Details: `docs/release-6.11.1.md`. No config migration is required.
+> Release note for v6.11.2: Car Ready rejects readings over 30 minutes old at plug-in and keeps a usable arrival reading while the car stays plugged in. Entity Status names missing car readings, and the car plan explains what it does not know. Details: [6.11.2 release notes](docs/release-6.11.2.md). No config migration is required.
 >
 > Release note for v6.11.0: The first page of the dashboard is now a picture: one tile with what the battery does and the next step, the power flow, the price per hour with the planned charging, and three buttons. The reasons are one tap away. *Prices* and *Settings* say the same with fewer words. No decision changes. Details: `docs/release-6.11.0.md`. No config migration is required.
 >

@@ -81,6 +81,17 @@ class CarWorld:
         }
         for entity_id, value in states.items():
             hass.states.set(entity_id, value)
+        # A silent car leaves the last level in HA; it does not re-send it.
+        received = datetime.fromtimestamp(self.reported[1], timezone.utc)
+        level = hass.states.get(SOC)
+        level.last_reported = level.last_updated = received
+        # HA reports the plug's transition time, not the later update-cycle
+        # time. The level published at the instant of plugging in is valid.
+        if states[CONNECTED] == "on":
+            plugged_at = next((a for a, b in self.plugged if a <= t < b), t)
+            hass.states.get(CONNECTED).last_changed = datetime.fromtimestamp(
+                plugged_at, timezone.utc
+            )
         while self.events and self.events[0][0] <= t:
             result = self.events.pop(0)[1](self, coordinator)
             if hasattr(result, "__await__"):
@@ -118,6 +129,7 @@ class CarWorld:
 PLAN_KEYS = (
     "state",
     "reason",
+    "battery_warning",
     "expected_soc_at_ready",
     "needed_kwh",
     "planned_windows",

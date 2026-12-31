@@ -342,6 +342,7 @@ async def _ready_by(house, *, house_soc=60, **states):
     house.states.update(
         {
             cw.SOC: 60,
+            cw.REPORT: house.clock.now.isoformat(),
             cw.LIMIT: 90,
             cw.CHARGER: "on",
             ENT.soc_victron: house_soc,

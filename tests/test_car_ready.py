@@ -391,18 +391,412 @@ def test_unavailable_limit_keeps_the_last_one():
     assert at(world, 1, 7)["soc"] >= 89
 
 
-def test_never_known_limit_is_an_unknown_battery():
+def test_gate2_never_known_limit_waits_then_assumes_ninety_percent():
     world, _ = evening(override={cw.LIMIT: "unknown"})
-    assert at(world, 0, 21.2)["state"] == "unknown_battery"
-    assert at(world, 0, 21.2)["expected_soc_at_ready"] is None
+    waiting = at(world, 0, 21.2)
+    assert waiting["state"] == "unknown_battery" and not waiting["allowed"]
+    assert waiting["target_soc"] is None and "Waiting briefly" in waiting["reason"]
+    fallback = at(world, 0, 21.25)
+    assert fallback["target_soc"] == 90
+    assert "assuming 90%" in fallback["battery_warning"]
     assert at(world, 1, 7)["soc"] >= 89
+
+
+def test_unconfigured_limit_sensor_keeps_the_legacy_fallback_plan(monkeypatch):
+    monkeypatch.delitem(cw.CAR_CONFIG, "car_ready_limit_entity")
+    world, _ = evening(battery=False)
+    plan = at(world, 0, 21)
+    assert plan["planned_windows"] and plan["target_soc"] == 90
+    assert "assuming 90%" in plan["battery_warning"]
+    assert plan["expected_soc_at_ready"] is None
+
+
+def test_gate2_unavailable_limit_from_another_plug_in_is_kept_until_replaced():
+    def limit_gone(world, _coordinator):
+        world.override[cw.LIMIT] = "unavailable"
+
+    world = cw.CarWorld(
+        soc=85,
+        plugged=[(ts(0, 20), ts(0, 21)), (ts(0, 22), ts(2, 0))],
+        events=[
+            (ts(0, 21.5), limit_gone),
+            (ts(0, 22), switch_on()),
+            (ts(0, 22.5), lambda w, _c: w.override.pop(cw.LIMIT, None)),
+            (ts(0, 22.5), new_limit(92)),
+        ],
+    )
+    drive(flat_site(night), world, ts(0, 20), ts(0, 23))
+    plan = at(world, 0, 22.2)
+    assert plan["target_soc"] == 90 and not plan["allowed"]
+    assert "last known charge limit" in plan["battery_warning"]
+    new = at(world, 0, 22.6)
+    assert new["target_soc"] == 92 and new["battery_warning"] is None
 
 
 # -- battery level: late, missing, another car ----------------------------------------
 
 
+def test_arrival_uses_a_four_minute_old_report_without_starting_a_paid_run():
+    plug = ts(0, 21)
+    world = cw.CarWorld(
+        soc=80,
+        plugged=[(plug, ts(2, 0))],
+        reported=(80, plug - 240),
+        silent=[(plug, plug + 600)],
+        events=[(plug, switch_on())],
+    )
+    drive(flat_site(night), world, plug, ts(0, 23))
+    arrival = at(world, 0, 21)
+    assert arrival["battery_soc"] == 80
+    assert arrival["state"] == "waiting" and not arrival["allowed"]
+    assert "recent level from before plug-in" in arrival["battery_warning"]
+    confirmed = at(world, 0, 21.2)
+    assert confirmed["battery_warning"] is None and not confirmed["allowed"]
+
+
+def test_silent_recent_arrival_report_survives_thirty_minutes():
+    plug = ts(0, 21)
+    world = cw.CarWorld(
+        soc=85,
+        plugged=[(plug, ts(2, 0))],
+        reported=(85, plug - 240),
+        silent=[(plug, ts(0, 23))],
+        events=[(plug, switch_on())],
+    )
+    drive(flat_site(night), world, plug, ts(0, 23))
+    before = at(world, 0, 21.45)
+    assert before["battery_soc"] == 85 and not before["allowed"]
+    later = at(world, 0, 21.5)
+    assert later["state"] == "waiting" and later["battery_soc"] == 85
+    assert not later["allowed"]
+
+
+def _gate_tariff(moment):
+    hour = moment.hour
+    return 0.40 if 17 <= hour < 22 else 0.05 if 2 <= hour < 6 else 0.20
+
+
+def _gate_cost(site, world):
+    hours = (world.log[1]["t"] - world.log[0]["t"]) / 3600
+    return sum(
+        e["car_kw"] * site.prices[e["t"] // 900 * 900] * hours for e in world.log
+    )
+
+
+@pytest.mark.parametrize("soc", [75, 78, 82, 86])
+@pytest.mark.parametrize("report_before_plug", [False, True])
+def test_gate_quiet_fuller_car_waits_for_cheap_power(soc, report_before_plug):
+    plug = ts(0, 17.6)
+    site = flat_site(_gate_tariff).finer(60)
+    world = cw.CarWorld(
+        soc=soc,
+        plugged=[(plug, ts(2, 0))],
+        silent=[(plug - 300 if report_before_plug else ts(0, 17.83), ts(1, 9))],
+        events=[(plug, switch_on(False))],
+    )
+    drive(site, world, ts(0, 16.6), ts(1, 9), soc=50)
+    quiet = next(e for e in world.log if e["t"] >= ts(1, 0))
+    assert quiet["battery_soc"] == soc and not quiet["allowed"]
+    assert "over six hours" in quiet["battery_warning"]
+    assert _gate_cost(site, world) <= (90 - soc) * 0.8 * 0.05 + 0.01
+    assert at(world, 1, 7)["soc"] >= 89.5
+
+
+@pytest.mark.parametrize("drop", ["off", "restart", "unavailable"])
+def test_gate_brief_plug_dropout_keeps_the_cheap_plan(drop):
+    def set_plug(value):
+        def action(world, _coordinator):
+            if value is None:
+                world.override.pop(cw.CONNECTED)
+            else:
+                world.override[cw.CONNECTED] = value
+
+        return action
+
+    plug, blip = ts(0, 18), ts(0, 20.5)
+    events = [(plug, switch_on(False))]
+    if drop == "restart":
+        events += [
+            (blip - 60, set_plug("off")),
+            (blip, restart()),
+            (blip + 60, set_plug(None)),
+        ]
+    elif drop == "unavailable":
+        events += [(blip, set_plug("unavailable")), (blip + 600, set_plug(None))]
+    sessions = (
+        [(plug, ts(2, 0))] if drop != "off" else [(plug, blip), (blip + 60, ts(2, 0))]
+    )
+    site = flat_site(_gate_tariff).finer(60)
+    world = cw.CarWorld(
+        soc=82, plugged=sessions, silent=[(ts(0, 18.5), ts(1, 9))], events=events
+    )
+    drive(site, world, ts(0, 17), ts(1, 9), soc=50)
+    assert at(world, 0, 21)["battery_soc"] == 82
+    assert _gate_cost(site, world) <= 0.33
+    assert at(world, 1, 7)["soc"] >= 89.5
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "unavailable",
+        "bad date",
+        "2026-02-31T12:00:00+00:00",
+        "2099-01-01T00:00:00+00:00",
+    ],
+)
+def test_gate_invalid_report_time_uses_current_ha_level(timestamp):
+    plug = ts(0, 17.6)
+    site = flat_site(_gate_tariff).finer(60)
+    world = cw.CarWorld(
+        soc=78,
+        plugged=[(plug, ts(2, 0))],
+        override={cw.REPORT: timestamp},
+        events=[(plug, switch_on(False))],
+    )
+    drive(site, world, ts(0, 16.6), ts(1, 9), soc=50)
+    first = at(world, 0, 17.6)
+    assert first["battery_soc"] == 78 and not first["allowed"]
+    assert "Home Assistant" in first["battery_warning"]
+    assert _gate_cost(site, world) <= 0.49
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_gate_upgrade_with_legacy_silent_car_session(late):
+    async def restore_legacy(_world, coordinator):
+        old = coordinator.car_ready
+        stored = {
+            k: v
+            for k, v in old._as_dict().items()
+            if k not in ("last_unplugged_at", "last_energy_at")
+        }
+        if not late:
+            stored.pop("plugged_at")  # Old store with inconclusive plug timing.
+        new = CarReadyPlanner(coordinator)
+        new._restore(stored)
+        new.store = old.store
+        coordinator._car_ready_planner = new
+
+    plug, last, soc, restore_at = (
+        (21.45, 23.25, 40, 29.4) if late else (18, 18.3, 74, 28.1)
+    )
+
+    def price(moment):
+        if late:
+            return _gate_tariff(moment)
+        hour = moment.hour
+        return 0.40 if 17 <= hour < 22 else 0.05 if hour in (2, 3, 6) else 0.30
+
+    site = flat_site(price)
+    world = cw.CarWorld(
+        soc=soc,
+        plugged=[(ts(0, plug), ts(2, 0))],
+        silent=[(ts(0, last), ts(1, 9))],
+        events=[(ts(0, plug), switch_on(False)), (ts(0, restore_at), restore_legacy)],
+    )
+    drive(site, world, ts(0, plug - 1), ts(1, 9), soc=50)
+    assert at(world, 1, restore_at - 24)["battery_soc"] is not None
+    assert round(_gate_cost(site, world), 2) <= (6.07 if late else 1.47)
+    if late:
+        after = at(world, 1, 7.25)
+        assert after["allowed"] and after["battery_soc"] is not None
+        assert after["soc"] > at(world, 1, 7)["soc"]
+    else:
+        assert at(world, 1, 7)["soc"] >= 89.5
+
+
+def test_gate2_recent_report_is_accepted_after_confirmed_unplug():
+    first, leave, back = (ts(0, h) for h in (17, 18, 18.4))
+    site = flat_site(_gate_tariff).finer(60)
+    world = cw.CarWorld(
+        soc=80,
+        plugged=[(first, leave), (back, ts(2, 0))],
+        drives=[(ts(0, 18.1), 15)],
+        silent=[(leave - 300, ts(1, 9))],
+        events=[(first, switch_on(False)), (back, switch_on(False))],
+    )
+    drive(site, world, ts(0, 16), ts(1, 9), soc=50)
+    assert at(world, 0, 18.4)["battery_soc"] == 80  # 30 minutes old at replug.
+    assert not at(world, 0, 18.4)["allowed"]
+    assert round(_gate_cost(site, world), 2) <= 0.52
+
+
+def test_gate_silent_car_waits_for_cheap_midday():
+    async def ready(_world, coordinator):
+        await coordinator.car_ready.async_set_ready_time(time(16, 0))
+
+    def price(moment):
+        hour = moment.hour
+        return 0.40 if 17 <= hour < 22 else 0.02 if 12 <= hour < 15 else 0.20
+
+    plug = ts(0, 18)
+    site = flat_site(price, days=3)
+    world = cw.CarWorld(
+        soc=80,
+        plugged=[(plug, ts(2, 0))],
+        silent=[(ts(0, 18.3), ts(1, 17))],
+        events=[(plug, switch_on(False)), (plug, ready)],
+    )
+    drive(site, world, ts(0, 17), ts(1, 17), soc=50)
+    assert round(_gate_cost(site, world), 2) <= 0.16
+    assert at(world, 1, 16)["soc"] >= 89.5
+
+
+def test_gate_prices_flapping_every_seven_minutes_do_not_add_switches():
+    site = flat_site(_gate_tariff).finer(60)
+    original = dict(site.prices)
+
+    def flip(_world, coordinator):
+        for t in original:
+            hour = datetime.fromtimestamp(t, LOCAL_TZ).hour
+            if hour in (2, 3):
+                site.prices[t] = 0.60 if site.prices[t] == 0.05 else 0.05
+            if hour in (5, 6):
+                site.prices[t] = 0.06 if site.prices[t] != 0.06 else original[t]
+        coordinator._nordpool_service._cache.clear()
+
+    plug = ts(0, 20)
+    events = [(plug, switch_on(False))]
+    events += [(ts(1, 2) + 420 * i, flip) for i in range(30)]
+    world = cw.CarWorld(soc=80, plugged=[(plug, ts(2, 0))], events=events)
+    drive(site, world, ts(0, 19), ts(1, 9), soc=50)
+    switches = sum(
+        a["allowed"] != b["allowed"] for a, b in zip(world.log, world.log[1:])
+    )
+    assert switches <= 2
+    assert round(_gate_cost(site, world), 2) <= 0.39
+
+
+@pytest.mark.parametrize("report_configured", [False, True])
+@pytest.mark.parametrize("soc,limit,cost", [(78, 90, 0.32), (60, 80, 1.45)])
+def test_gate2_resent_unchanged_level_does_not_reset_meter(
+    report_configured, soc, limit, cost
+):
+    def tariff(t):
+        h = t.hour
+        return (
+            0.40
+            if 17 <= h < 22
+            else 0.05 if h in (0, 1) else 0.02 if h in (5, 6) else 0.30
+        )
+
+    def poll(_world, c):
+        c.hass.states.get(cw.SOC).last_reported = dt_util.utcnow() - timedelta(
+            seconds=1
+        )
+
+    def configure(_world, c):
+        if not report_configured:
+            c.config.pop("car_ready_report_entity", None)
+
+    plug = ts(0, 18)
+    site = flat_site(tariff)
+    world = cw.CarWorld(
+        soc=soc,
+        limit=limit,
+        plugged=[(plug, ts(2, 0))],
+        silent=[(ts(0, 18.3), ts(1, 9))],
+        override={cw.REPORT: "unavailable"},
+        events=[
+            (ts(0, 17), configure),
+            (plug, switch_on(False)),
+            *[(t, poll) for t in range(plug, ts(1, 9), 300)],
+        ],
+    )
+    drive(site, world, ts(0, 17), ts(1, 9), soc=50)
+    assert at(world, 1, 6)["battery_soc"] > soc
+    assert round(_gate_cost(site, world), 2) <= cost
+    assert at(world, 1, 7)["soc"] >= limit - 0.5
+
+
+def test_gate2_waits_for_first_report_even_if_empty_car_needs_whole_night():
+    plug = ts(0, 20)
+    site = flat_site(_gate_tariff).finer(60)
+    world = cw.CarWorld(
+        soc=78,
+        plugged=[(plug, ts(2, 0))],
+        silent=[(ts(0, 19), plug + 14 * 60), (ts(0, 20.5), ts(1, 9))],
+        events=[(plug, switch_on(False))],
+    )
+    drive(
+        site,
+        world,
+        ts(0, 19),
+        ts(1, 9),
+        soc=50,
+        overrides={"max_grid_power": 5200.0, "max_car_power": 7400.0},
+        monthly_peak_w=5200.0,
+    )
+    assert not at(world, 0, 20)["allowed"]
+    assert "Waiting briefly" in at(world, 0, 20)["reason"]
+    assert round(_gate_cost(site, world), 2) <= 0.48
+
+
+def test_gate2_no_wait_at_three_hours_even_when_fallback_would_fit():
+    async def ready(_world, c):
+        await c.car_ready.async_set_ready_time(time(0))
+
+    world, _ = evening(
+        flat_site(lambda t: 0.01 if t.hour == 21 else 0.50),
+        limit=22,
+        soc=20,
+        until=0,
+        battery=False,
+        override={cw.SOC: "unavailable"},
+        events=[(ts(0, 21), ready)],
+    )
+    assert at(world, 0, 21)["allowed"]
+
+
+def test_missing_first_report_waits_up_to_fifteen_minutes_even_after_restart():
+    plug = ts(0, 21)
+    world, _ = evening(
+        flat_site(lambda t: 0.01 if (t.hour, t.minute) == (21, 15) else 0.50),
+        limit=45,
+        soc=25,
+        until=0,
+        battery=False,
+        override={cw.SOC: "unavailable"},
+        events=[(plug + 600, restart())],
+    )
+    first, restarted, expired = [at(world, 0, hour) for hour in (21, 21.2, 21.25)]
+    for plan in (first, restarted):
+        assert plan["state"] == "unknown_battery" and not plan["allowed"]
+        assert "Waiting briefly" in plan["reason"]
+    assert expired["state"] == "unknown_battery" and expired["allowed"]
+    assert "Waiting briefly" not in expired["reason"]
+
+
+def test_missing_first_report_does_not_wait_if_that_would_miss_the_deadline():
+    async def tight(_world, coordinator):
+        await coordinator.car_ready.async_set_ready_time(time(23, 30))
+
+    world, _ = evening(
+        flat_site(),
+        soc=20,
+        limit=30,
+        until=0,
+        battery=False,
+        override={cw.SOC: "unavailable"},
+        events=[(ts(0, 21), tight)],
+    )
+    assert at(world, 0, 21)["allowed"]
+
+
+def test_missing_first_report_does_not_hold_a_known_negative_price_run():
+    world, _ = evening(
+        flat_site(lambda t: -0.25 if (t.hour, t.minute) == (21, 0) else 0.50),
+        soc=25,
+        limit=45,
+        until=0,
+        battery=False,
+        override={cw.SOC: "unavailable"},
+    )
+    assert at(world, 0, 21)["allowed"]
+
+
 def test_silent_car_is_counted_with_the_charger_meter():
-    world, _ = evening(silent=[(ts(0, 21), ts(1, 8))])
+    world, _ = evening(silent=[(ts(0, 21.1), ts(1, 8))])
     during = [e for e in world.log if 0 < e["soc"] - 70 < 15 and e["battery_soc"]]
     assert during
     assert all(abs(e["battery_soc"] - e["soc"]) < 1.5 for e in during)
@@ -411,15 +805,121 @@ def test_silent_car_is_counted_with_the_charger_meter():
 
 
 def test_old_report_from_before_plugging_in():
-    # Last report at 20:00, plugged in at 21:00, switched on later while charging.
+    # The last report was from a different plug-in session.
     world, _ = evening(silent=[(ts(0, 20.2), ts(1, 8))], soc=60)
-    assert at(world, 0, 22)["battery_soc"] == pytest.approx(60, abs=0.1)
+    first = at(world, 0, 21)
+    assert first["battery_soc"] is None
+    assert first["state"] == "unknown_battery"
+    assert "before this plug-in" in first["battery_warning"]
     assert at(world, 1, 7)["soc"] >= 89
+
+
+def test_unavailable_level_does_not_follow_the_car_through_a_replug():
+    # Last available level at 01:00; the next plug-in is at 23:00, 22 hours later.
+    async def replug(world, coordinator):
+        world.soc = 75  # Charged elsewhere; the old level was 42%.
+        await coordinator.car_ready.async_set_enabled(True)
+
+    def gone(world, _coordinator):
+        world.override[cw.SOC] = "unavailable"
+
+    world = cw.CarWorld(
+        soc=42,
+        plugged=[(ts(0, 0), ts(0, 1)), (ts(0, 23), ts(2, 0))],
+        events=[(ts(0, 1), gone), (ts(0, 23), replug)],
+    )
+    drive(flat_site(night), world, ts(0, 0), ts(1, 0))
+    plan = at(world, 0, 23)
+    assert plan["state"] == "unknown_battery"
+    assert plan["battery_soc"] is None
+    assert plan["expected_soc_at_ready"] is None
+    assert "before this plug-in" in plan["battery_warning"]
+
+
+def test_level_stays_valid_while_parked_and_meter_counts_on(controls, monkeypatch):
+    coordinator, _ = controls
+    now = dt_util.utcnow()
+    clock = SimpleNamespace(now=now)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: clock.now)
+    coordinator.config = cw.CAR_CONFIG
+    states = {
+        cw.CONNECTED: SimpleNamespace(state="on"),
+        cw.METER: SimpleNamespace(state="100"),
+        cw.SOC: SimpleNamespace(state="85"),
+        cw.REPORT: SimpleNamespace(state=now.isoformat()),
+    }
+    coordinator.hass = SimpleNamespace(states=states)
+    planner = coordinator.car_ready
+    planner._follow_charger(now, 0)
+    planner._follow_car(now)
+    clock.now += timedelta(hours=5, minutes=59)
+    assert planner._soc() == 85
+    clock.now += timedelta(minutes=1)
+    assert planner._soc() == 85
+    clock.now += timedelta(minutes=5)
+    states[cw.METER].state = "101"
+    planner._follow_charger(clock.now, 4000)
+    assert planner._soc() == pytest.approx(86.25)
+    states[cw.SOC].state = "86"
+    states[cw.REPORT].state = clock.now.isoformat()
+    planner._follow_car(clock.now)
+    assert planner._soc() == 86
+
+
+def test_invalid_report_time_does_not_make_an_old_ha_level_current(controls):
+    coordinator, _ = controls
+    now = dt_util.utcnow()
+    coordinator.config = cw.CAR_CONFIG
+    coordinator.hass = SimpleNamespace(
+        states={
+            cw.CONNECTED: SimpleNamespace(state="on", last_changed=now),
+            cw.SOC: SimpleNamespace(
+                state="84", last_updated=now - timedelta(minutes=31)
+            ),
+            cw.REPORT: SimpleNamespace(state="unavailable"),
+        }
+    )
+    planner = coordinator.car_ready
+    planner._follow_charger(now, 0)
+    planner._follow_car(now)
+    assert planner._soc() is None
+
+    received = now + timedelta(minutes=2)
+    coordinator.hass.states[cw.SOC].last_updated = received
+    coordinator.hass.states[cw.SOC].state = "85"
+    planner._follow_car(received)
+    assert planner._soc() == 85
+    restarted = CarReadyPlanner(coordinator)
+    restarted._restore(planner._as_dict())
+    assert restarted._as_dict()["report"]["ha_time"] is True
+    assert restarted._soc() == 85
+
+
+def test_same_session_meter_keeps_estimate_current_across_restart(controls):
+    coordinator, _ = controls
+    now = dt_util.utcnow()
+    coordinator.config = cw.CAR_CONFIG
+    states = {
+        cw.CONNECTED: SimpleNamespace(state="on"),
+        cw.METER: SimpleNamespace(state="100"),
+        cw.SOC: SimpleNamespace(state="60"),
+        cw.REPORT: SimpleNamespace(state=now.isoformat()),
+    }
+    coordinator.hass = SimpleNamespace(states=states)
+    planner = coordinator.car_ready
+    planner._follow_charger(now, 0)
+    planner._follow_car(now)
+    states[cw.SOC].state = "unavailable"
+    states[cw.METER].state = "104"
+    planner._follow_charger(now + timedelta(hours=5), 4000)
+    restarted = CarReadyPlanner(coordinator)
+    restarted._restore(planner._as_dict())
+    assert restarted._soc() == pytest.approx(65)
 
 
 def test_unknown_level_charges_early():
     world, _ = evening(soc=40, override={cw.SOC: "unavailable"}, battery=False)
-    first = at(world, 0, 21.2)
+    first = at(world, 0, 21.25)
     assert first["state"] == "unknown_battery" and first["allowed"]
     assert first["needed_kwh"] is None
     assert at(world, 1, 7)["soc"] > 75
@@ -487,7 +987,7 @@ def test_meter_outage_is_bridged_with_measured_power():
         return action
 
     world, _ = evening(
-        silent=[(ts(0, 21), ts(1, 8))],
+        silent=[(ts(0, 21.1), ts(1, 8))],
         events=[(ts(1, 2.5), meter("unavailable")), (ts(1, 4), meter(None))],
     )
     assert at(world, 1, 3.9)["battery_soc"] == pytest.approx(
@@ -503,7 +1003,7 @@ def test_car_that_stops_early_is_done():
         world.max_w = 0.0
 
     world, _ = evening(
-        soc=80, silent=[(ts(0, 21), ts(1, 8))], events=[(ts(1, 4), full)]
+        soc=80, silent=[(ts(0, 21.1), ts(1, 8))], events=[(ts(1, 4), full)]
     )
     assert 86 <= at(world, 1, 4)["soc"] < 89.5
     assert at(world, 1, 4.5)["state"] == "done"
@@ -828,6 +1328,7 @@ async def test_switches_and_time(controls):
         "target_soc",
         "battery_soc",
         "battery_age_min",
+        "battery_warning",
         "needed_kwh",
         "planned_windows",
         "next_start",
@@ -978,7 +1479,7 @@ def test_a_bridged_battery_level_is_no_reason_to_help(helping):
     assert not helping.planner._battery_can_help({}, helping.now)
 
 
-def test_a_late_report_from_before_plugging_in_counts_all_energy(controls):
+def test_a_late_report_from_before_plugging_in_cannot_seed_an_estimate(controls):
     coordinator, _ = controls
     states = {}
     coordinator.config = {
@@ -992,7 +1493,52 @@ def test_a_late_report_from_before_plugging_in_counts_all_energy(controls):
     states["soc"] = SimpleNamespace(state="50")
     states["report"] = SimpleNamespace(state=(now - timedelta(hours=3)).isoformat())
     planner._follow_car(now)
-    assert planner._soc() == pytest.approx(60)
+    assert planner._soc() is None
+
+
+@pytest.mark.asyncio
+async def test_corrected_prices_replan_at_the_next_slot(controls):
+    coordinator, _ = controls
+    planner = coordinator.car_ready
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    planner.ready_at = now + timedelta(minutes=45)
+    planner._limit = 90
+    planner._prices[now] = (planner.ready_at, 0.05)  # Not the no-prices fallback.
+    prices = [0.05, 0.90, 0.90]
+    planner._price_slots = lambda _data, current, _until: [
+        (
+            now + timedelta(minutes=15 * i),
+            now + timedelta(minutes=15 * (i + 1)),
+            p,
+            True,
+        )
+        for i, p in enumerate(prices)
+        if now + timedelta(minutes=15 * (i + 1)) > current
+    ]
+    planner._battery_can_help = lambda *_: False
+    planner._battery_value = lambda *_: None
+    planner._car_slots = lambda _data, _now, slots: (
+        [CarSlot(p, 1.0) for _, _, p, _ in slots],
+        0.0,
+    )
+
+    async def refresh(_now):
+        pass
+
+    async def run(job):
+        return job()
+
+    coordinator.hass = SimpleNamespace(async_add_executor_job=run)
+    coordinator._smart_charging_planner = SimpleNamespace(
+        _async_refresh_statistics=refresh, _battery=lambda _: None
+    )
+    first = await planner._async_decide({}, now, 0.5, True)
+    assert first["plan"].grid == pytest.approx([0.5, 0.0, 0.0])
+    planner._changed_at = None  # Test replanning, not the minimum-run safeguard.
+    prices.reverse()
+    assert await planner._async_decide({}, now, 0.5, True) is first
+    fixed = await planner._async_decide({}, now + timedelta(minutes=15), 0.5, True)
+    assert fixed["plan"].grid == pytest.approx([0.0, 0.5])
 
 
 def test_a_started_charge_runs_half_an_hour():
@@ -1097,5 +1643,5 @@ def test_the_plan_sensor_never_leaves_an_attribute_out(controls, data):
     coordinator.data = data
     attributes = entities[3].extra_state_attributes
     assert set(attributes) == set(CarReadyPlanSensor._ATTRIBUTES)
-    assert len(attributes) == 12
+    assert len(attributes) == 13
     assert all(value is None for value in attributes.values())

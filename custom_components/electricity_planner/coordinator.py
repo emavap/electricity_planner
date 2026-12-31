@@ -973,10 +973,17 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             tomorrow = await self._fetch_nordpool_prices(nordpool, "tomorrow")
         data["nordpool_prices_today"] = today
         data["nordpool_prices_tomorrow"] = tomorrow
-        if data["current_price"] is None:
-            # The price sensor is missing for a moment. The published price of
-            # this slot is the same number, so nothing has to stop.
-            data["current_price"] = self.price_lists.published_price(today, tomorrow)
+        current_slot = self.price_lists.published_slot(today, tomorrow)
+        current_entity = self.config.get(CONF_CURRENT_PRICE_ENTITY)
+        if current_slot is not None and (
+            data["current_price"] is None
+            or (
+                current_entity
+                and written_before(self.hass, current_entity, current_slot.start)
+            )
+        ):
+            # Use a price for this exact interval, not a sensor value from an older one.
+            data["current_price"] = current_slot.price
 
         await self._read_transport_cost(data)
         lookup, transport_cost = data["transport_cost_lookup"], data["transport_cost"]

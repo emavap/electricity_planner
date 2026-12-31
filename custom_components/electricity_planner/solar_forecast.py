@@ -53,6 +53,7 @@ class SolarForecastService:
         coordinator = self._coordinator
         now_local = dt_util.now()
         today = now_local.date()
+        midnight = dt_util.start_of_local_day(today)
         current_hour = now_local.hour
         start_hour = int(
             coordinator.config.get(
@@ -70,6 +71,10 @@ class SolarForecastService:
                 return None
 
             live_value = await coordinator._get_state_value(tomorrow_entity)
+            if live_value is not None and written_before(
+                coordinator.hass, tomorrow_entity, midnight
+            ):
+                live_value = None  # It forecasts today, not tomorrow.
             # After start hour: refresh the cache once per hour (or if cache is empty).
             needs_refresh = (
                 self._cache_date != today
@@ -115,7 +120,7 @@ class SolarForecastService:
             # Shortly after midnight the sensor still shows yesterday's total; the
             # value stored yesterday as "tomorrow" is the right one.
             if today_value is not None and not written_before(
-                coordinator.hass, today_entity, dt_util.start_of_local_day(today)
+                coordinator.hass, today_entity, midnight
             ):
                 self.source = "today_live"
                 _LOGGER.debug(

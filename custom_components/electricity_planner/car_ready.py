@@ -63,6 +63,13 @@ _CHARGING_W = 100.0
 _MIN_RUN = timedelta(minutes=30)
 # A battery report younger than this is current; older ones are counted on.
 _FRESH_REPORT = timedelta(minutes=15)
+# Reports shortly before arrival can seed the session's meter estimate.
+_PRE_PLUG_REPORT_MAX_AGE = timedelta(minutes=30)
+# Give the first car report time to arrive before starting a paid fallback run.
+_WAIT_FOR_FIRST_REPORT = timedelta(minutes=15)
+_FIRST_REPORT_DEADLINE_MARGIN = timedelta(hours=3)
+# Report age is informational; it does not invalidate a parked car's level.
+_REPORT_SILENCE = timedelta(hours=6)
 # Measured car power / allowed power: chargers work in whole amperes.
 _ACHIEVED = 0.92
 _ACHIEVED_RANGE = (0.6, 1.0)
@@ -132,12 +139,15 @@ class CarReadyPlanner:
         self._meter: float | None = None
         self._bridged = 0.0
         self._counter_at_plug = 0.0
-        self._report: dict[str, Any] | None = None  # soc, at, counter
+        self._report: dict[str, Any] | None = (
+            None  # soc, at, counter, optional HA time flag
+        )
         self._charging = False
         self._changed_at: datetime | None = None
         self._drew_power = False
         # -- this process only
         self._last_cycle: datetime | None = None
+        self._limit_available = False
         self._idle_since: datetime | None = None
         self._charger_off_since: datetime | None = None
         self._achieved = _ACHIEVED
@@ -218,6 +228,8 @@ class CarReadyPlanner:
             counter = finite_number(report.get("counter"))
             if at and soc is not None and counter is not None:
                 self._report = {"soc": soc, "at": at, "counter": counter}
+                if report.get("ha_time") is True:
+                    self._report["ha_time"] = True
 
     async def async_save(self) -> None:
         """Write the session to disk."""
@@ -297,14 +309,18 @@ class CarReadyPlanner:
         self._last_cycle = now
 
         state = self._state(CONF_CAR_READY_CONNECTED_ENTITY)
-        if state is None:  # unavailable is not unplugged
+        if state is None or state.state not in ("on", "off"):
+            # An unknown interval does not establish a continuous disconnect.
+            if self._unplugged_since is not None:
+                self._unplugged_since, self._dirty = None, True
             return False
         if state.state == "on":
             if self._unplugged_since is not None:
                 self._unplugged_since, self._dirty = None, True
             if not self._connected:
                 self._connected = self._dirty = True
-                self._plugged_at = now
+                changed = _when(getattr(state, "last_changed", None))
+                self._plugged_at = min(changed or now, now)
                 self._counter_at_plug = self._counter
                 self._charging = self._drew_power = False
                 self._changed_at = self._idle_since = None
@@ -323,27 +339,44 @@ class CarReadyPlanner:
     def _follow_car(self, now: datetime) -> None:
         """Remember the last battery report and the car's charge limit."""
         limit = self._reading(CONF_CAR_READY_LIMIT_ENTITY)
-        if limit is not None and 0 < limit <= 100 and limit != self._limit:
+        self._limit_available = limit is not None and 0 < limit <= 100
+        if self._limit_available and limit != self._limit:
             self._limit, self._dirty = limit, True
 
-        soc = self._reading(CONF_CAR_READY_SOC_ENTITY)
+        level = self._state(CONF_CAR_READY_SOC_ENTITY)
+        soc = finite_number(level.state) if level is not None else None
         if soc is None or not 0 <= soc <= 100:
             return
         reported = self._state(CONF_CAR_READY_REPORT_ENTITY)
-        at = _when(reported.state) if reported is not None else None
-        if at is None:
-            at = _when(
-                getattr(self._state(CONF_CAR_READY_SOC_ENTITY), "last_updated", None)
-            )
-        at = min(at or now, now)
-        old = self._report
-        if old and (at < old["at"] or (at == old["at"] and soc == old["soc"])):
+        try:
+            at = _when(reported.state) if reported is not None else None
+        except ValueError:
+            at = None  # A bad live timestamp can fall back to the HA receipt.
+        fallback_time = at is None or at > now
+        ha_time = fallback_time and bool(
+            self._coordinator.config.get(CONF_CAR_READY_REPORT_ENTITY)
+        )
+        if fallback_time:
+            # A poll can re-send the same level without a new car measurement.
+            at = _when(getattr(level, "last_updated", None))
+        if at is None or at > now:
             return
-        counter = self._counter
-        if self._plugged_at and at < self._plugged_at:
-            # Reported before plugging in: all energy since then came on top.
-            counter = self._counter_at_plug
+        old = self._report
+        if old and at < old["at"]:
+            return
+        if old and soc == old["soc"] and (fallback_time or at == old["at"]):
+            counter = old["counter"]
+            if self._connected and self._soc_warning() is None:
+                at = old["at"]
+            elif self._plugged_at is not None and old["at"] < self._plugged_at <= at:
+                counter = max(counter, self._counter_at_plug)
+            if at == old["at"] and ha_time == old.get("ha_time", False):
+                return
+        else:
+            counter = self._counter
         self._report = {"soc": soc, "at": at, "counter": counter}
+        if ha_time:
+            self._report["ha_time"] = True
         self._dirty = self._dirty or self.active
 
     def _elsewhere(self) -> bool:
@@ -355,11 +388,38 @@ class CarReadyPlanner:
         zones = (getattr(state, "attributes", None) or {}).get("in_zones") or ()
         return "zone.home" not in zones
 
+    def _before_plug(self) -> bool:
+        """Whether the meter estimate must start at the plug-in, not the report."""
+        if self._report is None or self._plugged_at is None:
+            return False
+        return self._report["at"] < self._plugged_at
+
+    def _soc_warning(self) -> str | None:
+        """Explain why the last report cannot describe this charging session."""
+        if self._elsewhere():
+            return "Another car is connected: battery level unknown"
+        if self._report is None or (self._plugged_at is None and not self._connected):
+            return "No battery level reported for this plug-in"
+        at = self._report["at"]
+        if self._before_plug() and self._plugged_at - at > _PRE_PLUG_REPORT_MAX_AGE:
+            return "Last battery level was reported before this plug-in"
+        return None
+
+    def _limit_warning(self) -> str | None:
+        if self._limit_available:
+            return None
+        if self._limit is None:
+            return "Car charge limit unknown"
+        return f"Using the last known charge limit ({self._limit:g}%)"
+
     def _soc(self) -> float | None:
         """Return the car battery level, counted on since the last report."""
-        if self._report is None or self._elsewhere():
+        if self._report is None or self._soc_warning():
             return None
-        added = max(0.0, self._counter - self._report["counter"])
+        anchor = (
+            self._counter_at_plug if self._before_plug() else self._report["counter"]
+        )
+        added = max(0.0, self._counter - anchor)
         return min(100.0, self._report["soc"] + added / self.kwh_per_percent)
 
     def _follow_power(self, now: datetime, power: float) -> None:
@@ -435,6 +495,7 @@ class CarReadyPlanner:
     async def _async_plan(self, data: dict[str, Any]) -> dict[str, Any]:
         now = dt_util.utcnow()
         power = finite_number(data.get("car_charging_power")) or 0.0
+        previous_soc = self._soc()
         unplugged = self._follow_charger(now, power)
         self._follow_car(now)
         if data.get("car_charging_power") is None:
@@ -447,7 +508,7 @@ class CarReadyPlanner:
             return self._plain("off", "Switched off")
         soc, target = self._soc(), self._limit
         if unplugged:
-            level = "" if soc is None else f" at about {soc:.0f}%"
+            level = "" if previous_soc is None else f" at about {previous_soc:.0f}%"
             return self._finish("off", f"Unplugged{level}")
         if not self._coordinator.config.get(CONF_CAR_READY_CONNECTED_ENTITY):
             return self._plain("blocked", "The car sensors are not configured")
@@ -474,17 +535,49 @@ class CarReadyPlanner:
         elif self._drew_power and without >= _STOPPED_AFTER:
             return self._finish("done", "The car stopped by itself")
         if not known and now >= self.ready_at:
-            return self._finish("off", "Time passed, battery level unknown")
+            warning = self._soc_warning() or "Car charge limit unknown"
+            return self._finish("off", f"Time passed: {warning}")
 
         needed = self._needed(soc, target)
+        waiting_for_limit = target is None and self._coordinator.config.get(
+            CONF_CAR_READY_LIMIT_ENTITY
+        )
+        if (soc is None or waiting_for_limit) and self._can_wait_for_first_report(
+            data, now
+        ):
+            missing = "battery level" if soc is None else "charge limit"
+            return self._plain(
+                "unknown_battery",
+                f"Waiting briefly for the car {missing}",
+                control=True,
+                battery_warning=self._soc_warning() or self._limit_warning(),
+            )
         decision = await self._async_decide(data, now, needed, known)
         return self._publish(data, now, power, soc, target, needed, decision, idle)
 
+    def _can_wait_for_first_report(self, data: dict[str, Any], now: datetime) -> bool:
+        """Hold a paid start for a missing reading when ready time is not close."""
+        if (
+            self._plugged_at is None
+            or self.ready_at is None
+            or self._charging
+            or self._elsewhere()
+            or self.ready_at - now <= _FIRST_REPORT_DEADLINE_MARGIN
+            or now >= self._plugged_at + _WAIT_FOR_FIRST_REPORT
+        ):
+            return False
+        prices = self._price_slots(data, now, self.ready_at)
+        return not (prices[0][3] and prices[0][2] <= 0)
+
     def _needed(self, soc: float | None, target: float | None) -> float:
         """Return the energy still to charge, at the charger meter."""
-        if soc is not None and target is not None:
+        if soc is not None and (
+            target is not None
+            or self._coordinator.config.get(CONF_CAR_READY_LIMIT_ENTITY)
+        ):
             # A counted level may be off by some percent: the car itself stops.
-            return max(0.5, (target - soc) * self.kwh_per_percent)
+            return max(0.5, ((target or _UNKNOWN_LIMIT) - soc) * self.kwh_per_percent)
+        # Without a limit sensor, retain the original fallback energy budget.
         goal = (target or _UNKNOWN_LIMIT) - _UNKNOWN_SOC
         delivered = self._counter - self._counter_at_plug
         return max(0.5, goal * self.kwh_per_percent - delivered)
@@ -650,6 +743,8 @@ class CarReadyPlanner:
             self._limit,
             known,
             helps,
+            # Use revised values at the next slot boundary; don't switch the
+            # charger in response to every value revision within a slot.
             sum(is_known for *_, is_known in prices),
         )
         if self._decision is not None and key == self._decision_key:
@@ -831,6 +926,24 @@ class CarReadyPlanner:
 
         late = decision["late"] and (expected is None or expected < target - 1)
         late = late or now >= self.ready_at
+        warning = self._soc_warning() if soc is None else None
+        if soc is not None:
+            if self._report.get("ha_time"):
+                warning = (
+                    "Car report time invalid; using Home Assistant's level update time"
+                )
+            elif now - self._report["at"] > _REPORT_SILENCE:
+                warning = (
+                    "No new battery level for over six hours; counting charger energy"
+                )
+            elif self._before_plug():
+                warning = (
+                    "Using a recent level from before plug-in until the car reports"
+                )
+        limit_warning = self._limit_warning()
+        if target is None:
+            limit_warning = f"Car charge limit unknown; assuming {_UNKNOWN_LIMIT:g}%"
+        warning = "; ".join(text for text in (limit_warning, warning) if text) or None
         blocked = self._blocked(now, windows)
         if blocked:
             state, reason = "blocked", blocked
@@ -838,9 +951,7 @@ class CarReadyPlanner:
             state, reason = "blocked", "Charging is allowed, but the car takes no power"
         elif soc is None or target is None:
             state = "unknown_battery"
-            reason = "Battery level unknown: charging early to be safe"
-            if self._elsewhere():
-                reason = "Another car is connected: battery level unknown"
+            reason = warning or "Battery level unknown"
         elif late:
             state = "late"
             reason = f"Not enough time: about {expected:.0f}% at {ready}"
@@ -863,6 +974,8 @@ class CarReadyPlanner:
             state,
             reason,
             control=True,
+            battery_warning=warning,
+            target_soc=target if target is not None else _UNKNOWN_LIMIT,
             charge=charge,
             battery_help_w=help_w,
             slots={

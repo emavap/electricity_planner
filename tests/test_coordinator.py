@@ -1072,6 +1072,28 @@ def _freeze_time(monkeypatch, base_time):
     )
 
 
+async def test_live_numeric_price_from_an_old_slot_uses_published_price(
+    fake_hass, monkeypatch
+):
+    start = datetime(2026, 1, 14, 20, tzinfo=timezone.utc)
+    now = start + timedelta(minutes=5)
+    _freeze_time(monkeypatch, now)
+    config = {**_base_config(), "nordpool_config_entry": "market"}
+    entry = MockConfigEntry(domain=DOMAIN, data=config)
+    coordinator = ElectricityPlannerCoordinator(fake_hass, entry)
+    published = {"area": [_make_price_interval(start, 440.0)]}
+    coordinator._fetch_nordpool_prices = AsyncMock(side_effect=[published, None] * 2)
+    fake_hass.states.set("sensor.current_price", "0.06")
+    sensor = fake_hass.states.get("sensor.current_price")
+    sensor.last_reported = start - timedelta(seconds=1)
+    stale = await coordinator._fetch_all_data()
+    assert stale["current_price"] == pytest.approx(0.44)
+
+    sensor.last_reported = start
+    fresh = await coordinator._fetch_all_data()
+    assert fresh["current_price"] == pytest.approx(0.06)
+
+
 def _seed_energy_ledger(
     coordinator, battery_details, origin=EnergyOrigin.SOLAR, buy_cost=None
 ):

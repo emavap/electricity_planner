@@ -488,6 +488,7 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
             "battery_entities",
             "power_entities",
             "optional_entities",
+            "car_entities",
         ]:
             category = entity_status.get(category_name, {})
             for name, status in category.items():
@@ -516,6 +517,7 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
         attributes["battery_entities"] = entity_status.get("battery_entities", {})
         attributes["power_entities"] = entity_status.get("power_entities", {})
         attributes["optional_entities"] = entity_status.get("optional_entities", {})
+        attributes["car_entities"] = entity_status.get("car_entities", {})
 
         return attributes
 
@@ -575,6 +577,7 @@ class CarReadyPlanSensor(ElectricityPlannerSensorBase):
         "target_soc",
         "battery_soc",
         "battery_age_min",
+        "battery_warning",
         "needed_kwh",
         "planned_windows",
         "next_start",
@@ -585,7 +588,11 @@ class CarReadyPlanSensor(ElectricityPlannerSensorBase):
         "reason",
     )
     # These change with every reading; the state and its reason are kept.
-    _unrecorded_attributes = frozenset(_ATTRIBUTES) - {"reason", "ready_at"}
+    _unrecorded_attributes = frozenset(_ATTRIBUTES) - {
+        "reason",
+        "ready_at",
+        "battery_warning",
+    }
 
     _suffix = "car_ready_plan"
     _attr_name = "Car Ready Plan"

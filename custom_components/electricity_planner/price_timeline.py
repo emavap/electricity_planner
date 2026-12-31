@@ -204,19 +204,19 @@ class PriceTimelineBuilder:
             key, lambda: self.parse_intervals(prices_today, prices_tomorrow, now, price)
         )
 
-    def published_price(
+    def published_slot(
         self,
         prices_today: dict[str, Any] | None,
         prices_tomorrow: dict[str, Any] | None,
-    ) -> float | None:
-        """Return the raw Nord Pool price (€/kWh) of the present slot."""
+    ) -> PriceInterval | None:
+        """Return the present published slot with its raw price (€/kWh)."""
+        if not prices_today and not prices_tomorrow:
+            return None
         now = dt_util.utcnow()
         slots = self.parse_intervals(
             prices_today, prices_tomorrow, now, lambda _slot, price, _start: price
         )
-        return next(
-            (slot.price for slot in slots if slot.start <= now < slot.end), None
-        )
+        return next((slot for slot in slots if slot.start <= now < slot.end), None)
 
     def _transport(
         self,

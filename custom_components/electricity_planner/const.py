@@ -349,7 +349,7 @@ MAX_POWER_VALIDATION_W = (
 )
 MAX_CAR_POWER_VALIDATION_W = 22000  # Maximum reasonable car charging power
 
-INTEGRATION_VERSION = "6.11.1"
+INTEGRATION_VERSION = "6.11.2"
 
 # The price limit at which the running car charge started, in the update data.
 CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"
