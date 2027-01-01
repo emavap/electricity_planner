@@ -20,7 +20,6 @@ from .batteries import main_battery, main_battery_capacity, main_battery_level
 from .const import (
     CONF_CURRENT_PRICE_ENTITY,
     CONF_HOUSE_CONSUMPTION_ENTITY,
-    CONF_MAX_BATTERY_POWER,
     CONF_MIN_SOC_THRESHOLD,
     CONF_PHASE_CONSUMPTION_ENTITY,
     CONF_SMART_CHARGE_EFFICIENCY,
@@ -34,7 +33,6 @@ from .const import (
     CONF_SMART_CHARGE_WEAR_COST,
     CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
     CONF_SOLAR_FORECAST_TODAY_ENTITY,
-    DEFAULT_MAX_BATTERY_POWER,
     DEFAULT_MIN_SOC,
     PHASE_MODE_THREE,
     SMART_CHARGE_DEFAULTS,
@@ -42,7 +40,7 @@ from .const import (
 )
 from .convert import finite_number
 from .helpers import is_in_month_peak_transition_window
-from .prices import BuyPrice
+from .site import site_from_config
 from .smart_charge_optimizer import (
     SmartChargeParams,
     SmartChargeSlot,
@@ -334,12 +332,7 @@ class SmartChargingPlanner:
         )
         car_kw = max(0.0, finite_number(data.get("car_charging_power")) or 0.0) / 1000
         max_charge_kw = (
-            float(
-                coordinator.config.get(
-                    CONF_MAX_BATTERY_POWER, DEFAULT_MAX_BATTERY_POWER
-                )
-            )
-            / 1000
+            float(site_from_config(coordinator.config).main.max_battery_power) / 1000
         )
         room = min(max_charge_kw, grid_limit / 1000 - car_kw) - _CHARGE_ROOM_KW
         load_now = min(live_load / 1000, max(profile(now), room))
@@ -624,7 +617,7 @@ class SmartChargingPlanner:
         config = coordinator.config
         days = self.setting(CONF_SMART_CHARGE_HISTORY_DAYS)
         start = now - timedelta(days=days)
-        buy = BuyPrice.from_config(config)
+        contracts = site_from_config(config).main.contracts
         lookup = data.get("transport_cost_lookup")
         rows = self._statistics.get(config.get(CONF_CURRENT_PRICE_ENTITY) or "", [])
         prices = []
@@ -636,7 +629,9 @@ class SmartChargingPlanner:
             )
             if transport is None:
                 transport = finite_number(data.get("transport_cost")) or 0.0
-            prices.append(buy.all_in(raw, transport))
+            price = contracts.buy_price(raw, transport, hour)
+            if price is not None:
+                prices.append(price)
         if len(prices) < days * 24 * _MIN_HISTORY_COVERAGE:
             return None
         return median(prices)

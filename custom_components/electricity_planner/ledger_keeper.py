@@ -25,9 +25,9 @@ from .const import (
     DEFAULT_PRICE_ADJUSTMENT_MULTIPLIER,
     DEFAULT_PRICE_ADJUSTMENT_OFFSET,
 )
+from .contracts import DynamicPrice
 from .energy_ledger import BatteryEnergyLedger, EnergyOrigin
 from .grid_signs import sensor_grid_import_w
-from .prices import BuyPrice
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -565,9 +565,10 @@ class LedgerKeeper:
             or buy_vat_multiplier is None
         ):
             return None
-        all_in = BuyPrice(multiplier, offset, buy_vat_multiplier).all_in(
-            float(raw_price), transport_cost
+        energy = DynamicPrice(multiplier, offset).energy(
+            float(raw_price), dt_util.utcnow()
         )
+        all_in = (energy + transport_cost) * buy_vat_multiplier
         return all_in if isfinite(all_in) else None
 
     def _record_ledger_charge_intent(

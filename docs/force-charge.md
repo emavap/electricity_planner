@@ -13,10 +13,19 @@ Charge now, at any price. The import limit, the month peak, the connection setti
 ## Car
 - Charges until its own limit, until it is unplugged, until a given end time, or until **Stop**.
 - Its own limit: the car took no power for 10 minutes and its reported level is at most 5 % below the limit. Level unknown: 30 minutes without power.
-  A stop does not count while `input_number.car_guard_limit_w` (an optional breaker guard outside the planner) is 0 or higher.
+  A stop does not count while the **Breaker guard for the car** (an optional entity of something outside the planner, chosen on the settings page of the car) is 0 or higher.
 - No car plugged in: the force ends 12 hours after its start.
 - When the battery is forced and the car charges, forced or by itself, each gets half of the grid power that the house leaves. What one does not take goes to the other. Only a car that charges for **Ready by** goes first; the page says so.
 - The planner only allows it. An automation must also switch the charger on: use `binary_sensor.<name>_car_force_charge`.
+
+### The breaker guard setting
+| Setting | What counts |
+|---|---|
+| An entity is chosen | that entity and no other |
+| Cleared | no guard |
+| Never stored: an installation of 6.11 or older | `input_number.car_guard_limit_w`, as before, also when it appears after the start |
+
+That entity ID is only a compatibility alias for installations that already used it. It is not a default: a new planner stores the setting empty and never looks for it.
 
 ## Entities
 | Entity | Meaning |

@@ -91,6 +91,8 @@ ENTITY_MAP_RETRY_DELAY_SECONDS = 10
 ENTITY_MAP_MAX_RETRIES = 6
 
 PENDING_SET_KEY = "dashboard_pending"
+LOCK_KEY = "dashboard_lock"
+URLS_KEY = "dashboard_urls"
 ENTITY_MAP_RETRY_COUNTS_KEY = "dashboard_entity_map_retry_counts"
 ENTITY_MAP_RETRY_HANDLES_KEY = "dashboard_entity_map_retry_handles"
 
@@ -195,6 +197,10 @@ ENTITY_REFERENCES: tuple[EntityReference, ...] = (
         "data_unavailable_duration",
     ),
     EntityReference(
+        "sensor.electricity_planner_diagnostics_monitoring_buy_vat_multiplier",
+        "buy_vat_multiplier",
+    ),
+    EntityReference(
         "sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price",
         "feedin_price",
     ),
@@ -283,7 +289,16 @@ class DashboardHandles:
 
 
 async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
-    """Create or update the managed dashboard for the given config entry."""
+    """Create or update the managed dashboard for the given config entry.
+
+    One at a time: each run reads the list of all dashboards and writes it back.
+    """
+    async with hass.data.setdefault(DOMAIN, {}).setdefault(LOCK_KEY, asyncio.Lock()):
+        await _async_write_dashboard(hass, entry)
+
+
+async def _async_write_dashboard(hass: HomeAssistant, entry) -> None:
+    """Build the dashboard and store it."""
     _LOGGER.info(
         "Starting dashboard creation for entry: %s (title: %s)",
         entry.entry_id,
@@ -353,7 +368,8 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
         "Dashboard template loaded successfully (%d chars)", len(template_text)
     )
 
-    url_path = _dashboard_url_path(entry)
+    url_path = _dashboard_url_path(entry, hass, handles.dashboards)
+    hass.data.setdefault(DOMAIN, {}).setdefault(URLS_KEY, {})[entry.entry_id] = url_path
     replacements = _build_replacements(entry, entity_map)
     replacements[URL_PLACEHOLDER] = url_path
     replacements[ENTRY_PLACEHOLDER] = entry.entry_id
@@ -487,6 +503,7 @@ async def async_setup_or_update_dashboard(hass: HomeAssistant, entry) -> None:
         return
 
     _LOGGER.info("Dashboard record created successfully, storage: %s", type(storage))
+    await _write_dashboard_list(handles.collection)
 
     _LOGGER.debug("Saving dashboard configuration...")
     await _save_dashboard(storage, dashboard_config)
@@ -503,7 +520,8 @@ async def async_remove_dashboard(hass: HomeAssistant, entry) -> None:
     # Ensure delayed dashboard retries don't resurrect dashboards after unload.
     _clear_entity_map_retry_state(hass, entry.entry_id)
 
-    url_path = _dashboard_url_path(entry)
+    urls = (hass.data.get(DOMAIN) or {}).get(URLS_KEY, {})
+    url_path = urls.pop(entry.entry_id, None) or _dashboard_url_path(entry, hass)
     _unregister_dashboard_panel(hass, url_path)
 
     handles = _get_lovelace_handles(hass)
@@ -539,6 +557,18 @@ async def async_remove_dashboard(hass: HomeAssistant, entry) -> None:
         await handles.collection.async_delete_item(item_id)
     except (vol.Invalid, HomeAssistantError) as error:
         _LOGGER.debug("Unable to delete dashboard %s: %s", url_path, error)
+
+
+async def _write_dashboard_list(collection: Any) -> None:
+    """Write the list of dashboards now, not in some seconds.
+
+    The next run reads it from storage; a late write of this one would also undo
+    what that run added.
+    """
+    store = getattr(collection, "store", None)
+    data = getattr(collection, "_data_to_save", None)
+    if store is not None and data is not None:
+        await store.async_save(data())
 
 
 async def _ensure_dashboard_record(
@@ -965,13 +995,26 @@ def _find_unresolved_placeholders(
     return unresolved
 
 
-def _dashboard_url_path(entry) -> str:
-    """Return a deterministic dashboard URL path for the entry."""
-    slug = slugify(entry.title or "")
-    if not slug:
-        slug = "planner"
-    suffix = entry.entry_id[:6]
-    return f"electricity-planner-{slug}-{suffix}"
+def _dashboard_url_path(entry, hass: HomeAssistant | None = None, present=()) -> str:
+    """Return a deterministic dashboard URL path for the entry.
+
+    The start of an entry id is the time it was made, so two planners with the
+    same title, added within minutes, would share a path. The later one then takes
+    the end of its id, and keeps it when the first is removed.
+    """
+    slug = slugify(entry.title or "") or "planner"
+    path = f"electricity-planner-{slug}-{entry.entry_id[:6]}"
+    if getattr(hass, "config_entries", None) is None:
+        return path
+    other = f"electricity-planner-{slug}-{entry.entry_id[-6:].lower()}"
+    if other in present:
+        return other
+    for item in hass.config_entries.async_entries(DOMAIN):
+        if item.entry_id == entry.entry_id:
+            break
+        if _dashboard_url_path(item) == path:
+            return other
+    return path
 
 
 def _entry_phase_mode(entry) -> str:

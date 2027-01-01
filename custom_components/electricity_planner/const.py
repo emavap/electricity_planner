@@ -30,6 +30,11 @@ CONF_BATTERY_PHASE_ASSIGNMENTS = "battery_phase_assignments"
 CONF_SOLAR_PRODUCTION_ENTITY = "solar_production_entity"
 CONF_HOUSE_CONSUMPTION_ENTITY = "house_consumption_entity"
 CONF_CAR_CHARGING_POWER_ENTITY = "car_charging_power_entity"
+CONF_CAR_GUARD_ENTITY = "car_guard_entity"
+# Only a compatibility alias: up to 6.11 the planner read this helper without a setting.
+# It counts only for an installation that has never stored the setting. A new planner
+# stores it empty, so this is never a default.
+LEGACY_CAR_GUARD_ENTITY = "input_number.car_guard_limit_w"
 CONF_MONTHLY_GRID_PEAK_ENTITY = "monthly_grid_peak_entity"
 CONF_TRANSPORT_COST_ENTITY = "transport_cost_entity"  # Legacy — kept for migration
 CONF_GRID_POWER_ENTITY = "grid_power_entity"
@@ -349,7 +354,23 @@ MAX_POWER_VALIDATION_W = (
 )
 MAX_CAR_POWER_VALIDATION_W = 22000  # Maximum reasonable car charging power
 
-INTEGRATION_VERSION = "6.11.2"
+# More grid connections on the same battery; the first one is in the settings above.
+CONF_EXTRA_CONNECTIONS = "extra_connections"
+
+# The battery that they share; only used with an inverter on an extra connection.
+CONF_SHARED_BATTERY = "shared_battery"
+
+# Batteries behind the meter of one connection, not on the shared one.
+CONF_PRIVATE_BATTERIES = "private_batteries"
+
+# An input that has not reported for too long counts as missing. Off: only named.
+CONF_OLD_INPUTS_ARE_MISSING = "old_inputs_are_missing"
+
+# Locked: no second grid connection can be set up, and one that is stored is kept but not
+# used. Read in connections.settings_in_use and for the settings pages, nowhere else.
+MORE_CONNECTIONS_LOCKED = True
+
+INTEGRATION_VERSION = "7.0.0"
 
 # The price limit at which the running car charge started, in the update data.
 CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"

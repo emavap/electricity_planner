@@ -20,13 +20,12 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
-    CONF_MAX_GRID_POWER,
     CONF_NEGATIVE_BUY_THRESHOLD,
     DEFAULT_ARBITRAGE_MODE_DEADLINE_HOUR,
-    DEFAULT_MAX_GRID_POWER,
     DEFAULT_NEGATIVE_BUY_THRESHOLD,
 )
 from .helpers import coerce_integral_range, resolve_local_deadline
+from .site import site_from_config
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -110,9 +109,7 @@ class NegativeBuyPlanner:
             battery_headroom_kwh += capacity * max(0.0, 100.0 - soc) / 100.0
 
         plan["required_energy_kwh"] = round(battery_headroom_kwh, 3)
-        max_grid_power = int(
-            coordinator.config.get(CONF_MAX_GRID_POWER, DEFAULT_MAX_GRID_POWER)
-        )
+        max_grid_power = int(site_from_config(coordinator.config).main.max_grid_power)
         import_power_cap = max_grid_power
         plan["configured_import_cap_w"] = import_power_cap
         if import_power_cap <= 0:

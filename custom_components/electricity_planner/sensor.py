@@ -27,6 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
+from .connection_sensors import connection_sensors
 from .const import (
     CONF_BASE_GRID_SETPOINT,
     CONF_BUY_VAT_MULTIPLIER,
@@ -74,7 +75,7 @@ from .helpers import (
     is_in_month_peak_transition_window,
     parse_datetime_cached,
 )
-from .prices import BuyPrice
+from .site import site_from_config
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ async def async_setup_entry(
 
     entities = automation_entities + diagnostic_entities
     entities.append(ForceChargeSensor(coordinator, entry))
+    entities.extend(connection_sensors(coordinator, entry))
 
     async_add_entities(entities, False)
 
@@ -518,6 +520,8 @@ class EntityStatusSensor(ElectricityPlannerSensorBase):
         attributes["power_entities"] = entity_status.get("power_entities", {})
         attributes["optional_entities"] = entity_status.get("optional_entities", {})
         attributes["car_entities"] = entity_status.get("car_entities", {})
+        if old := entity_status.get("old_inputs"):
+            attributes["old_inputs"] = old
 
         return attributes
 
@@ -1650,12 +1654,20 @@ class NordPoolPricesSensor(ElectricityPlannerSensorBase):
         if transport is None:
             transport = 0.0
 
-        buy = BuyPrice.from_config(self.coordinator.config)
-        vat = optional_float(buy.vat)
-        buy = replace(buy, vat=DEFAULT_BUY_VAT_MULTIPLIER if vat is None else vat)
+        moment = dt_util.utcnow() if start is None else dt_util.as_utc(start)
+        contract = site_from_config(self.coordinator.config).main.contracts.at(moment)
+        if contract is None:
+            return None
+        vat = optional_float(contract.vat)
+        contract = replace(
+            contract, vat=DEFAULT_BUY_VAT_MULTIPLIER if vat is None else vat
+        )
+        paid = contract.buy_price(raw_price, transport, moment)
+        if paid is None:
+            return None
         return {
             "start": interval["start"],
-            "price": round(float(buy.all_in(raw_price, transport)), 6),
+            "price": round(float(paid), 6),
             "raw_price": round(float(raw_price), 6),
             "transport_cost": round(float(transport), 6),
         }

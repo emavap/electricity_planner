@@ -13,6 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
+from .connection_car_entities import ConnectionCarSwitch, car_entities
 from .const import (
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     CONF_SMART_CHARGE_ENABLED,
@@ -42,6 +43,7 @@ async def async_setup_entry(
         SmartChargingSwitch(coordinator, entry),
         CarReadyBySwitch(coordinator, entry),
         CarReadyUseBatterySwitch(coordinator, entry),
+        *car_entities(coordinator, entry, ConnectionCarSwitch),
     ]
 
     async_add_entities(entities)

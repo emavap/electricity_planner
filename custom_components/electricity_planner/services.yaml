@@ -9,7 +9,8 @@ set_manual_override:
       required: false
       example: "abcd1234efgh5678"
       selector:
-        text:
+        config_entry:
+          integration: electricity_planner
     target:
       name: Target
       description: Which manual override target to set (battery, car, both, charger_limit, or grid_setpoint)
@@ -83,7 +84,8 @@ clear_manual_override:
       required: false
       example: "abcd1234efgh5678"
       selector:
-        text:
+        config_entry:
+          integration: electricity_planner
     target:
       name: Target
       description: Which manual override target to clear. all clears battery/car/charger_limit/grid_setpoint.
@@ -109,7 +111,8 @@ start_force_charge:
       description: Target a specific Electricity Planner config entry when multiple are loaded
       required: false
       selector:
-        text:
+        config_entry:
+          integration: electricity_planner
     target:
       name: Target
       description: What to charge
@@ -156,7 +159,8 @@ stop_force_charge:
       description: Target a specific Electricity Planner config entry when multiple are loaded
       required: false
       selector:
-        text:
+        config_entry:
+          integration: electricity_planner
     target:
       name: Target
       description: What to stop. all also ends typed charger and grid watts.

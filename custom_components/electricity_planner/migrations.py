@@ -53,6 +53,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_ARBITRAGE_MODE_DEADLINE_HOUR,
@@ -62,6 +63,7 @@ from .const import (
     CONF_BATTERY_CAPACITIES,
     CONF_BATTERY_PHASE_ASSIGNMENTS,
     CONF_BUY_VAT_MULTIPLIER,
+    CONF_CAR_GUARD_ENTITY,
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     CONF_DYNAMIC_THRESHOLD_CONFIDENCE,
     CONF_ENERGY_COST_GSC,
@@ -118,6 +120,7 @@ from .const import (
     DEFAULT_TRANSPORT_COST_DAY,
     DEFAULT_TRANSPORT_COST_NIGHT,
     DEFAULT_USE_DYNAMIC_THRESHOLD,
+    LEGACY_CAR_GUARD_ENTITY,
     PHASE_MODE_SINGLE,
 )
 from .helpers import coerce_integral_range
@@ -350,3 +353,33 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         _LOGGER.info("Migration to version %s complete", entry.version)
     return True
+
+
+def exists(hass: HomeAssistant, entity_id: str) -> bool:
+    """Return whether Home Assistant knows the entity, with or without a state."""
+    try:
+        # A helper may be registered before it has a state.
+        return (
+            hass.states.get(entity_id) is not None
+            or er.async_get(hass).async_get(entity_id) is not None
+        )
+    except (AttributeError, KeyError):
+        return False
+
+
+def keep_car_guard(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Write the breaker guard an installation already uses into its settings.
+
+    Within the present format, so an older version still reads them. A planner set
+    up since the setting exists has it stored, empty or not, and is left alone.
+    A helper that is not there yet is no answer: ``car_guard_entity`` looks again.
+    """
+    if CONF_CAR_GUARD_ENTITY in {**entry.data, **entry.options}:
+        return
+    entity_id = LEGACY_CAR_GUARD_ENTITY
+    if not exists(hass, entity_id):
+        return
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_CAR_GUARD_ENTITY: entity_id}
+    )
+    _LOGGER.info("The breaker guard %s is now a setting of the planner", entity_id)

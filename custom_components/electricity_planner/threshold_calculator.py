@@ -19,7 +19,7 @@ from .helpers import (
     parse_datetime_cached,
     resolve_local_deadline,
 )
-from .prices import BuyPrice
+from .site import site_from_config
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -133,7 +133,7 @@ class ThresholdCalculator:
         now: datetime,
     ) -> list[tuple[datetime, float]]:
         """Return (start, price paid) of every usable slot of the first area."""
-        buy = BuyPrice.from_config(self._coordinator.config)
+        contracts = site_from_config(self._coordinator.config).main.contracts
         slots = next(iter((price_map or {}).values()), None)
         result: list[tuple[datetime, float]] = []
         for slot in slots if isinstance(slots, list) else ():
@@ -145,7 +145,9 @@ class ThresholdCalculator:
                 transport = self._coordinator._resolve_transport_cost(
                     transport_lookup, start, reference_now=now
                 )
-                result.append((start, buy.all_in(price / 1000, transport or 0.0)))
+                paid = contracts.buy_price(price / 1000, transport or 0.0, start)
+                if paid is not None:
+                    result.append((start, paid))
             except Exception:
                 _LOGGER.warning("Price slot ignored: %s", slot, exc_info=True)
         return result

@@ -7,9 +7,14 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.const import CONF_NAME
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
+from homeassistant.util import slugify
 
+from . import const
+from .connection_flow import ConnectionPages
+from .connections import settings_to_save
 from .const import (
     CAR_READY_ENTITIES,
     CONF_ARBITRAGE_DEGRADATION_COST,
@@ -26,6 +31,7 @@ from .const import (
     CONF_BATTERY_SOC_ENTITIES,
     CONF_BUY_VAT_MULTIPLIER,
     CONF_CAR_CHARGING_POWER_ENTITY,
+    CONF_CAR_GUARD_ENTITY,
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     CONF_CAR_READY_KWH_PER_PERCENT,
     CONF_CAR_USE_BATTERY_ARBITRAGE,
@@ -61,6 +67,7 @@ from .const import (
     CONF_NEGATIVE_BUY_THRESHOLD,
     CONF_NEXT_PRICE_ENTITY,
     CONF_NORDPOOL_CONFIG_ENTRY,
+    CONF_OLD_INPUTS_ARE_MISSING,
     CONF_P1_TARIFF_ENTITY,
     CONF_PHASE_BATTERY_POWER_ENTITY,
     CONF_PHASE_CAR_ENTITY,
@@ -140,8 +147,13 @@ from .const import (
     PHASE_MODE_SINGLE,
     PHASE_MODE_THREE,
 )
+from .force_charge import car_guard_entity
 from .helpers import coerce_integral_range
-from .migrations import CURRENT_VERSION, derive_sunny_forecast_threshold_kwh
+from .migrations import (
+    CURRENT_VERSION,
+    derive_sunny_forecast_threshold_kwh,
+    exists,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -678,22 +690,43 @@ class ConfigFlow(_PlannerSteps, config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self.data: dict[str, Any] = {}
+        self._title = "Electricity Planner"
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle the initial step - topology selection."""
-        if user_input is not None:
+        """Handle the initial step - topology selection.
+
+        A second planner also gets a name: its entity ids are made from it.
+        """
+        taken = {slugify(entry.title) for entry in self._async_current_entries()}
+        free, number = "Electricity Planner", 1
+        while slugify(free) in taken:
+            number += 1
+            free = f"Electricity Planner {number}"
+        errors: dict[str, str] = {}
+        name = free
+        if user_input is not None and taken:
+            name = str(user_input.get(CONF_NAME, free)).strip()
+            if not slugify(name) or slugify(name) in taken:
+                errors[CONF_NAME] = "name_in_use"
+        if user_input is not None and not errors:
+            self._title = name
             self.data[CONF_PHASE_MODE] = user_input.get(
                 CONF_PHASE_MODE, PHASE_MODE_SINGLE
             )
             return await self.async_step_entities()
-        return self.async_show_form(
-            step_id="user", data_schema=self._phase_mode_schema()
-        )
+        schema = self._phase_mode_schema()
+        if taken:
+            schema = schema.extend({vol.Required(CONF_NAME, default=name): str})
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     async def _finish(self) -> FlowResult:
-        return self.async_create_entry(title="Electricity Planner", data=self.data)
+        # Stored empty: a new planner takes no helper over by itself.
+        self.data.setdefault(CONF_CAR_GUARD_ENTITY, None)
+        return self.async_create_entry(
+            title=self._title, data=settings_to_save(self.data)
+        )
 
     @staticmethod
     def async_get_options_flow(config_entry):
@@ -785,7 +818,7 @@ def validate_config_consistency(config: dict[str, Any]) -> list[str]:
     return errors
 
 
-class OptionsFlowHandler(_PlannerSteps, config_entries.OptionsFlow):
+class OptionsFlowHandler(ConnectionPages, _PlannerSteps, config_entries.OptionsFlow):
     """Handle options flow for Electricity Planner."""
 
     _safety_fields = _SAFETY_FIELDS
@@ -793,20 +826,41 @@ class OptionsFlowHandler(_PlannerSteps, config_entries.OptionsFlow):
     def __init__(self) -> None:
         """Initialize the options flow."""
         self.data: dict[str, Any] = {}
+        self._more_connections = False
+        # The entry itself, not a copy: what it holds at the save counts.
+        self._entry: Any = None
+        # Whether the form showed the breaker guard that is in use.
+        self._guard_shown = False
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Handle topology selection for options flow."""
+        self._entry = self.config_entry
         if not self.data:
             self.data = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
             self.data[CONF_PHASE_MODE] = user_input.get(
                 CONF_PHASE_MODE, PHASE_MODE_SINGLE
             )
+            self._more_connections = (
+                not const.MORE_CONNECTIONS_LOCKED
+                and user_input.get("more_connections") is True
+            )
+            if CONF_OLD_INPUTS_ARE_MISSING in user_input:
+                self.data[CONF_OLD_INPUTS_ARE_MISSING] = user_input[
+                    CONF_OLD_INPUTS_ARE_MISSING
+                ]
             return await self.async_step_entities()
+        old = self.data.get(CONF_OLD_INPUTS_ARE_MISSING) is True
+        more = {
+            vol.Optional("more_connections", default=False): _SWITCH,
+            vol.Optional(CONF_OLD_INPUTS_ARE_MISSING, default=old): _SWITCH,
+        }
+        if const.MORE_CONNECTIONS_LOCKED:
+            del more["more_connections"]
         return self.async_show_form(
-            step_id="init", data_schema=self._phase_mode_schema()
+            step_id="init", data_schema=self._phase_mode_schema().extend(more)
         )
 
     def _more_battery_fields(self) -> dict[Any, Any]:
@@ -826,6 +880,19 @@ class OptionsFlowHandler(_PlannerSteps, config_entries.OptionsFlow):
     async def _finish(self) -> FlowResult:
         return await self.async_step_car_ready()
 
+    def _guard_in_use(self) -> str | None:
+        """Return the breaker guard to show; the old helper only when it is there."""
+        entity_id = car_guard_entity(self.data)
+        known = CONF_CAR_GUARD_ENTITY in self.data
+        self._guard_shown = known or exists(self.hass, entity_id)
+        return entity_id if self._guard_shown else None
+
+    def _take_guard(self, entity_id: str | None) -> None:
+        """Store the choice. A field that was empty because the old helper is not there
+        yet, and is left empty, is no choice: then the planner keeps looking for it."""
+        if entity_id or self._guard_shown:
+            self.data[CONF_CAR_GUARD_ENTITY] = entity_id
+
     async def async_step_car_ready(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -834,10 +901,15 @@ class OptionsFlowHandler(_PlannerSteps, config_entries.OptionsFlow):
             # A cleared selector is missing from the input.
             for key in CAR_READY_ENTITIES:
                 self.data[key] = user_input.get(key) or None
+            self._take_guard(user_input.get(CONF_CAR_GUARD_ENTITY) or None)
             self.data[CONF_CAR_READY_KWH_PER_PERCENT] = user_input.get(
                 CONF_CAR_READY_KWH_PER_PERCENT, DEFAULT_CAR_READY_KWH_PER_PERCENT
             )
-            return self.async_create_entry(title="", data=self.data)
+            if self._more_connections:
+                return await self.async_step_connections()
+            return self.async_create_entry(
+                title="", data=settings_to_save(self.data, self._entry)
+            )
 
         fields: dict[Any, Any] = {
             vol.Optional(
@@ -851,4 +923,8 @@ class OptionsFlowHandler(_PlannerSteps, config_entries.OptionsFlow):
             _number(0.1, 2, 0.01, unit="kWh/%"),
         )
         fields.update(_value_fields(self.data, (kwh_per_percent,)))
+        guard = {"suggested_value": self._guard_in_use()}
+        fields[vol.Optional(CONF_CAR_GUARD_ENTITY, description=guard)] = _sensor(
+            domain=["input_number", "number", "sensor"]
+        )
         return self.async_show_form(step_id="car_ready", data_schema=vol.Schema(fields))

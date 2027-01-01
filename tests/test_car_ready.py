@@ -1093,6 +1093,120 @@ def test_restart_halfway_goes_on():
     assert at(world, 1, 7.5)["state"] == "done"
 
 
+# -- prices that come later than the restart ---------------------------------------------
+
+
+def restart_without_prices(prices_after):
+    """Restart; the price lists come after this many seconds, or never (None)."""
+
+    async def action(world, coordinator):
+        await restart()(world, coordinator)
+        fetch = coordinator._fetch_nordpool_prices
+        began = dt_util.utcnow()
+
+        async def late(entry, day):
+            waited = (dt_util.utcnow() - began).total_seconds()
+            if prices_after is None or waited < prices_after:
+                return None
+            return await fetch(entry, day)
+
+        coordinator._fetch_nordpool_prices = late
+
+    return action
+
+
+def restarted_evening(prices_after, *, step=10, minutes=60, soc=70.0, ready=None):
+    """Plug in at 21:00, restart at 21:07; the plan begins at 01:30."""
+    events = [(ts(0, 21) + 420, restart_without_prices(prices_after))]
+    if ready is not None:
+        events.insert(0, (ts(0, 21), set_ready(ready)))
+    world = cw.CarWorld(
+        soc=soc,
+        plugged=[(ts(0, 21), ts(2, 0))],
+        events=[(ts(0, 21), switch_on(False)), *events],
+    )
+    begin = ts(0, 21) - 60
+    drive(flat_site(night).finer(step), world, begin, ts(0, 21) + minutes * 60)
+    return world
+
+
+def set_ready(clock):
+    async def action(_world, coordinator):
+        await coordinator.car_ready.async_set_ready_time(clock)
+
+    return action
+
+
+def seconds_allowed(world):
+    """Seconds after the restart at which the car was allowed to charge."""
+    began = ts(0, 21) + 420
+    return [e["t"] - began for e in world.log if e["allowed"] and e["t"] >= began]
+
+
+@pytest.mark.parametrize("prices_after", [10, 120])
+def test_restart_waits_for_late_prices_and_keeps_the_plan(prices_after):
+    world = restarted_evening(prices_after)
+    assert seconds_allowed(world) == []
+    waiting = at(world, 0, 21 + 421 / 3600)
+    assert waiting["state"] == "waiting" and "prices" in waiting["reason"]
+    before, after = at(world, 0, 21.1), at(world, 0, 21.5)
+    assert after["planned_windows"] == before["planned_windows"]
+    assert after["reason"].startswith("Cheaper from 01:30")
+
+
+def test_restart_without_prices_starts_after_five_minutes():
+    world = restarted_evening(None)
+    on = seconds_allowed(world)
+    assert 300 <= on[0] <= 310
+    assert at(world, 0, 21.5)["reason"].startswith("No prices known: charging now")
+
+
+def test_restart_with_a_tight_deadline_starts_at_once():
+    # 8 kWh at about 3 kW until 24:00 fits, but not five minutes later.
+    calm = restarted_evening(None, ready=time(23, 59), soc=80)
+    assert seconds_allowed(calm)[0] >= 300
+    tight = restarted_evening(None, ready=time(23, 59), soc=79.4, minutes=20)
+    assert seconds_allowed(tight)[0] == 0
+
+
+def test_a_start_without_prices_is_judged_again_when_they_come():
+    world = restarted_evening(420)
+    on = seconds_allowed(world)
+    assert 300 <= on[0] <= 310 and on[-1] < 430
+    assert at(world, 0, 21.5)["reason"].startswith("Cheaper from 01:30")
+
+
+def test_judged_again_does_not_delay_a_planned_start_minutes_later():
+    """The minimum pause must not follow a run that should not have begun."""
+    site = flat_site(lambda m: 0.05 if (m.hour, m.minute) >= (21, 30) else 0.20)
+    world = cw.CarWorld(
+        soc=80,
+        plugged=[(ts(0, 21), ts(2, 0))],
+        events=[
+            (ts(0, 21), switch_on(False)),
+            (ts(0, 21) + 420, restart_without_prices(420)),
+        ],
+    )
+    drive(site.finer(10), world, ts(0, 21) - 60, ts(0, 22))
+    assert not at(world, 0, 21.4)["allowed"]
+    assert at(world, 0, 21.51)["allowed"]
+
+
+def test_restart_without_prices_goes_on_with_a_running_charge():
+    world, _ = evening(events=[(ts(1, 3), restart_without_prices(600))])
+    calm, _ = evening()
+    assert [e["allowed"] for e in world.log] == [e["allowed"] for e in calm.log]
+
+
+def test_a_start_without_prices_is_remembered_over_a_second_restart():
+    planner = CarReadyPlanner(SimpleNamespace())
+    assert "blind_start" not in planner._as_dict()
+    planner._blind_start = planner._charging = True
+    again = CarReadyPlanner(SimpleNamespace())
+    again._restore(planner._as_dict())
+    assert again._blind_start
+
+
 # -- the charger does not follow -----------------------------------------------------------
 
 

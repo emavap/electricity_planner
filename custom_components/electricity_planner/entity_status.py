@@ -8,6 +8,7 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CAR_READY_ENTITIES,
@@ -23,6 +24,7 @@ from .const import (
     CONF_LOWEST_PRICE_ENTITY,
     CONF_MONTHLY_GRID_PEAK_ENTITY,
     CONF_NEXT_PRICE_ENTITY,
+    CONF_OLD_INPUTS_ARE_MISSING,
     CONF_P1_TARIFF_ENTITY,
     CONF_PHASE_BATTERY_POWER_ENTITY,
     CONF_PHASE_CAR_ENTITY,
@@ -38,6 +40,7 @@ from .const import (
     PHASE_MODE_THREE,
 )
 from .convert import finite_number
+from .input_ages import InputAges
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -65,6 +68,11 @@ class EntityStatusReporter:
     def __init__(self, coordinator: ElectricityPlannerCoordinator) -> None:
         self._coordinator = coordinator
         self._power_problems: dict[str, str] = {}
+
+    @property
+    def ages(self) -> InputAges:
+        """Return the ages of all inputs, with the settings of this moment."""
+        return InputAges(self._coordinator.hass, self._coordinator.config)
 
     def as_watts(
         self, entity_id: str | None, value: float | None, signed: bool
@@ -102,6 +110,12 @@ class EntityStatusReporter:
 
         state = self._coordinator.hass.states.get(entity_id)
         if not state or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return None
+
+        config = self._coordinator.config
+        if config.get(CONF_OLD_INPUTS_ARE_MISSING) is True and self.ages.too_old(
+            entity_id, dt_util.utcnow()
+        ):
             return None
 
         raw_value = str(state.state).strip()
@@ -295,7 +309,7 @@ class EntityStatusReporter:
             and e.get("status") in ("unavailable", "unknown", "missing")
         ]
 
-        return {
+        result = {
             "price_entities": price_entities,
             "battery_entities": battery_entities,
             "power_entities": power_entities,
@@ -309,3 +323,7 @@ class EntityStatusReporter:
                 "all_required_available": len(required_unavailable) == 0,
             },
         }
+        # Only when there is one, so that nothing changes while all is well.
+        if old := self.ages.old(dt_util.utcnow()):
+            result["old_inputs"] = old
+        return result

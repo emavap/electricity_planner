@@ -13,6 +13,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
+from .connection_sensors import remove_old_connection_sensors
+from .connections import settings_in_use
 from .const import (
     ATTR_ACTION,
     ATTR_CHARGER_LIMIT_OVERRIDE,
@@ -53,7 +55,7 @@ from .const import (
 )
 from .coordinator import ElectricityPlannerCoordinator
 from .dashboard import async_remove_dashboard, async_setup_or_update_dashboard
-from .migrations import CURRENT_VERSION, async_migrate_entry
+from .migrations import CURRENT_VERSION, async_migrate_entry, keep_car_guard
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -168,6 +170,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Perform migration if needed
     if entry.version < CURRENT_VERSION:
         await async_migrate_entry(hass, entry)
+    keep_car_guard(hass, entry)
 
     coordinator = ElectricityPlannerCoordinator(hass, entry)
     try:
@@ -188,6 +191,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _register_services_once(hass)
 
     _remove_old_entities(hass, entry)
+    remove_old_connection_sensors(hass, entry, coordinator.config)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_migrate_number_entity_ids(hass, entry)
     await _async_migrate_switch_entity_ids(hass, entry)
@@ -357,9 +361,7 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     # Check if only live-updatable options changed
     old_config = coordinator.config
-    new_options = dict(entry.data)
-    if entry.options:
-        new_options.update(entry.options)
+    new_options = settings_in_use(entry)
 
     # Find what changed
     changed_keys = set()

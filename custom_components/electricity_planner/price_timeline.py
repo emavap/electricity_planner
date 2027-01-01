@@ -13,10 +13,6 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    CONF_FEEDIN_ADJUSTMENT_MULTIPLIER,
-    CONF_FEEDIN_ADJUSTMENT_OFFSET,
-    DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER,
-    DEFAULT_FEEDIN_ADJUSTMENT_OFFSET,
     PRICE_INTERVAL_LOOKBACK_HOURS,
     PRICE_INTERVAL_MINUTES,
     PRICE_VALUE_MAX_EUR_MWH,
@@ -24,11 +20,10 @@ from .const import (
 )
 from .helpers import (
     PriceInterval,
-    apply_price_adjustment,
     extract_price_from_interval,
     parse_datetime_cached,
 )
-from .prices import BuyPrice
+from .site import site_from_config
 
 if TYPE_CHECKING:
     from .coordinator import ElectricityPlannerCoordinator
@@ -155,13 +150,13 @@ class PriceTimelineBuilder:
         now: datetime,
     ) -> list[PriceInterval]:
         """Return the slots from now on with the price paid."""
-        buy = BuyPrice.from_config(self._coordinator.config)
+        contracts = site_from_config(self._coordinator.config).main.contracts
 
-        def price(_slot: dict[str, Any], raw: float, start: datetime) -> float:
+        def price(_slot: dict[str, Any], raw: float, start: datetime) -> float | None:
             transport = self._transport(
                 transport_lookup, current_transport_cost, start, now
             )
-            return buy.all_in(raw, transport)
+            return contracts.buy_price(raw, transport, start)
 
         key = (
             id(prices_today),
@@ -169,7 +164,7 @@ class PriceTimelineBuilder:
             id(transport_lookup),
             current_transport_cost,
             now.replace(microsecond=0),
-            buy,
+            contracts,
         )
         return self._once(
             key, lambda: self.parse_intervals(prices_today, prices_tomorrow, now, price)
@@ -182,23 +177,17 @@ class PriceTimelineBuilder:
         now: datetime,
     ) -> list[PriceInterval]:
         """Return the slots from now on with the price for selling."""
-        config = self._coordinator.config
-        multiplier = config.get(
-            CONF_FEEDIN_ADJUSTMENT_MULTIPLIER, DEFAULT_FEEDIN_ADJUSTMENT_MULTIPLIER
-        )
-        offset = config.get(
-            CONF_FEEDIN_ADJUSTMENT_OFFSET, DEFAULT_FEEDIN_ADJUSTMENT_OFFSET
-        )
+        contracts = site_from_config(self._coordinator.config).main.contracts
 
-        def price(_slot: dict[str, Any], raw: float, _start: datetime) -> float | None:
-            return apply_price_adjustment(raw, multiplier, offset)
+        def price(_slot: dict[str, Any], raw: float, start: datetime) -> float | None:
+            return contracts.sell_price(raw, start)
 
         key = (
             id(prices_today),
             id(prices_tomorrow),
             now.replace(microsecond=0),
-            multiplier,
-            offset,
+            contracts,
+            "sell",
         )
         return self._once(
             key, lambda: self.parse_intervals(prices_today, prices_tomorrow, now, price)
@@ -247,7 +236,7 @@ class PriceTimelineBuilder:
         better.
         """
         now = now or dt_util.utcnow()
-        buy = BuyPrice.from_config(self._coordinator.config)
+        contracts = site_from_config(self._coordinator.config).main.contracts
         slots: list[dict[str, Any]] = []
         for today, price_map in ((True, prices_today), (False, prices_tomorrow)):
             for interval in _slots(price_map):
@@ -258,6 +247,9 @@ class PriceTimelineBuilder:
                 transport = self._transport(
                     transport_lookup, current_transport_cost, start, now
                 )
+                paid = contracts.buy_price(price / 1000, transport, start)
+                if paid is None:
+                    continue
                 end = _moment(interval, "end")
                 slots.append(
                     {
@@ -266,7 +258,7 @@ class PriceTimelineBuilder:
                         "end": end if end is not None and end > start else None,
                         "raw": price / 1000,
                         "transport": transport,
-                        "price": buy.all_in(price / 1000, transport),
+                        "price": paid,
                     }
                 )
         if not slots:

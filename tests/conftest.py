@@ -38,3 +38,11 @@ def _ha_frame_helper_stub(monkeypatch):
     """Make frame.report_usage a no-op for isolated unit tests."""
     monkeypatch.setattr(frame, "report_usage", lambda *a, **kw: None)
     yield
+
+
+@pytest.fixture
+def unlocked(monkeypatch):
+    """Open the lock on more grid connections, for the tests of that code."""
+    from custom_components.electricity_planner import const
+
+    monkeypatch.setattr(const, "MORE_CONNECTIONS_LOCKED", False)

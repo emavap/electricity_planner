@@ -222,8 +222,9 @@ def test_no_new_clock_escapes_the_simulation():
         for line in path.read_text().splitlines()
         if pattern.search(line.split("#", 1)[0])
     }
-    # Both clocks of strategies.py are simulated; dashboard.py is setup only.
-    assert found <= {"dashboard.py", "strategies.py"}
+    # Both clocks of strategies.py are simulated; dashboard.py is setup only. The clock of
+    # shared_plan.py only runs with a second connection, which the bench does not have.
+    assert found <= {"dashboard.py", "shared_plan.py", "strategies.py"}
 
 
 def test_negative_price_hours_are_used():

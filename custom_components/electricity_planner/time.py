@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
+from .connection_car_entities import ConnectionCarTime, car_entities
 from .const import DOMAIN
 from .coordinator import ElectricityPlannerCoordinator
 
@@ -22,7 +23,9 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the time entities."""
-    async_add_entities([CarReadyTime(hass.data[DOMAIN][entry.entry_id], entry)])
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    others = car_entities(coordinator, entry, ConnectionCarTime)
+    async_add_entities([CarReadyTime(coordinator, entry), *others])
 
 
 class CarReadyTime(CoordinatorEntity, TimeEntity):

@@ -68,6 +68,8 @@ _PRE_PLUG_REPORT_MAX_AGE = timedelta(minutes=30)
 # Give the first car report time to arrive before starting a paid fallback run.
 _WAIT_FOR_FIRST_REPORT = timedelta(minutes=15)
 _FIRST_REPORT_DEADLINE_MARGIN = timedelta(hours=3)
+# After a start of Home Assistant the prices can come later than the car.
+_WAIT_FOR_PRICES = timedelta(minutes=5)
 # Report age is informational; it does not invalidate a parked car's level.
 _REPORT_SILENCE = timedelta(hours=6)
 # Measured car power / allowed power: chargers work in whole amperes.
@@ -145,7 +147,10 @@ class CarReadyPlanner:
         self._charging = False
         self._changed_at: datetime | None = None
         self._drew_power = False
+        # The present run began only because no price was known.
+        self._blind_start = False
         # -- this process only
+        self._first_cycle: datetime | None = None
         self._last_cycle: datetime | None = None
         self._limit_available = False
         self._idle_since: datetime | None = None
@@ -183,6 +188,7 @@ class CarReadyPlanner:
             "charging": self._charging,
             "changed_at": iso(self._changed_at),
             "drew_power": self._drew_power,
+            **({"blind_start": True} if self._blind_start else {}),
         }
 
     async def async_load(self) -> None:
@@ -215,6 +221,7 @@ class CarReadyPlanner:
         self._connected = stored.get("connected") is True
         self._charging = stored.get("charging") is True
         self._drew_power = stored.get("drew_power") is True
+        self._blind_start = stored.get("blind_start") is True
         self._plugged_at = _when(stored.get("plugged_at"))
         self._unplugged_since = _when(stored.get("unplugged_since"))
         self._changed_at = _when(stored.get("changed_at"))
@@ -322,7 +329,7 @@ class CarReadyPlanner:
                 changed = _when(getattr(state, "last_changed", None))
                 self._plugged_at = min(changed or now, now)
                 self._counter_at_plug = self._counter
-                self._charging = self._drew_power = False
+                self._charging = self._drew_power = self._blind_start = False
                 self._changed_at = self._idle_since = None
                 self._result = self._decision = None
             return False
@@ -487,13 +494,14 @@ class CarReadyPlanner:
         self._result = {"state": state, "reason": reason}
         self.enabled = self.use_battery = False
         self.ready_at = None
-        self._charging = False
+        self._charging = self._blind_start = False
         self._decision = None
         self._dirty = True
         return self._plain(state, reason)
 
     async def _async_plan(self, data: dict[str, Any]) -> dict[str, Any]:
         now = dt_util.utcnow()
+        self._first_cycle = self._first_cycle or now
         power = finite_number(data.get("car_charging_power")) or 0.0
         previous_soc = self._soc()
         unplugged = self._follow_charger(now, power)
@@ -552,6 +560,13 @@ class CarReadyPlanner:
                 control=True,
                 battery_warning=self._soc_warning() or self._limit_warning(),
             )
+        if await self._can_wait_for_prices(data, now, needed, known):
+            return self._plain(
+                "waiting",
+                "Waiting briefly for the prices after a restart",
+                control=True,
+                battery_warning=self._soc_warning() or self._limit_warning(),
+            )
         decision = await self._async_decide(data, now, needed, known)
         return self._publish(data, now, power, soc, target, needed, decision, idle)
 
@@ -568,6 +583,31 @@ class CarReadyPlanner:
             return False
         prices = self._price_slots(data, now, self.ready_at)
         return not (prices[0][3] and prices[0][2] <= 0)
+
+    async def _can_wait_for_prices(
+        self, data: dict[str, Any], now: datetime, needed: float, known: bool
+    ) -> bool:
+        """Hold a new start just after a restart, when the prices are not there yet.
+
+        A run from before the restart goes on. Without enough time left after the
+        wait, counted with the grid alone, the car starts at once.
+        """
+        resume = (self._first_cycle or now) + _WAIT_FOR_PRICES
+        if self._charging or now >= resume or resume >= self.ready_at:
+            return False
+        prices = self._price_slots(data, resume, self.ready_at)
+        if self._prices:
+            return False
+        await self._coordinator._smart_charging_planner._async_refresh_statistics(now)
+        slots, _spare = self._car_slots(data, resume, prices)
+        return sum(s.grid_kwh for s in slots) >= self._time_needed(needed, known)
+
+    def _time_needed(self, needed: float, known: bool) -> float:
+        """Return the energy to reserve time for: the last percents go slower."""
+        if known and self._limit > _TAPER_SOC:
+            top = min(needed, (self._limit - _TAPER_SOC) * self.kwh_per_percent)
+            return needed + top * _TAPER_EXTRA
+        return needed
 
     def _needed(self, soc: float | None, target: float | None) -> float:
         """Return the energy still to charge, at the charger meter."""
@@ -736,6 +776,8 @@ class CarReadyPlanner:
         # After the chosen time only one thing remains: finish.
         until = now + timedelta(hours=12) if overdue else self.ready_at
         prices = self._price_slots(data, now, until)
+        # No price at all, not even yesterday's: nothing to choose by, so at once.
+        blind = not self._prices
         helps = self._battery_can_help(data, now)
         key = (
             prices[0][0],
@@ -743,6 +785,7 @@ class CarReadyPlanner:
             self._limit,
             known,
             helps,
+            blind,
             # Use revised values at the next slot boundary; don't switch the
             # charger in response to every value revision within a slot.
             sum(is_known for *_, is_known in prices),
@@ -751,12 +794,9 @@ class CarReadyPlanner:
             return self._decision
         await self._coordinator._smart_charging_planner._async_refresh_statistics(now)
         slots, spare = self._car_slots(data, now, prices)
-        time_needed = needed
-        if known and self._limit > _TAPER_SOC:
-            top = min(needed, (self._limit - _TAPER_SOC) * self.kwh_per_percent)
-            time_needed += top * _TAPER_EXTRA
-        # No price at all, not even yesterday's: nothing to choose by, so at once.
-        blind = not self._prices
+        time_needed = self._time_needed(needed, known)
+        # Prices are here: judge a run that began without them like a new start.
+        judge_again = self._charging and self._blind_start and not blind
         if overdue or blind:
             plan = self._everything(slots, time_needed)
         else:
@@ -765,13 +805,18 @@ class CarReadyPlanner:
                 lambda: plan_car(
                     slots,
                     time_needed,
-                    running=self._charging,
+                    running=self._charging and not judge_again,
                     battery_kwh=spare,
                     battery_value=value,
                 )
             )
         charge = plan.grid[0] + plan.battery[0] > 0
-        if charge != self._charging and self._changed_at and not plan.short_kwh:
+        if (
+            charge != self._charging
+            and self._changed_at
+            and not plan.short_kwh
+            and not judge_again
+        ):
             # The minimum time counts from the slot boundary.
             if now - self._changed_at < _MIN_RUN - timedelta(minutes=1):
                 charge = self._charging
@@ -800,6 +845,11 @@ class CarReadyPlanner:
         }
         if charge != self._charging:
             self._charging, self._changed_at, self._dirty = charge, now, True
+            self._blind_start = charge and blind
+            if judge_again:
+                self._changed_at = None  # the planned start may be minutes away
+        elif judge_again:
+            self._blind_start, self._dirty = False, True
         return self._decision
 
     @staticmethod

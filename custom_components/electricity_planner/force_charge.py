@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,7 @@ from .const import (
     CONF_BATTERY_CAPACITIES,
     CONF_BATTERY_SOC_ENTITIES,
     CONF_CAR_CHARGING_POWER_ENTITY,
+    CONF_CAR_GUARD_ENTITY,
     CONF_CAR_READY_CHARGER_ENTITY,
     CONF_CAR_READY_CONNECTED_ENTITY,
     CONF_CAR_READY_LIMIT_ENTITY,
@@ -40,6 +42,7 @@ from .const import (
     CONF_SMART_CHARGE_MAX_SOC,
     DEFAULT_MAX_SOC,
     DEFAULT_MIN_CAR_CHARGING_THRESHOLD,
+    LEGACY_CAR_GUARD_ENTITY,
 )
 
 if TYPE_CHECKING:
@@ -66,9 +69,6 @@ _CAR_IDLE_LEVEL_UNKNOWN_FOR = timedelta(minutes=30)
 _LEVEL_MARGIN = 5.0
 # A forced car that never came ends after this time, counted from the start.
 _MAX_WAIT_FOR_CAR = timedelta(hours=12)
-# Set by an optional breaker guard outside the planner: -1 is open, 0 or more takes
-# power away from the car. Without this entity there is no guard.
-_BREAKER_GUARD = "input_number.car_guard_limit_w"
 _MIN_MEASURED_W = 300.0
 # Both forced: import this far below the limit for this long means that the
 # battery does not take its half. The margin stays free, so that the battery
@@ -115,6 +115,17 @@ def number(value: Any) -> float | None:
 
 def _clock(moment: datetime) -> str:
     return dt_util.as_local(moment).strftime("%H:%M")
+
+
+def car_guard_entity(config: Mapping[str, Any]) -> str | None:
+    """Return the breaker guard outside the planner, None when there is none.
+
+    Never stored: an installation of before the setting, whose helper may appear at any
+    time. Stored empty: switched off. Stored: that one and no other.
+    """
+    if CONF_CAR_GUARD_ENTITY in config:
+        return config[CONF_CAR_GUARD_ENTITY] or None
+    return LEGACY_CAR_GUARD_ENTITY
 
 
 class ForceCharge:
@@ -425,7 +436,10 @@ class ForceCharge:
         # just below its limit goes on. Without power from the planner, with the
         # charger switched off or while the breaker guard holds the car back,
         # standing still proves nothing.
-        guard = self._coordinator.hass.states.get(_BREAKER_GUARD)
+        # Optional breaker guard outside the planner: below zero it is open, zero or
+        # more takes power away from the car.
+        entity = car_guard_entity(self._coordinator.config)
+        guard = self._coordinator.hass.states.get(entity) if entity else None
         guard_w = number(guard.state) if guard else None
         guarded = guard_w is not None and guard_w >= 0
         soc = number(self._state(CONF_CAR_READY_SOC_ENTITY))

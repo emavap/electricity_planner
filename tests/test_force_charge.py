@@ -485,6 +485,7 @@ def test_a_stop_by_the_breaker_guard_does_not_end_a_forced_car(soc):
         [(5, force("car")), (6, guard(-1, 6600.0)), (20, guard(0, 0.0))]
         + [(65, guard(-1, 6600.0))],
         car=_world(86, 90.0, 90.0, **soc),
+        config={"car_guard_entity": "input_number.car_guard_limit_w"},
     )
     assert forced(seen[64])["car_active"] is True
     assert seen[70]["car_charging_power"] > 1000

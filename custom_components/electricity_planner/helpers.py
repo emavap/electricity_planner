@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - Home Assistant test env provides pytz
     AmbiguousTimeError = NonExistentTimeError = ValueError
 
 from .const import (
+    DOMAIN,
     MONTH_PEAK_TRANSITION_LEAD_MINUTES,
     POWER_ALLOCATION_PRECISION,
     POWER_ALLOCATION_TOLERANCE,
@@ -648,3 +649,14 @@ def written_before(hass: Any, entity_id: str, moment: datetime) -> bool:
         state, "last_updated", None
     )
     return isinstance(written, datetime) and dt_util.as_utc(written) < moment
+
+
+def is_first_planner(hass: Any, entry: Any) -> bool:
+    """Return whether this is the first planner, which keeps the plain names."""
+    try:
+        entries = hass.config_entries.async_entries(DOMAIN)
+    except AttributeError:
+        return True
+    if not isinstance(entries, list) or not entries:
+        return True
+    return entries[0].entry_id == entry.entry_id

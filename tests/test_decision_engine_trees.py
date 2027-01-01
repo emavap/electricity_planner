@@ -21,6 +21,12 @@ from custom_components.electricity_planner.const import (
 from custom_components.electricity_planner.decision_engine import ChargingDecisionEngine
 
 
+@pytest.fixture(autouse=True)
+def _in_the_middle_of_a_month(freezer):
+    """The month peak does not count around a month change, whatever day it is now."""
+    freezer.move_to("2026-06-17 12:00:00+00:00")
+
+
 def _engine(config: dict[str, Any] | None = None) -> ChargingDecisionEngine:
     base_config = {
         CONF_MAX_GRID_POWER: 12000,

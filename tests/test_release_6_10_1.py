@@ -354,11 +354,20 @@ async def _ready_by(house, *, house_soc=60, **states):
     await house.coordinator.car_ready.async_set_enabled(True)
 
 
-async def test_ready_by_charges_at_once_without_any_price():
+async def _past_the_price_wait(house):
+    end = house.clock.now + timedelta(minutes=5)
+    while house.clock.now < end:
+        await house.cycles(1)
+
+
+async def test_ready_by_charges_without_any_price_after_a_short_wait():
     house = _House(plugged=True)
     with isolated_runtime(house.clock):
         await _ready_by(house)
-        await house.cycles(2)
+        for row in await house.cycles(2):  # just after a restart
+            assert not row["car_grid_charging"] and row["charger_limit"] == 0
+            assert "prices" in row["car_ready_plan"]["reason"]
+        await _past_the_price_wait(house)
         row = (await house.cycles(2, **{ENT.car: 3000}))[-1]
         assert row["car_grid_charging"] and row["car_grid_import_allowed"]
         assert 1400 <= row["charger_limit"] <= 3600
@@ -373,7 +382,7 @@ async def test_without_price_the_house_goes_before_the_car_at_the_reserve():
     house = _House(plugged=True)
     with isolated_runtime(house.clock):
         await _ready_by(house, house_soc=18, **{ENT.house: 1500})
-        await house.cycles(2)
+        await _past_the_price_wait(house)
         row = (await house.cycles(2, **{ENT.car: 2100}))[-1]
         assert row["charger_limit"] == 2100
         assert row["grid_setpoint"] == 3600

@@ -26,6 +26,8 @@ from .car_peak_limit import CarPeakLimit
 from .car_ready import CarReadyPlanner
 from .car_session import CarSession
 from .charging_window import ChargingWindowValidator
+from .connection_car import ConnectionCars
+from .connections import ConnectionWatcher, settings_in_use
 from .const import (
     CONF_BATTERY_LEVEL_CHECK_ENTITY,
     CONF_BATTERY_PHASE_ASSIGNMENTS,
@@ -77,6 +79,7 @@ from .forecast_summary import ForecastSummaryCalculator
 from .grid_feedback import GridFeedback
 from .helpers import (
     PriceInterval,
+    is_first_planner,
     written_before,
 )
 from .ledger_keeper import LedgerKeeper
@@ -87,6 +90,8 @@ from .nordpool_service import NordpoolService
 from .price_timeline import PriceTimelineBuilder
 from .readings import Readings
 from .runtime_modes import RuntimeModeManager
+from .shared_plan import SharedPlan
+from .site import site_from_config
 from .smart_charging import SmartChargingPlanner
 from .solar_forecast import SolarForecastService
 from .stored_file import UNREAD, ChoiceFile, StoredFile
@@ -110,10 +115,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         """Initialize the coordinator."""
         self.hass = hass
         self.entry = entry
-        merged_config: dict[str, Any] = dict(entry.data)
-        if entry.options:
-            merged_config.update(entry.options)
-        self.config = merged_config
+        self.config = settings_in_use(entry)
 
         self.phase_mode: str = self.config.get(CONF_PHASE_MODE, PHASE_MODE_SINGLE)
         self.phase_configs: dict[str, Any] = self.config.get(CONF_PHASES, {})
@@ -192,6 +194,9 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         self._smart_charging_planner = SmartChargingPlanner(self)
         self._car_ready_planner = CarReadyPlanner(self)
         self._explainer = PlanExplainer(self)
+        self.connection_watcher = ConnectionWatcher(self)
+        self.shared_plan = SharedPlan(self)
+        self.connection_cars = ConnectionCars(self)
         self._runtime_mode_manager = RuntimeModeManager(self)
 
         super().__init__(
@@ -261,14 +266,15 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         car.store = stored(
             StoredFile, "the car plan", _CAR_READY_STORE_VERSION, "car_ready"
         )
-        for load, file in (
+        files = [
             (modes.load_car_permissive_mode, modes.car_permissive_store),
             (modes.load_runtime_modes, modes.store),
             (overrides.load, overrides.store),
             (self._async_load_sessions, self._session_store),
             (ledger._async_load_energy_ledger, ledger._energy_ledger_store),
             (car.async_load, car.store),
-        ):
+        ]
+        for load, file in files:
             try:
                 await load()
             except Exception as err:
@@ -849,6 +855,12 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
             await self._check_data_availability(data)
             # Last: it only reads what was decided above.
             data["explanation"] = self._explainer.build(data)
+            if connections := self.connection_watcher.update(data):
+                data["connections"] = connections
+                if self.connection_cars.planners:
+                    data["connection_cars"] = self.connection_cars.start(data)
+                if self.shared_plan.wanted:
+                    data["shared_plan"] = self.shared_plan.start(data)
 
             return data
 
@@ -879,7 +891,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         data["phase_mode"] = self.phase_mode
         await self._readings.power(data)
         data["monthly_grid_peak"] = self.month_peak.settle(
-            await self._get_power(self.config.get(CONF_MONTHLY_GRID_PEAK_ENTITY))
+            await self._get_power(site_from_config(self.config).main.month_peak_entity)
         )
         await self._read_grid_power(data)
         await self._read_solar_forecast(data)
@@ -903,7 +915,7 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
         now = dt_util.utcnow()
         before = self.data or {}
         grid_power = await self._get_power(
-            self.config.get(CONF_GRID_POWER_ENTITY), signed=True
+            site_from_config(self.config).main.grid_power_entity, signed=True
         )
         data["grid_power"] = grid_power
         data["previous_grid_power"] = before.get("grid_power")
@@ -1247,7 +1259,11 @@ class ElectricityPlannerCoordinator(DataUpdateCoordinator):
     async def _send_notification(
         self, title: str, message: str, notification_id: str
     ) -> None:
-        """Send a persistent notification."""
+        """Send a persistent notification, apart from those of another planner."""
+        if not is_first_planner(self.hass, self.entry):
+            notification_id = f"{notification_id}_{self.entry.entry_id}"
+            title = title.removeprefix("Electricity Planner").lstrip(": ")
+            title = f"{self.entry.title}: {title}"
         try:
             await self.hass.services.async_call(
                 "persistent_notification",

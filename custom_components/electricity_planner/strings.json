@@ -5,10 +5,12 @@
                 "title": "System Topology",
                 "description": "Select the grid topology before providing entity bindings.",
                 "data": {
-                    "phase_mode": "Topology"
+                    "phase_mode": "Topology",
+                    "name": "Name of this planner"
                 },
                 "data_description": {
-                    "phase_mode": "Choose between single-phase or three-phase operation."
+                    "phase_mode": "Choose between single-phase or three-phase operation.",
+                    "name": "Asked from the second planner on; its entity names start with it."
                 }
             },
             "settings": {
@@ -453,6 +455,7 @@
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_config": "Invalid configuration",
+            "name_in_use": "Give this planner a name that no other planner has.",
             "unknown": "Unexpected error"
         },
         "abort": {
@@ -529,6 +532,9 @@
         }
     },
     "options": {
+        "abort": {
+            "not_available_yet": "This page is not available yet. Nothing was changed."
+        },
         "step": {
             "car_ready": {
                 "title": "Car ready by a time",
@@ -544,7 +550,8 @@
                     "car_ready_schedule_entity": "The car's own charging schedule",
                     "car_ready_schedule_start_entity": "Start of that schedule",
                     "car_ready_schedule_end_entity": "End of that schedule",
-                    "car_ready_kwh_per_percent": "Energy per battery percent"
+                    "car_ready_kwh_per_percent": "Energy per battery percent",
+                    "car_guard_entity": "Breaker guard for the car"
                 },
                 "data_description": {
                     "car_ready_connected_entity": "Needed. The charger's own sensor, not the one from the car's app",
@@ -557,7 +564,8 @@
                     "car_ready_schedule_entity": "When on, the car only charges during its own hours",
                     "car_ready_schedule_start_entity": "Time of day",
                     "car_ready_schedule_end_entity": "Time of day",
-                    "car_ready_kwh_per_percent": "kWh at the charger meter for 1 % of the car battery, losses included"
+                    "car_ready_kwh_per_percent": "kWh at the charger meter for 1 % of the car battery, losses included",
+                    "car_guard_entity": "Optional, for forced charging: below zero the guard is open, zero or more means it holds the car back. Empty: no guard"
                 }
             },
             "init": {
@@ -568,6 +576,7 @@
                         "name": "Topology",
                         "description": "Switch between single-phase and three-phase mode here. Existing single-phase bindings are kept so you can migrate gradually.",
                         "data": {
+                            "old_inputs_are_missing": "A sensor that is silent for too long counts as missing",
                             "phase_mode": "Topology"
                         },
                         "data_description": {

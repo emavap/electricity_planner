@@ -27,7 +27,7 @@ HA sensors (prices, PV, SOC, load, forecast)
 | ----------------- | ------------------------------------ | ----------------------------------------- |
 | Coordinator       | `coordinator.py`                     | Runs one update: read, decide, remember, publish |
 | Reading           | `readings.py`, `entity_status.py`, `solar_forecast.py`, `transport_cost.py`, `nordpool_service.py` | Sensors, forecast, prices |
-| Prices            | `prices.py`, `price_timeline.py`, `price_analysis.py`, `threshold_calculator.py`, `charging_window.py`, `forecast_summary.py` | One price formula, lists of slots, limits |
+| Prices            | `contracts.py`, `site.py`, `connections.py`, `connection_car.py`, `inputs.py`, `input_ages.py`, `month_index.py`, `shared_plan.py`, `joint_plan.py`, `site_plan.py`, `private_batteries.py`, `bank_account.py`, `bank_limits.py`, `load_forecast.py`, `price_timeline.py`, `price_analysis.py`, `threshold_calculator.py`, `charging_window.py`, `forecast_summary.py` | Contracts, lists of slots, limits |
 | Batteries         | `batteries.py`, `battery_analysis.py`, `battery_level_check.py` | Which battery is the main one, levels |
 | Between updates   | `battery_session.py`, `car_session.py`, `month_peak.py`, `grid_feedback.py`, `car_peak_limit.py`, `ledger_keeper.py` | What a running charge and the limits remember; stored for a restart |
 | Decision engine   | `decision_engine.py`                 | Orchestrates the rules, emits decisions   |

@@ -7,6 +7,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 
@@ -30,6 +31,8 @@ _EXPORT_KEYS = [
     "energy_ledger",
     "smart_charge_plan",
     "car_ready_plan",
+    "connections",
+    "shared_plan",
 ]
 
 
@@ -52,6 +55,13 @@ async def async_get_config_entry_diagnostics(
     ledger = getattr(coordinator, "ledger_keeper", None)
     if ledger is not None:
         diagnostics["energy_ledger"] = ledger.energy_ledger_diagnostics()
+
+    reporter = getattr(coordinator, "_entity_status_reporter", None)
+    if (ages := getattr(reporter, "ages", None)) is not None:
+        diagnostics["inputs"] = ages.report(dt_util.utcnow())
+    shared = getattr(coordinator, "shared_plan", None)
+    if shared is not None and shared.log:
+        diagnostics["shared_plan_log"] = list(shared.log)
 
     return {
         "config_entry": {
