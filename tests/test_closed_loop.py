@@ -224,7 +224,13 @@ def test_no_new_clock_escapes_the_simulation():
     }
     # Both clocks of strategies.py are simulated; dashboard.py is setup only. The clock of
     # shared_plan.py only runs with a second connection, which the bench does not have.
-    assert found <= {"dashboard.py", "shared_plan.py", "strategies.py"}
+    # That of shared_targets.py counts the safe time after a start, beside the planner.
+    assert found <= {
+        "dashboard.py",
+        "shared_plan.py",
+        "shared_targets.py",
+        "strategies.py",
+    }
 
 
 def test_negative_price_hours_are_used():

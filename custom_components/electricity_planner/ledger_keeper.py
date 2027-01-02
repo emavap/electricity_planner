@@ -6,6 +6,7 @@ stores it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from math import isfinite
@@ -48,6 +49,8 @@ _ENERGY_LEDGER_POWER_TOLERANCE = 1.25
 # Ledger writes are coalesced: the ledger moves every refresh and must not
 # translate into a flash write every refresh.
 _ENERGY_LEDGER_SAVE_DELAY_SECONDS = 300
+# The last write before a reload may take this long; the reload goes on after it.
+_ENERGY_LEDGER_LAST_SAVE_SECONDS = 10
 
 
 def _coerce_ledger_inventory(
@@ -266,6 +269,27 @@ class LedgerKeeper:
                 self._coordinator.entry.entry_id,
                 err,
             )
+
+    async def async_close(self) -> None:
+        """Write the ledger once, before a new start reads it. Never raises.
+
+        From now on this object writes nothing: a late update or a waiting write would
+        put an old ledger over the new one. A ledger without a trusted observation has
+        nothing to tell, so the file stays as it is.
+        """
+        store, self._energy_ledger_store = self._energy_ledger_store, None
+        if store is None or not self._ledger_initialized:
+            return
+        try:
+            async with asyncio.timeout(_ENERGY_LEDGER_LAST_SAVE_SECONDS):
+                await store.async_save(self._energy_ledger_payload())
+        except Exception as err:
+            _LOGGER.warning(
+                "The energy ledger of %s is not written before the reload: %r",
+                self._coordinator.entry.entry_id,
+                err,
+            )
+            store.forget_waiting()
 
     @property
     def energy_ledger_inventory(self) -> tuple[tuple[str, float], ...] | None:

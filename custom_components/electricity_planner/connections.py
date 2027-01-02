@@ -16,6 +16,7 @@ from homeassistant.util import dt as dt_util
 from . import const
 from .const import (
     CONF_EXTRA_CONNECTIONS,
+    CONF_ONLY_METER,
     CONF_PRIVATE_BATTERIES,
     CONF_SHARED_BATTERY,
     DEFAULT_BASE_GRID_SETPOINT,
@@ -35,6 +36,10 @@ _LOGGER = logging.getLogger(__name__)
 DYNAMIC, FIXED, DAY_NIGHT = "dynamic", "fixed", "day_night"
 MONTHLY, FROM_SENSOR = "monthly", "sensor"
 CONTRACT_TYPES = (DYNAMIC, FIXED, DAY_NIGHT, MONTHLY, FROM_SENSOR)
+
+# The settings of the targets for two houses (shared_settings.py). Like a meter, they are
+# not for the planner of the first house.
+CONF_SHARED_TARGETS = "shared_targets"
 
 METER_MAX_AGE = timedelta(seconds=60)
 LOAD_MAX_AGE = timedelta(minutes=5)
@@ -151,41 +156,89 @@ def connection_from_settings(
 
 
 _LOCKED_KEYS = (CONF_EXTRA_CONNECTIONS, CONF_SHARED_BATTERY, CONF_PRIVATE_BATTERIES)
+_OWN_PAGES = (*_LOCKED_KEYS, CONF_SHARED_TARGETS)
+
+
+def _is_meter(item: Any) -> bool:
+    return isinstance(item, Mapping) and item.get(CONF_ONLY_METER) is True
 
 
 def settings_in_use(entry: Any) -> dict[str, Any]:
     """Return the settings the planner works with; the stored ones are not changed.
 
-    The one place of the lock: what is left out here exists for no other part.
+    What is left out here exists for no other part: a connection that is only a meter,
+    and while locked everything about more connections.
     """
     config = {**entry.data, **(entry.options or {})}
+    config.pop(CONF_SHARED_TARGETS, None)
     if const.MORE_CONNECTIONS_LOCKED:
         for key in _LOCKED_KEYS:
             config.pop(key, None)
+    items = config.get(CONF_EXTRA_CONNECTIONS)
+    if isinstance(items, (list, tuple)):
+        # None left is the same as never any: a meter that comes or goes is no change.
+        config[CONF_EXTRA_CONNECTIONS] = [i for i in items if not _is_meter(i)]
+        if not config[CONF_EXTRA_CONNECTIONS]:
+            del config[CONF_EXTRA_CONNECTIONS]
     return config
 
 
-def settings_to_save(settings: Mapping[str, Any], entry: Any = None) -> dict[str, Any]:
+def stored_connections(entry: Any) -> list[Any]:
+    """Return all connections as the entry holds them now."""
+    items = {**entry.data, **(entry.options or {})}.get(CONF_EXTRA_CONNECTIONS)
+    return list(items) if isinstance(items, (list, tuple)) else []
+
+
+def targets_of(entry: Any) -> Mapping[str, Any]:
+    """Return the settings of the shared targets as the entry holds them now."""
+    block = {**entry.data, **(entry.options or {})}.get(CONF_SHARED_TARGETS)
+    return block if isinstance(block, Mapping) else {}
+
+
+def meters_of(entry: Any) -> list[Mapping[str, Any]]:
+    """Return the connections that are only a meter; the planner never sees them."""
+    return [i for i in stored_connections(entry) if _is_meter(i) and i.get("key")]
+
+
+def settings_to_save(
+    settings: Mapping[str, Any], entry: Any = None, pages: bool = False
+) -> dict[str, Any]:
     """Return the settings of a form as they may be stored.
 
-    While locked a form does not decide about more connections: their options are
-    those of the entry at this moment, not those of when the form was opened.
+    ``pages``: the form had the pages of more connections, so it decides about them. Any
+    other form does not: their options are those of the entry at this moment, not those
+    of when the form was opened. The meters have pages of their own.
     """
     if not const.MORE_CONNECTIONS_LOCKED:
-        return dict(settings)
+        if entry is None:
+            return dict(settings)
+        if pages:
+            items = [
+                *settings_of(settings),
+                *filter(_is_meter, stored_connections(entry)),
+            ]
+            kept = {CONF_EXTRA_CONNECTIONS: items}
+            if CONF_SHARED_TARGETS in entry.options:
+                kept[CONF_SHARED_TARGETS] = entry.options[CONF_SHARED_TARGETS]
+            return {
+                **{k: v for k, v in settings.items() if k != CONF_SHARED_TARGETS},
+                **kept,
+            }
     now = {} if entry is None else entry.options
     return {
-        **{key: value for key, value in settings.items() if key not in _LOCKED_KEYS},
-        **{key: now[key] for key in _LOCKED_KEYS if key in now},
+        **{key: value for key, value in settings.items() if key not in _OWN_PAGES},
+        **{key: now[key] for key in _OWN_PAGES if key in now},
     }
 
 
 def settings_of(config: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """Return the settings of the extra connections that have a key."""
+    """Return the settings of the extra connections that have a key; no bare meters."""
     items = config.get(CONF_EXTRA_CONNECTIONS)
     if not isinstance(items, (list, tuple)):
         return []
-    return [i for i in items if isinstance(i, Mapping) and i.get("key")]
+    return [
+        i for i in items if isinstance(i, Mapping) and i.get("key") and not _is_meter(i)
+    ]
 
 
 class ConnectionWatcher:

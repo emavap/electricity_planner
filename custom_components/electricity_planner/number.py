@@ -247,6 +247,9 @@ async def async_setup_entry(
             MainBreakerLimitNumber(coordinator, entry),
         ]
     )
+    # Two houses add their numbers by hand later, when the targets are on.
+    if (meters := getattr(coordinator, "meters", None)) is not None:
+        meters.shared.adders["number"] = async_add_entities
 
 
 class SettingNumber(ControlEntity, NumberEntity):

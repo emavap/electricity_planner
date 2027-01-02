@@ -203,7 +203,7 @@ custom_components/electricity_planner/
 ## Key Integration Points
 
 - **HACS**: Configured in `hacs.json` for custom repository installation
-- **Home Assistant Core**: Minimum version 2024.4.0 (specified in `hacs.json`)
+- **Home Assistant Core**: Minimum version 2024.12.0 (specified in `hacs.json`)
 - **Dependencies**: Only `aiohttp>=3.8.0` (specified in `manifest.json`)
 - **Platforms**: Registers both `sensor` and `binary_sensor` platforms
 

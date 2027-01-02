@@ -134,6 +134,9 @@ async def async_setup_entry(
     entities.extend(connection_sensors(coordinator, entry))
 
     async_add_entities(entities, False)
+    # A meter beside the planner adds its own sensors later, whenever it is set up.
+    if (meters := getattr(coordinator, "meters", None)) is not None:
+        meters.add_entities = async_add_entities
 
 
 class ElectricityPlannerSensorBase(ReportEntity, SensorEntity):

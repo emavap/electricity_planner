@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
 
-from .bank_account import UNKNOWN, BankAccount
+from .bank_account import PRICED, UNKNOWN, BankAccount
 from .bank_limits import LimitFollower
 from .batteries import main_battery, main_battery_capacity, main_battery_level
 from .connections import settings_of
@@ -310,6 +310,17 @@ class SharedPlan:
                 _LOGGER.info("The shared plan waits: %s", problem)
             self._logged_problem = problem
 
+    def show_last(self) -> None:
+        """Show what was counted after the last update, before everything stops."""
+        try:
+            if self.wanted and self.result is not None and self.account is not None:
+                coordinator = self._coordinator
+                shown = {**self.result, **self._account_result()}
+                coordinator.data = {**(coordinator.data or {}), "shared_plan": shown}
+                coordinator.async_update_listeners()
+        except Exception:
+            _LOGGER.debug("The last moment is not shown", exc_info=True)
+
     def _stop(self, problem: str) -> None:
         """Let the shadow battery rest until everything is known again."""
         self._plan = self._plan_key = self._stepped_at = self._ticked = None
@@ -460,7 +471,7 @@ class SharedPlan:
             if connection not in totals:
                 continue
             total = totals[connection]
-            for field in ("house_eur", UNKNOWN["house_eur"]):
+            for field in ("house_eur", UNKNOWN["house_eur"], PRICED["house_eur"]):
                 total[field] += row[field]
             total.setdefault("private", {})[key] = {
                 "into_kwh": row["into_battery_kwh"],
@@ -474,15 +485,17 @@ class SharedPlan:
     def _mark_unknown(total: dict[str, Any]) -> None:
         """Name the amounts that miss kWh without a price; all known: nothing extra.
 
-        Such an amount is only the known part. Without any known part it is None.
+        Such an amount is only the known part. Without any energy of a known price it is
+        None; a known part that adds up to zero stays zero.
         """
         incomplete = []
         for field, unknown in UNKNOWN.items():
+            priced = total.pop(PRICED[field])
             if not total[unknown]:
                 del total[unknown]
                 continue
             incomplete.append(field)
-            if not total[field]:
+            if not priced and not total[field]:
                 total[field] = None
         if incomplete:
             total["incomplete"] = incomplete
@@ -1200,7 +1213,7 @@ class SharedPlan:
             if not there or key not in metered:
                 continue
             buy, sell = price[key]
-            real = unknown = 0.0
+            real = unknown = priced = 0.0
             for kwh, paid_ in (
                 (max(0.0, meter) / 1000 * hours, buy),
                 (-max(0.0, -meter) / 1000 * hours, sell),
@@ -1209,7 +1222,8 @@ class SharedPlan:
                     unknown += abs(kwh)
                 else:
                     real += kwh * paid_
-            self.account.add_measured(day, key, real, unknown)
+                    priced += abs(kwh)
+            self.account.add_measured(day, key, real, unknown, priced)
 
     def _peaks_left(
         self,

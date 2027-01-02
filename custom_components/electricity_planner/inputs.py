@@ -16,6 +16,8 @@ from homeassistant.util import dt as dt_util
 from .convert import finite_number
 
 _FACTORS = {
+    "level": {"%": 1.0},
+    "energy": {"Wh": 0.001, "kWh": 1.0, "MWh": 1000.0},
     "power": {"W": 1.0, "kW": 1000.0, "MW": 1_000_000.0},
     "price": {"EUR/kWh": 1.0, "€/kWh": 1.0, "EUR/MWh": 0.001, "€/MWh": 0.001},
 }
@@ -31,7 +33,7 @@ class Reading:
     problem: str | None = None
 
 
-# (entity, kind, maximum age) -> reading; kind is "power", "price" or None.
+# (entity, kind, maximum age) -> reading; kind is "power", "energy", "price" or None.
 Reader = Callable[[str | None, str | None, timedelta | None], Reading]
 
 
@@ -42,7 +44,7 @@ def read(
     max_age: timedelta | None,
     now: datetime,
 ) -> Reading:
-    """Read an entity, in W or €/kWh."""
+    """Read an entity, in W, kWh or €/kWh."""
     if not entity_id:
         return Reading(None)
     state = hass.states.get(entity_id)

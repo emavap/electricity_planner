@@ -524,10 +524,209 @@
         }
     },
     "options": {
+        "error": {
+            "inverter_power": "Fill in the charging and discharging power of the inverter.",
+            "battery_incomplete": "Fill in capacity, both powers, level and power sensor.",
+            "battery_is_shared": "This is the shared battery itself.",
+            "load_missing": "With sun or a car the use of the house is needed too.",
+            "name_missing": "Give it a name.",
+            "name_used": "This name is in use.",
+            "meter_missing": "Choose the power sensor.",
+            "sensor_used": "This sensor already belongs to another connection.",
+            "power_unit": "This sensor is not in W or kW.",
+            "energy_unit": "This sensor is not in kWh or Wh.",
+            "price_unit": "The unit of this sensor is not EUR/kWh. Set the unit of the helper first.",
+            "price_sensor_missing": "Choose the sensor with the price.",
+            "contract_incomplete": "A price or date is missing.",
+            "contract_dates": "The last day is before the first day.",
+            "contract_overlap": "Two contracts are valid on the same day.",
+            "number_missing": "Fill in a number.",
+            "number_wrong": "This number is not possible here.",
+            "sensor_missing": "Choose the sensor. In a trial the second house needs no inverter: save that position first.",
+            "export_missing": "Selling from the battery needs an export limit above 0.",
+            "levels_order": "The levels must be: lowest, reserve, highest.",
+            "prices_order": "The highest believable price must be above the lowest one.",
+            "alive_alone": "An alive signal needs the sensor of that limit.",
+            "level_unit": "This sensor is not in %.",
+            "level_own": "This sensor is made by this integration. Choose the level sensor of the shared battery itself.",
+            "two_prices": "Clear this sensor to use contracts.",
+            "one_at_a_time": "Save the new position first, or leave it as it was to open a page."
+        },
         "abort": {
-            "not_available_yet": "This page is not available yet. Nothing was changed."
+            "not_available_yet": "This page is not available yet. Nothing was changed.",
+            "changed_meanwhile": "These settings changed after the page was opened. Nothing was saved. Open it again."
         },
         "step": {
+            "private_battery": {
+                "title": "Private battery",
+                "description": "A battery with its own inverter behind the meter of one house. It serves only that house and is never counted together with the shared one.",
+                "data": {
+                    "name": "Name",
+                    "connection": "House",
+                    "control": "What can be controlled",
+                    "capacity": "Usable capacity (kWh)",
+                    "max_charge_power": "Most charging power",
+                    "max_discharge_power": "Most discharging power",
+                    "level_entity": "Level (%)",
+                    "power_entity": "Power",
+                    "working_entity": "It works (off = switched off or alarm)",
+                    "min_level": "Lowest level (%)",
+                    "efficiency": "Efficiency, in and out together (%)",
+                    "accepted": "I measured how it reacts to import, and accept that it may feed the shared battery",
+                    "remove": "Remove this battery"
+                },
+                "data_description": {
+                    "control": "A battery that can only be watched: the shared battery does not charge through this meter while it has energy"
+                }
+            },
+            "connection_car": {
+                "title": "Car ready by a time",
+                "description": "Optional: the car behind this meter. Without the first sensor there is no plan. The plan is only shown.",
+                "data": {
+                    "car_ready_connected_entity": "Car connected to the charger",
+                    "car_ready_energy_entity": "Charger energy meter",
+                    "car_ready_soc_entity": "Car battery level",
+                    "car_ready_limit_entity": "Charge limit set in the car",
+                    "car_ready_report_entity": "Time of the last car report",
+                    "car_ready_charger_entity": "Charger switched on",
+                    "car_ready_location_entity": "Car location",
+                    "car_ready_schedule_entity": "The car's own charging schedule",
+                    "car_ready_schedule_start_entity": "Start of that schedule",
+                    "car_ready_schedule_end_entity": "End of that schedule",
+                    "car_ready_kwh_per_percent": "Energy per battery percent",
+                    "max_car_power": "Most charging power of the car"
+                }
+            },
+            "shared_battery": {
+                "title": "Shared battery",
+                "description": "What the battery may do with all inverters together. The shared plan is only calculated and shown: it orders nothing. The existing control of the first connection (setpoint, charging and discharging, car) stays active and goes on unchanged, also for this battery.",
+                "data": {
+                    "sharing": "Energy from one connection may serve the other house",
+                    "margin": "Least gain of moving energy (€/kWh)",
+                    "charge_limit_entity": "Sensor: what the battery may take now",
+                    "discharge_limit_entity": "Sensor: what the battery may give now",
+                    "fault_entity": "Battery fault (on = stop)",
+                    "max_charge_power": "Most charging together",
+                    "max_discharge_power": "Most discharging together",
+                    "main_max_charge_power": "Charging power of the first inverter",
+                    "main_standby_power": "Own use of the first inverter",
+                    "main_peak_cost": "First connection: cost of 1 kW more month peak (€)",
+                    "main_inverter_online_entity": "First connection: the inverter answers (on = yes)"
+                },
+                "data_description": {
+                    "charge_limit_entity": "Power, W or kW. When it is chosen and silent for 3 minutes, nothing is charged",
+                    "discharge_limit_entity": "Power, W or kW. When it is chosen and silent for 3 minutes, nothing is discharged",
+                    "max_charge_power": "Empty: all inverters together",
+                    "max_discharge_power": "Empty: all inverters together"
+                }
+            },
+            "connections": {
+                "title": "Grid connections",
+                "description": "More meters on the same battery. For now the planner only watches them: it shows their price and use, and controls nothing there.",
+                "data": {
+                    "connection": "What do you want to change?"
+                }
+            },
+            "connection": {
+                "title": "Grid connection",
+                "description": "One meter with its own contract.",
+                "data": {
+                    "name": "Name",
+                    "grid_power_entity": "Power at the meter",
+                    "import_is_negative": "This sensor shows import below zero",
+                    "month_peak_entity": "Month peak",
+                    "load_entity": "House use, without cars",
+                    "solar_entity": "Sun: power now",
+                    "solar_today_entity": "Sun: forecast for today (kWh)",
+                    "solar_tomorrow_entity": "Sun: forecast for tomorrow (kWh)",
+                    "car_entity": "Cars: charging power",
+                    "inverter_online_entity": "The inverter answers (on = yes)",
+                    "max_grid_power": "Limit of the main breaker",
+                    "base_grid_setpoint": "Month peak that is always allowed",
+                    "peak_cost": "Cost of 1 kW more month peak (€)",
+                    "has_inverter": "It has an inverter on the shared battery",
+                    "max_charge_power": "Charging power of that inverter",
+                    "max_battery_power": "Discharging power of that inverter",
+                    "standby_power": "Own use of that inverter",
+                    "remove": "Remove this connection"
+                },
+                "data_description": {
+                    "load_entity": "Leave empty when there is no inverter: the house then uses what the meter shows"
+                }
+            },
+            "contract": {
+                "title": "Contract",
+                "description": "Prices in €/kWh. Price paid = (energy + grid costs and taxes) x VAT. Without dates the contract has no end.",
+                "data": {
+                    "name": "Name",
+                    "type": "Type",
+                    "first_day": "First day",
+                    "last_day": "Last day",
+                    "multiplier": "Multiplier",
+                    "offset": "Offset",
+                    "day": "Fixed or day price",
+                    "night": "Night price",
+                    "price_entity": "Sensor with the index or the whole price",
+                    "grid_day": "Grid costs and taxes, before VAT",
+                    "grid_night": "The same at night, when different",
+                    "vat": "VAT multiplier (6% = 1.06)",
+                    "sell_multiplier": "Selling: multiplier",
+                    "sell_offset": "Selling: offset",
+                    "another": "Another contract follows this one"
+                }
+            },
+            "meters": {
+                "title": "Second connection: only a meter",
+                "description": "A second house with only a meter is watched: its use, price and cost of today. It controls nothing and changes nothing in the planner.",
+                "data": {
+                    "connection": "What do you want to change?"
+                }
+            },
+            "meter": {
+                "title": "The meter",
+                "description": "For a house with only a meter: no inverter, battery, sun or car. It is only watched.",
+                "data": {
+                    "name": "Name",
+                    "grid_power_entity": "Power sensor of the meter",
+                    "import_is_negative": "This sensor is below zero while the house uses power",
+                    "energy_entities": "Energy meter (optional)",
+                    "max_grid_power": "Limit of the main breaker",
+                    "remove": "Remove this connection and its sensors"
+                },
+                "data_description": {
+                    "grid_power_entity": "The power through the meter now, in W or kW",
+                    "energy_entities": "The counters of what was bought, in kWh. Choose both when day and night have their own counter. With them the use is exact; without them the power is added up",
+                    "max_grid_power": "Only to recognise readings that cannot be right, and to show when the use is above it"
+                }
+            },
+            "meter_contract": {
+                "title": "The contract",
+                "description": "Without dates the contract has no end.",
+                "data": {
+                    "name": "Name of the contract",
+                    "type": "Type",
+                    "first_day": "First day (optional)",
+                    "last_day": "Last day (optional)"
+                }
+            },
+            "meter_price": {
+                "title": "The price",
+                "description": "In EUR per kWh. A whole price from a sensor has everything in it: energy, grid, taxes and VAT. For the other types: (energy + grid costs and taxes) x VAT. A new price counts from the moment it changes, not for what was used before.",
+                "data": {
+                    "price_entity": "Sensor or helper with the price or the index",
+                    "multiplier": "Multiplier",
+                    "offset": "Offset",
+                    "day": "Fixed or day price",
+                    "night": "Night price",
+                    "grid_day": "Grid costs and taxes, before VAT",
+                    "grid_night": "The same at night, when different (optional)",
+                    "vat": "VAT multiplier (6% = 1.06, no VAT = 1)",
+                    "another": "Another contract follows this one"
+                },
+                "data_description": {
+                    "price_entity": "Its unit must be EUR/kWh or EUR/MWh"
+                }
+            },
             "car_ready": {
                 "title": "Car ready by a time",
                 "description": "Optional. Sensors for the switch Car Ready By: it charges the car at the cheapest hours before a chosen time, for one charging session. The target is the charge limit set in the car.",
@@ -568,8 +767,11 @@
                         "name": "Topology",
                         "description": "Switch between single-phase and three-phase mode here. Existing single-phase bindings are kept so you can migrate gradually.",
                         "data": {
+                            "more_connections": "Show the pages for more grid connections",
+                            "second_meter": "Go to the second connection: only a meter (what else you change on this page is then not saved)",
                             "old_inputs_are_missing": "A sensor that is silent for too long counts as missing",
-                            "phase_mode": "Topology"
+                            "phase_mode": "Topology",
+                            "shared_targets": "Go to the two houses on one battery (what else you change on this page is then not saved)"
                         },
                         "data_description": {
                             "phase_mode": "Choose between single-phase or three-phase operation."
@@ -863,7 +1065,8 @@
                     "phase_1_grid_power_entity": "Phase 1 Grid Power Entity (Optional)",
                     "phase_2_grid_power_entity": "Phase 2 Grid Power Entity (Optional)",
                     "phase_3_grid_power_entity": "Phase 3 Grid Power Entity (Optional)",
-                    "phase_3_battery_power_entity": "Phase 3 Battery Power Entity (Optional)"
+                    "phase_3_battery_power_entity": "Phase 3 Battery Power Entity (Optional)",
+                    "shared_targets": "Go to the two houses on one battery (what else you change on this page is then not saved)"
                 }
             },
             "entities": {
@@ -1048,6 +1251,137 @@
                     "predictive_charging_min_soc": "Minimum SOC for predictive charging logic (%)",
                     "base_grid_setpoint": "Base minimum grid setpoint when no monthly peak data available (W)"
                 }
+            },
+            "shared_targets": {
+              "title": "Two houses on one battery",
+              "description": "Not complete: {lacking}.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "mode": "Position",
+                "page": "Page to change"
+              }
+            },
+            "shared_bank": {
+              "title": "The shared battery",
+              "description": "Saved at once.\n\nA battery limit can also come from a sensor; the setting then stays the highest value. A lower value counts at once, a higher one after 190 s. Without a report for 180 s that limit is 0. A sensor that only reports changes becomes silent in this way: then also choose an alive signal, another entity of the same source that reports regularly.\n\nLending: when one house rests, the other may use its part. This needs an automation that lets an old set end, and the house that lent gets its part back only after up to 190 s plus one set.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "level_entity": "Level sensor of this battery only",
+                "capacity": "Capacity (kWh)",
+                "lowest_level": "Lowest level (%)",
+                "reserve_level": "Reserve level (%)",
+                "highest_level": "Highest level (%)",
+                "charge_limit": "Charge limit (W)",
+                "discharge_limit": "Discharge limit (W)",
+                "first_part": "Part of the first house (0 to 1)",
+                "charge_efficiency": "Charge efficiency",
+                "battery_efficiency": "Battery efficiency",
+                "discharge_efficiency": "Discharge efficiency",
+                "lowest_discharge_efficiency": "Lowest discharge efficiency",
+                "wear_cost": "Wear cost (EUR/kWh)",
+                "margin": "Margin (EUR/kWh)",
+                "charge_limit_entity": "Sensor of the charge limit (optional)",
+                "charge_limit_alive_entity": "Alive signal of that sensor (optional)",
+                "discharge_limit_entity": "Sensor of the discharge limit (optional)",
+                "discharge_limit_alive_entity": "Alive signal of the discharge limit sensor (optional)",
+                "lending": "Lend the part of a house that rests to the other one"
+              }
+            },
+            "shared_house": {
+              "title": "{house}",
+              "description": "Saved at once. Without a price sensor and contracts the first house uses the contract of the planner.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "name": "Name",
+                "meter_entity": "Power of the meter",
+                "inverter_entity": "Power of the inverter",
+                "car_entity": "Power of the car (optional)",
+                "import_is_negative": "The meter shows import as negative",
+                "charging_is_negative": "The inverter shows charging as negative",
+                "inverter_online_entity": "Inverter is working (optional)",
+                "price_entity": "Sensor with the whole price (optional)",
+                "import_limit": "Import limit (W)",
+                "breaker_limit": "Breaker limit (W)",
+                "allowed_peak": "Allowed month peak (W)",
+                "max_charge": "Largest charge power (W)",
+                "max_discharge": "Largest discharge power (W)",
+                "month_peak_entity": "Month peak sensor (optional)",
+                "peak_price": "Price of the month peak",
+                "lowest_price": "Lowest believable price",
+                "highest_price": "Highest believable price",
+                "sell_from_battery": "Selling from the battery is allowed",
+                "export_limit": "Export limit (W)",
+                "solar_entity": "Power of the solar panels (optional)",
+                "solar_today_entity": "Solar forecast of today (optional)",
+                "solar_tomorrow_entity": "Solar forecast of tomorrow (optional)",
+                "connection": "Connection with the \"ready by\" car (optional)",
+                "edit_contracts": "Set contracts on the next pages",
+                "remove_contracts": "Remove the stored contracts"
+              }
+            },
+            "shared_contract": {
+              "title": "Contract of {house}",
+              "description": "Without dates the contract has no end.",
+              "data": {
+                "name": "Name of the contract",
+                "type": "Type",
+                "first_day": "First day (optional)",
+                "last_day": "Last day (optional)"
+              }
+            },
+            "shared_price": {
+              "title": "Prices of {house}",
+              "description": "Buying: (energy + grid costs) x VAT. Selling: exchange price x multiplier + offset.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "price_entity": "Sensor with the price or index",
+                "multiplier": "Multiplier",
+                "offset": "Offset (EUR/kWh)",
+                "day": "Day price (EUR/kWh)",
+                "night": "Night price (EUR/kWh)",
+                "grid_day": "Grid costs by day (EUR/kWh)",
+                "grid_night": "Grid costs by night (EUR/kWh, optional)",
+                "vat": "VAT multiplier",
+                "sell_multiplier": "Selling: multiplier",
+                "sell_offset": "Selling: offset (EUR/kWh)",
+                "another": "Add a next contract"
+              }
+            },
+            "shared_phase": {
+              "title": "{house}: phase {phase}",
+              "description": "The three phases are saved together after the third.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "meter_entity": "Power of the meter",
+                "inverter_entity": "Power of the inverter",
+                "car_entity": "Power of the car (optional)",
+                "import_limit": "Import limit (W)",
+                "breaker_limit": "Breaker limit (W)",
+                "allowed_peak": "Allowed month peak (W)",
+                "max_charge": "Largest charge power (W)",
+                "max_discharge": "Largest discharge power (W)",
+                "phase_control": "The inverter can be set per phase",
+                "remove": "Remove the phase settings of this house"
+              }
+            },
+            "shared_private": {
+              "title": "{house}: private batteries",
+              "description": "Choose one.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "battery": "Battery"
+              }
+            },
+            "shared_private_battery": {
+              "title": "{house}: private battery",
+              "description": "Saved at once. It is watched and counted, never controlled.\n\nTime since the last report of each chosen sensor (as saved):\n{ages}",
+              "data": {
+                "name": "Name",
+                "capacity": "Capacity (kWh)",
+                "lowest_level": "Lowest level (%)",
+                "max_charge": "Largest charge power (W)",
+                "max_discharge": "Largest discharge power (W)",
+                "level_entity": "Level sensor",
+                "power_entity": "Power sensor",
+                "charging_is_negative": "The power sensor shows charging as negative",
+                "working_entity": "Battery is working (optional)",
+                "can_rest": "Something else can tell it to rest",
+                "remove": "Remove this battery"
+              }
             }
         }
     }

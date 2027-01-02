@@ -55,6 +55,7 @@ from .const import (
 )
 from .coordinator import ElectricityPlannerCoordinator
 from .dashboard import async_remove_dashboard, async_setup_or_update_dashboard
+from .meter_connection import MeterConnections
 from .migrations import CURRENT_VERSION, async_migrate_entry, keep_car_guard
 
 _LOGGER = logging.getLogger(__name__)
@@ -187,15 +188,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    coordinator.meters = MeterConnections(hass, entry, coordinator)
 
     _register_services_once(hass)
 
     _remove_old_entities(hass, entry)
-    remove_old_connection_sensors(hass, entry, coordinator.config)
+    remove_old_connection_sensors(
+        hass, entry, coordinator.config, coordinator.meters.unique_ids()
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_migrate_number_entity_ids(hass, entry)
     await _async_migrate_switch_entity_ids(hass, entry)
     hass.async_create_task(async_setup_or_update_dashboard(hass, entry))
+
+    coordinator.meters.start()
 
     # Register listener for options updates to trigger reload
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
@@ -205,12 +211,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
+    leaving = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if (plan := getattr(leaving, "shared_plan", None)) is not None:
+        plan.show_last()
+    if (meters := getattr(leaving, "meters", None)) is not None:
+        await meters.async_stop()
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         coordinator = hass.data[DOMAIN].pop(entry.entry_id)
         # Unsubscribe from entity state change tracking
         if hasattr(coordinator, "_entity_unsub") and coordinator._entity_unsub:
             coordinator._entity_unsub()
+        # After the last update, and before a new start reads the file.
+        if (ledger := getattr(coordinator, "ledger_keeper", None)) is not None:
+            await ledger.async_close()
         await async_remove_dashboard(hass, entry)
+    elif meters is not None:
+        meters.start()
 
     return unload_ok
 
@@ -358,6 +374,10 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if coordinator is None:
         await hass.config_entries.async_reload(entry.entry_id)
         return
+
+    # A meter beside the planner follows by itself; the planner is not loaded again.
+    if (meters := getattr(coordinator, "meters", None)) is not None:
+        meters.apply()
 
     # Check if only live-updatable options changed
     old_config = coordinator.config

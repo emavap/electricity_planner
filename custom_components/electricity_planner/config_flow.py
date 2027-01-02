@@ -149,6 +149,8 @@ from .const import (
 )
 from .force_charge import car_guard_entity
 from .helpers import coerce_integral_range
+from .meter_flow import MeterPages
+from .shared_flow import SharedPages
 from .migrations import (
     CURRENT_VERSION,
     derive_sunny_forecast_threshold_kwh,
@@ -818,7 +820,13 @@ def validate_config_consistency(config: dict[str, Any]) -> list[str]:
     return errors
 
 
-class OptionsFlowHandler(ConnectionPages, _PlannerSteps, config_entries.OptionsFlow):
+class OptionsFlowHandler(
+    ConnectionPages,
+    MeterPages,
+    SharedPages,
+    _PlannerSteps,
+    config_entries.OptionsFlow,
+):
     """Handle options flow for Electricity Planner."""
 
     _safety_fields = _SAFETY_FIELDS
@@ -839,6 +847,10 @@ class OptionsFlowHandler(ConnectionPages, _PlannerSteps, config_entries.OptionsF
         self._entry = self.config_entry
         if not self.data:
             self.data = {**self.config_entry.data, **self.config_entry.options}
+        if (user_input or {}).get("second_meter") is True:
+            return await self.async_step_meters()
+        if (user_input or {}).get("shared_targets") is True:
+            return await self.async_step_shared_targets()
         if user_input is not None:
             self.data[CONF_PHASE_MODE] = user_input.get(
                 CONF_PHASE_MODE, PHASE_MODE_SINGLE
@@ -859,6 +871,8 @@ class OptionsFlowHandler(ConnectionPages, _PlannerSteps, config_entries.OptionsF
         }
         if const.MORE_CONNECTIONS_LOCKED:
             del more["more_connections"]
+        more[vol.Optional("second_meter", default=False)] = _SWITCH
+        more[vol.Optional("shared_targets", default=False)] = _SWITCH
         return self.async_show_form(
             step_id="init", data_schema=self._phase_mode_schema().extend(more)
         )

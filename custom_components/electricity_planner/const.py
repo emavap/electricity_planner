@@ -356,6 +356,8 @@ MAX_CAR_POWER_VALIDATION_W = 22000  # Maximum reasonable car charging power
 
 # More grid connections on the same battery; the first one is in the settings above.
 CONF_EXTRA_CONNECTIONS = "extra_connections"
+# In such a connection: it is only a meter.
+CONF_ONLY_METER = "only_meter"
 
 # The battery that they share; only used with an inverter on an extra connection.
 CONF_SHARED_BATTERY = "shared_battery"
@@ -366,11 +368,12 @@ CONF_PRIVATE_BATTERIES = "private_batteries"
 # An input that has not reported for too long counts as missing. Off: only named.
 CONF_OLD_INPUTS_ARE_MISSING = "old_inputs_are_missing"
 
-# Locked: no second grid connection can be set up, and one that is stored is kept but not
-# used. Read in connections.settings_in_use and for the settings pages, nowhere else.
-MORE_CONNECTIONS_LOCKED = True
+# Locked: a connection with an inverter, a battery, sun or a car cannot be set up, and one
+# that is stored is kept but not used. A connection that is only a meter stays possible: it
+# is watched beside the planner (meter_connection.py). Read in connections.py and the pages.
+MORE_CONNECTIONS_LOCKED = False
 
-INTEGRATION_VERSION = "7.0.0"
+INTEGRATION_VERSION = "7.1.0"
 
 # The price limit at which the running car charge started, in the update data.
 CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"

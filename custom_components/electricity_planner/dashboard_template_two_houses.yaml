@@ -1,0 +1,59 @@
+# The page "Two houses". shared_page.py picks the cards and fills in the capitals.
+# Only cards of Home Assistant itself.
+houses:
+  - type: markdown
+    content: "{{ state_attr('PAGE_SENSOR', 'first') or 'Not available.' }}"
+  - type: markdown
+    content: "{{ state_attr('PAGE_SENSOR', 'second') or 'Not available.' }}"
+battery:
+  type: markdown
+  content: "{{ state_attr('PAGE_SENSOR', 'battery') or 'Not available.' }}"
+balance:
+  type: markdown
+  content: "{{ state_attr('PAGE_SENSOR', 'balance') or 'Not available.' }}"
+# Without the balance sensor these are hidden; the text above says "not available".
+periods:
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: BALANCE_SENSOR
+        state_not: unavailable
+    card:
+      type: statistic
+      name: Balance today
+      entity: BALANCE_SENSOR
+      stat_type: change
+      period:
+        calendar:
+          period: day
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: BALANCE_SENSOR
+        state_not: unavailable
+    card:
+      type: statistic
+      name: Balance this month
+      entity: BALANCE_SENSOR
+      stat_type: change
+      period:
+        calendar:
+          period: month
+controls:
+  type: entities
+  title: Shared battery by hand
+notice:
+  type: markdown
+  content: "{{ state_attr('PAGE_SENSOR', 'notice') or 'Not available.' }}"
+meter:
+  type: markdown
+  content: |-
+    {% set cost = states('METER_COST_TODAY') %}
+    {% set missing = state_attr('METER_COST_TODAY', 'use_without_price_kwh') %}
+    Use today: {{ states('METER_USE_TODAY', with_unit=True) }}
+
+    Price: {{ states('METER_PRICE', with_unit=True) }}
+
+    Status: {{ states('METER_STATUS') }}
+
+    Cost today: {{ 'not counted' if cost in ['unknown', 'unavailable'] else 'EUR ' ~ '%.2f' | format(cost | float) }}{% if missing %}; {{ missing }} kWh without a price{% endif %}

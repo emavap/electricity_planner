@@ -34,6 +34,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
+from . import shared_page
 from .const import (
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
@@ -482,6 +483,9 @@ async def _async_write_dashboard(hass: HomeAssistant, entry) -> None:
         "entry_id": entry.entry_id,
         "version": MANAGED_VERSION,
     }
+    await shared_page.async_add_view(
+        hass, entry, dashboard_config, _async_load_template_text, MANAGED_KEY
+    )
     if missing:
         # Saved without these buttons; complete as soon as they are registered.
         _schedule_entity_map_retry(

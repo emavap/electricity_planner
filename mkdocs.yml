@@ -38,8 +38,11 @@ nav:
   - Architecture: architecture.md
   - Decision Engine: decision-engine.md
   - Force charge: force-charge.md
+  - Two houses: two-houses.md
+  - Two houses, contract: two-houses-contract.md
   - Strategies: strategies.md
   - Development: development.md
+  - Release 7.1.0: release-7.1.0.md
   - Release 7.0.0: release-7.0.0.md
   - Release 6.11.3: release-6.11.3.md
   - Release 6.11.2: release-6.11.2.md

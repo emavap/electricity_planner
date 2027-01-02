@@ -21,7 +21,9 @@ from .connections import (
     DYNAMIC,
     connection_from_settings,
     contract_from_settings,
+    meters_of,
     settings_of,
+    settings_to_save,
 )
 from .const import (
     CAR_READY_ENTITIES,
@@ -162,6 +164,30 @@ def _no_sensor(source: str | None, _kind: Any, _age: Any) -> Reading:
     return Reading(source)
 
 
+def contract_errors(
+    values: dict[str, Any], connection: dict[str, Any]
+) -> dict[str, str]:
+    """Refuse a contract that is incomplete, or not the only one on a day."""
+    now: datetime = dt_util.utcnow()
+    if values["type"] == "sensor" and not values["price_entity"]:
+        return {"price_entity": "price_sensor_missing"}
+    try:
+        contract, _problem = contract_from_settings(values, _no_sensor, now)
+    except ValueError:
+        return {"base": "contract_incomplete"}
+    if (
+        contract.first_day
+        and contract.last_day
+        and contract.first_day > contract.last_day
+    ):
+        return {"last_day": "contract_dates"}
+    try:
+        connection_from_settings(connection, _no_sensor, now)
+    except ValueError:
+        return {"base": "contract_overlap"}
+    return {}
+
+
 def _only_unlocked(step: Callable) -> Callable:
     """Let a step end at once while the lock is closed, however it was reached."""
 
@@ -189,6 +215,7 @@ class ConnectionPages:
     """The pages; mixed into the options flow."""
 
     data: dict[str, Any]
+    _entry: Any = None
     _connection: dict[str, Any]
     _private: dict[str, Any]
     _contracts_left: list[dict[str, Any]]
@@ -203,7 +230,9 @@ class ConnectionPages:
             if choice == _DONE:
                 if any(inverter_from_settings(item) for item in items):
                     return await self.async_step_shared_battery()
-                return self.async_create_entry(title="", data=self.data)
+                return self.async_create_entry(
+                    title="", data=settings_to_save(self.data, self._entry, pages=True)
+                )
             if choice.startswith(_BATTERY):
                 key = choice.removeprefix(_BATTERY)
                 own = private_settings(self.data)
@@ -241,7 +270,9 @@ class ConnectionPages:
                 key: user_input.get(key, default)
                 for key, default, _field in _BATTERY_FIELDS
             }
-            return self.async_create_entry(title="", data=self.data)
+            return self.async_create_entry(
+                title="", data=settings_to_save(self.data, self._entry, pages=True)
+            )
         fields = _schema(_BATTERY_FIELDS, self.data.get(CONF_SHARED_BATTERY) or {})
         return self.async_show_form(
             step_id="shared_battery", data_schema=vol.Schema(fields)
@@ -352,14 +383,16 @@ class ConnectionPages:
         if not slugify(name):
             return {"name": "name_missing"}
         key = values.get("key") or slugify(name)
-        if key in (MAIN_CONNECTION, _DONE, _NEW) or key in {i["key"] for i in others}:
+        bare = [] if self._entry is None else meters_of(self._entry)
+        taken = {i["key"] for i in (*others, *bare)}
+        if key in (MAIN_CONNECTION, _DONE, _NEW) or key in taken:
             return {"name": "name_used"}
         if not meter:
             return {"grid_power_entity": "meter_missing"}
         # Every sensor belongs to one connection; the sun forecast may be the same.
         main = site_from_config(self.data).main
         for field in _OWN_SENSORS:
-            used = {i.get(field) for i in others} | {getattr(main, field)}
+            used = {i.get(field) for i in (*others, *bare)} | {getattr(main, field)}
             if values[field] and values[field] in used:
                 return {field: "sensor_used"}
         if (values["solar_entity"] or values["car_entity"]) and not values[
@@ -413,7 +446,9 @@ class ConnectionPages:
             }
             another = user_input.get("another") is True
             contracts = [*self._connection["contracts"], values]
-            errors = self._check_contracts(values, contracts)
+            errors = contract_errors(
+                values, {**self._connection, "contracts": contracts}
+            )
             if not errors:
                 self._connection["contracts"] = contracts
                 self._contracts_left = self._contracts_left[1:]
@@ -431,30 +466,6 @@ class ConnectionPages:
         return self.async_show_form(
             step_id="contract", data_schema=vol.Schema(fields), errors=errors
         )
-
-    def _check_contracts(
-        self, values: dict[str, Any], contracts: list[dict[str, Any]]
-    ) -> dict[str, str]:
-        now: datetime = dt_util.utcnow()
-        if values["type"] == "sensor" and not values["price_entity"]:
-            return {"price_entity": "price_sensor_missing"}
-        try:
-            contract, _problem = contract_from_settings(values, _no_sensor, now)
-        except ValueError:
-            return {"base": "contract_incomplete"}
-        if (
-            contract.first_day
-            and contract.last_day
-            and contract.first_day > contract.last_day
-        ):
-            return {"last_day": "contract_dates"}
-        try:
-            connection_from_settings(
-                {**self._connection, "contracts": contracts}, _no_sensor, now
-            )
-        except ValueError:
-            return {"base": "contract_overlap"}
-        return {}
 
     def _store(self, connection: dict[str, Any] | None) -> None:
         """Put the connection in the settings, or take it out."""

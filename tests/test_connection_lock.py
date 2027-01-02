@@ -121,9 +121,15 @@ async def _save_all_pages(hass, entry, **changes):
     return seen
 
 
-def test_the_lock_is_closed_in_this_version():
-    assert c.MORE_CONNECTIONS_LOCKED is True
-    assert c.INTEGRATION_VERSION == "7.0.0"
+@pytest.fixture(autouse=True)
+def _closed(monkeypatch):
+    """These tests are about the closed lock; it is open in this version."""
+    assert c.MORE_CONNECTIONS_LOCKED is False
+    monkeypatch.setattr(c, "MORE_CONNECTIONS_LOCKED", True)
+
+
+def test_the_version():
+    assert c.INTEGRATION_VERSION == "7.1.0"
 
 
 async def test_a_fresh_setup_offers_and_stores_nothing(ready):  # noqa: F811

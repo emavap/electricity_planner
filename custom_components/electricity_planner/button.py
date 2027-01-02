@@ -16,4 +16,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the buttons."""
-    async_add_entities(force_buttons(hass.data[DOMAIN][entry.entry_id], entry))
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities(force_buttons(coordinator, entry))
+    # Two houses add their buttons by hand later, when the targets are on.
+    if (meters := getattr(coordinator, "meters", None)) is not None:
+        meters.shared.adders["button"] = async_add_entities

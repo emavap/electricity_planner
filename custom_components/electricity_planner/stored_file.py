@@ -5,11 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from collections.abc import Callable
+from contextlib import suppress
+from itertools import count
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import write_utf8_file, write_utf8_file_atomic
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -18,6 +23,79 @@ _LIMIT_SECONDS = 10
 DAMAGED = "damaged"
 # It could not be read (now). It stays where it is, for the next start.
 UNREAD = "unread"
+
+
+# Of every file in this process: who may write it, and the last write that counted.
+_LOCK = threading.Lock()
+_NUMBERS = count(1)
+_OWNERS: dict[str, int] = {}
+_WRITTEN: dict[str, int] = {}
+
+
+def write_side_file(path: str, write: Callable[[str], None]) -> None:
+    """Write beside the real file. This may hang: nobody waits behind it."""
+    write(path)
+
+
+class OneWriterStore(Store):
+    """A Store of which only the newest object, and its newest write, reach the file.
+
+    A write that hangs cannot be stopped; its thread goes on when the disk does. So it
+    goes to a file beside the real one. Only then, under a lock of the whole process, it
+    takes the place of the real one, if nothing newer came meanwhile.
+    """
+
+    def __init__(self, *args: Any, **options: Any) -> None:
+        """Take the file over from every older object."""
+        super().__init__(*args, **options)
+        # The next write gives the file that is there this end, and does not lose it.
+        self.keep_aside: str | None = None
+        self._number: int | None = None
+        with _LOCK:
+            self._number = _OWNERS[self.key] = next(_NUMBERS)
+
+    def let_go(self) -> None:
+        """Write nothing any more."""
+        with _LOCK:
+            self._number = None
+
+    def _replace(self, write: Callable[[str], None]) -> None:
+        number = next(_NUMBERS)
+        beside = f"{self.path}.{number}.new"
+        try:
+            write_side_file(beside, write)
+            with _LOCK:
+                mine = self._number is not None and self._number == _OWNERS[self.key]
+                if mine and number > _WRITTEN.get(self.key, 0):
+                    if self.keep_aside:
+                        with suppress(FileNotFoundError):
+                            os.replace(self.path, self.path + self.keep_aside)
+                        self.keep_aside = None
+                    os.replace(beside, self.path)
+                    _WRITTEN[self.key] = number
+                    return
+            _LOGGER.info("An old write of %s is dropped", self.key)
+        finally:
+            with suppress(OSError):
+                os.unlink(beside)
+
+    # Home Assistant's own last step; the first form is that of 2024.12.
+    def _write_data(self, *args: Any) -> None:
+        if len(args) == 1:
+            super()._write_data(*args)
+            return
+        write = super()._write_data
+        self._replace(lambda path: write(path, args[1]))
+
+    def _write_prepared_data(self, mode: str, json_data: str | bytes) -> None:
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        write = write_utf8_file_atomic if self._atomic_writes else write_utf8_file
+        self._replace(lambda path: write(path, json_data, self._private, mode=mode))
+
+    async def async_remove(self) -> None:
+        """Remove the file; a write that is still on its way does not bring it back."""
+        self.let_go()
+        await super().async_remove()
 
 
 class StoredFile:
@@ -102,6 +180,15 @@ class StoredFile:
         """Write later, unless the file there was not read."""
         if self.problem != UNREAD:
             self._store.async_delay_save(data_func, delay)
+
+    def forget_waiting(self) -> None:
+        """Drop a write that still waits. Home Assistant only does this after a write."""
+        for name in (
+            "_async_cleanup_delay_listener",
+            "_async_cleanup_final_write_listener",
+        ):
+            if (drop := getattr(self._store, name, None)) is not None:
+                drop()
 
 
 class ChoiceFile(StoredFile):
