@@ -908,6 +908,7 @@ async def test_the_pages_ask_only_what_is_needed(house):
         "import_is_negative",
         "energy_entities",
         "max_grid_power",
+        "first_name",
     }
     assert seen[2] == {"price_entity", "another"}
     (item,) = house.entry.options[c.CONF_EXTRA_CONNECTIONS]

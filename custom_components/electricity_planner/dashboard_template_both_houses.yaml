@@ -1,0 +1,195 @@
+# The picture of two houses, for the first page. Only with a second house:
+# both_houses.py puts it in the place of the picture of one house and fills in
+# "both". It only draws what the sensors say; a missing value is "--", never 0.
+# One drawing in two forms: on one line, or stacked where the card is narrow.
+picture:
+  type: custom:button-card
+  template: electricity_planner
+  tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
+  grid_options: {columns: full, rows: auto}
+  custom_fields:
+    body: |
+      [[[
+        const both = variables.both, second = both.second, main = both.middle;
+        const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+        const num = (v) => Number.isFinite(Number.parseFloat(v)) ? Number.parseFloat(v) : null;
+        const value = (id) => id ? num(states[id]?.state) : null;
+        const watts = (v) => v === null ? '--' : Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1) + ' kW' : Math.round(Math.abs(v)) + ' W';
+        const read = (id) => {
+          const v = value(id), f = {W: 1, kW: 1000, MW: 1000000}[states[id]?.attributes?.unit_of_measurement];
+          return v === null || !f ? null : v * f;
+        };
+        const back = (v) => v === null ? null : -v;
+        // A sum with a part missing is not known.
+        const sum = (parts) => parts.length ? parts.reduce((t, p) => { const v = read(p.id); return t === null || v === null ? null : t + (p.turned ? -v : v); }, 0) : null;
+        const cents = (id) => { const v = value(id); return v === null ? '-- ct/kWh' : `${Math.round(v * 100) || 0} ct/kWh`; };
+
+        // The first house: as in the picture of one house.
+        const there = (n) => variables.sources[n].length > 0;
+        const own = (n) => variables.sources[n].reduce((t, id) => t === null || read(id) === null ? null : t + read(id), 0);
+        const sun = own('sun'), car = own('car'), house = there('house') ? own('house') : null;
+        // The grid sensor of the planner is below zero while the house buys.
+        const grid = there('grid') ? back(own('grid')) : null;
+        const rest = [sun, house, grid, car].includes(null) || Math.abs(car) >= 25 ? null : sun + grid - house;
+        const total = rest !== null && Math.abs(rest) >= 250 ? rest : null, alone = variables.batteries.length === 1;
+        // What a battery gives; below zero it charges. "still": the direction is not known.
+        const gives = (b) => {
+          const v = b?.power ? read(b.power) : null;
+          if (!b) return {v: null, none: true};
+          if (v === null && alone && total !== null) return {v: -total, about: true};
+          if (v === null) return {v, none: !b.power};
+          if (b.sign) return {v: -v * b.sign};
+          const fits = alone && total !== null && Math.abs(Math.abs(v) - Math.abs(total)) <= .3 * Math.abs(total);
+          return fits ? {v: -Math.sign(total) * Math.abs(v)} : {v, still: true};
+        };
+        // An inverter charges above zero. Only a live second inverter shares the battery.
+        const to2 = second.live ? back(sum(second.inverter)) : null;
+        const bank = gives(main), to1 = second.live ? {v: back(sum(both.inverter))} : bank;
+        if (second.live && bank.v === null && to1.v !== null && to2 !== null) { bank.v = to1.v + to2; bank.none = false; }
+
+        // The second house uses what comes in. While it gives back, its own source is not known.
+        const grid2 = sum(second.grid), sun2 = second.sun.length ? sum(second.sun) : 0;
+        let use2 = [grid2, sun2, second.live ? to2 : 0].includes(null) ? null : grid2 + sun2 + (to2 ?? 0);
+        if (use2 !== null && (use2 < 0 || (grid2 < 0 && !second.sun.length && !second.live))) use2 = null;
+        // The total of a meter that is silent since its start is 0: that is not known.
+        const silent = grid2 === null && !value(second.use);
+        const kwh = silent ? null : value(second.use), cost = silent ? null : value(second.cost);
+        const part = (num(states[second.cost]?.attributes?.use_without_price_kwh) ?? 0) > 0 ? ' (part)' : '';
+        const today = second.use ? [`${kwh === null ? '--' : kwh.toFixed(1)} kWh`, `€ ${cost === null ? '--' : cost.toFixed(2) + part}`] : null;
+
+        const BLUE = '#1e88e5', TEAL = 'var(--teal-color, #009688)', SUN = '#fb8c00', CAR = '#8e5bd0', INK = 'var(--primary-text-color)', SOFT = 'var(--secondary-text-color)';
+        const PAPER = 'var(--ha-card-background, var(--card-background-color, #fff))';
+        const draw = (L) => {
+          let lines = '', rings = '', marks = '';
+          const u = (n) => `calc(${n / L.w * 100} * 1cqw)`;
+          const text = (x, y, size, html, {side = 'c', wide = 200, bold = false, color = INK} = {}) => {
+            marks += `<div style="position:absolute;left:${x / L.w * 100}%;top:${y / L.h * 100}%;width:${u(wide)};transform:translate(${side === 'l' ? 0 : side === 'r' ? -100 : -50}%,-50%);text-align:${{l: 'left', r: 'right', c: 'center'}[side]};font-size:${u(size)};line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${color};font-weight:${bold ? 700 : 500}">${html}</div>`;
+          };
+          const icon = (x, y, size, name, color) => {
+            marks += `<div style="position:absolute;left:${x / L.w * 100}%;top:${y / L.h * 100}%;transform:translate(-50%,-50%);line-height:0"><ha-icon icon="${name}" style="--mdc-icon-size:${u(size)};display:block;color:${color}"></ha-icon></div>`;
+          };
+          const ring = (n, color, level = null) => {
+            const w = n.r > 32 ? L.ring : L.ring * .8, round = 2 * Math.PI * n.r;
+            rings += `<circle cx="${n.x}" cy="${n.y}" r="${n.r}" fill="${PAPER}" stroke="${color}" stroke-width="${level === null ? w * .55 : w}"/>`;
+            if (level !== null) rings += `<circle cx="${n.x}" cy="${n.y}" r="${n.r}" fill="none" stroke="${TEAL}" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="${Math.min(100, Math.max(0, level)) / 100 * round} ${round}" transform="rotate(-90 ${n.x} ${n.y})"/>`;
+          };
+          // From a to b; below zero the power goes the other way.
+          const link = (a, b, flow, color, still = false) => {
+            const on = flow !== null && Math.round(Math.abs(flow)) >= 1, [s, e] = flow < 0 ? [b, a] : [a, b];
+            const far = Math.hypot(e.x - s.x, e.y - s.y), ux = (e.x - s.x) / far, uy = (e.y - s.y) / far;
+            const x1 = s.x + ux * s.r, y1 = s.y + uy * s.r, tx = e.x - ux * (e.r + 5), ty = e.y - uy * (e.r + 5), k = L.arrow;
+            const bx = tx - ux * k, by = ty - uy * k;
+            lines += `<path d="M${x1} ${y1} L${on && !still ? bx : tx} ${on && !still ? by : ty}" fill="none" stroke="${on ? color : 'var(--divider-color)'}" stroke-opacity="${on ? .5 : 1}" stroke-width="${on ? 4 + Math.min(6, Math.abs(flow) / 700) : 2.5}"/>`;
+            if (!on || still) return;
+            lines += `<path class="head" d="M${tx} ${ty} L${bx - uy * k * .65} ${by + ux * k * .65} L${bx + uy * k * .65} ${by - ux * k * .65} Z" fill="${color}"/>`;
+            lines += `<circle r="${k * .32}" fill="${color}"><animateMotion dur="2s" repeatCount="indefinite" path="M${x1} ${y1} L${bx} ${by}"/></circle>`;
+          };
+          const home = (n, name, use) => {
+            ring(n, INK);
+            icon(n.x, n.y - n.r * .5, n.r * .6, 'mdi:home', INK);
+            text(n.x, n.y + n.r * .02, L.name, esc(name), {wide: n.r * 1.72});
+            text(n.x, n.y + n.r * .42, L.big, watts(use), {bold: true, wide: n.r * 1.6});
+          };
+          // Nothing flows: small and grey.
+          const amount = (x, y, flow, side, size) => {
+            const on = flow !== null && Math.round(Math.abs(flow)) >= 1;
+            text(x, y, on ? size : L.small, watts(flow), {side, wide: L.label, bold: on, color: on ? INK : SOFT});
+          };
+          const mast = (n, flow, price) => {
+            const on = flow !== null && Math.round(Math.abs(flow)) >= 1;
+            ring(n, on ? BLUE : 'var(--divider-color)');
+            icon(n.x, n.y, n.r * 1.1, 'mdi:transmission-tower', on ? BLUE : 'var(--disabled-text-color)');
+            text(n.x, n.y + L.price, L.small, price, {wide: L.label});
+            amount(n.x, n.y + L.power, flow, 'c', L.big);
+          };
+          const extra = (n, flow, name, color) => {
+            const on = flow !== null && Math.round(Math.abs(flow)) >= 1;
+            link(n, L.home1, flow, color);
+            ring(n, on ? color : 'var(--divider-color)');
+            icon(n.x, n.y, n.r * 1.15, name, on ? color : 'var(--disabled-text-color)');
+            if (!n.none) amount(n.x + n.dx, n.y + n.dy, flow, n.side, L.small);
+          };
+          link(L.grid1, L.home1, grid, BLUE);
+          link(L.grid2, L.home2, grid2, BLUE);
+          extra({...L.sun, none: !there('sun')}, sun, 'mdi:white-balance-sunny', SUN);
+          extra({...L.car, none: !there('car')}, back(car), 'mdi:car-electric', CAR);
+          both.others.slice(0, 2).forEach((b, i) => {
+            const n = L.others[i], g = gives(b), level = value(b.soc);
+            link(n, L.home1, g.v, TEAL, g.still);
+            ring(n, 'var(--divider-color)', level ?? 0);
+            text(n.x, n.y, L.small, level === null ? '--' : Math.round(level) + '%', {wide: n.r * 2, bold: true});
+            const quiet = g.v === null || Math.round(Math.abs(g.v)) < 1;
+            const more = g.none ? '' : quiet ? `<br><span style="color:${SOFT}">${watts(g.v)}</span>` : `<br><b>${g.about ? '≈ ' : ''}${watts(g.v)}</b>`;
+            text(n.x + n.dx, n.y + n.dy, L.small, esc(b.name) + more, {side: n.side, wide: L.label});
+          });
+          if (main) {
+            const level = value(main.soc), a = L.bank, b = L.home2;
+            link(a, L.home1, to1.v, TEAL, to1.still);
+            if (second.live) {
+              link(a, b, to2, TEAL);
+              text(L.flow1.x, L.flow1.y, L.small, watts(to1.v), {side: L.flow1.side, wide: L.label, bold: true});
+              text(L.flow2.x, L.flow2.y, L.small, watts(to2), {side: L.flow2.side, wide: L.label, bold: true});
+            } else {
+              const d = Math.hypot(b.x - a.x, b.y - a.y), ux = (b.x - a.x) / d, uy = (b.y - a.y) / d;
+              lines += `<path class="apart" d="M${a.x + ux * (a.r + 9)} ${a.y + uy * (a.r + 9)} L${b.x - ux * (b.r + 5)} ${b.y - uy * (b.r + 5)}" fill="none" stroke="${SOFT}" stroke-width="2.5" stroke-dasharray="7 7"/>`;
+              text(L.apart.x, L.apart.y, L.small, L.apart.two ? 'Not<br>connected' : 'Not connected', {side: L.apart.side, wide: 110, color: SOFT});
+            }
+            ring(a, 'var(--divider-color)', level ?? 0);
+            icon(a.x, a.y - a.r * .42, a.r * .5, 'mdi:battery-medium', TEAL);
+            text(a.x, a.y + a.r * .22, L.level, level === null ? '--' : Math.round(level) + '%', {wide: a.r * 1.7, bold: true});
+            const power = bank.none ? '' : `<br><b style="font-size:${u(L.big)}">${bank.about ? '≈ ' : ''}${watts(bank.v)}</b>`;
+            text(L.bankName.x, L.bankName.y, L.name, esc(main.shared ? 'Shared battery' : main.name) + power, {side: L.bankName.side, wide: L.bankName.wide});
+          }
+          mast(L.grid1, grid, cents('sensor.electricity_planner_current_electricity_price'));
+          mast(L.grid2, grid2, cents(second.price));
+          home(L.home1, both.first, house);
+          home(L.home2, second.name, use2);
+          if (today) text(L.today.x, L.today.y, L.small, L.today.two ? `Today<br>${today.join('<br>')}` : `Today ${today.join(' · ')}`, {side: L.today.side, wide: L.today.wide, color: SOFT});
+          return `<div style="position:relative;container-type:inline-size;width:100%;aspect-ratio:${L.w}/${L.h}"><svg viewBox="0 0 ${L.w} ${L.h}" style="position:absolute;inset:0;width:100%;height:100%">${lines}${rings}</svg>${marks}</div>`;
+        };
+        const row = {
+          w: 1000, h: 312, ring: 9, arrow: 18, name: 17, big: 21, small: 17, level: 29, label: 120, price: -81, power: -57,
+          grid1: {x: 72, y: 165, r: 42}, home1: {x: 270, y: 165, r: 62}, bank: {x: 500, y: 165, r: 58}, home2: {x: 730, y: 165, r: 62}, grid2: {x: 928, y: 165, r: 42},
+          sun: {x: 270, y: 38, r: 27, dx: 38, dy: 0, side: 'l'}, car: {x: 400, y: 268, r: 29, dx: 40, dy: 4, side: 'l'},
+          others: [{x: 120, y: 268, r: 29, dx: 42, dy: 4, side: 'l'}, {x: 270, y: 276, r: 27, dx: 38, dy: 0, side: 'l'}],
+          bankName: {x: 500, y: 72, side: 'c', wide: 190}, apart: {x: 616, y: 136, side: 'c', two: true},
+          flow1: {x: 385, y: 138, side: 'c'}, flow2: {x: 615, y: 138, side: 'c'}, today: {x: 730, y: 254, side: 'c', wide: 300},
+        };
+        const pile = {
+          w: 374, h: 470, ring: 6.5, arrow: 13, name: 13, big: 16, small: 13.5, level: 20, label: 92, price: -38, power: 40,
+          sun: {x: 187, y: 28, r: 20, dx: 28, dy: 0, side: 'l'}, grid1: {x: 50, y: 130, r: 25}, home1: {x: 187, y: 130, r: 46}, car: {x: 324, y: 130, r: 23, dx: 0, dy: 36, side: 'c'},
+          others: [{x: 50, y: 222, r: 23, dx: 0, dy: 44, side: 'c'}, {x: 324, y: 212, r: 23, dx: 0, dy: 44, side: 'c'}],
+          bank: {x: 187, y: 272, r: 41}, bankName: {x: 238, y: 286, side: 'l', wide: 132}, apart: {x: 200, y: 342, side: 'l'},
+          flow1: {x: 200, y: 202, side: 'l'}, flow2: {x: 200, y: 342, side: 'l'},
+          home2: {x: 187, y: 414, r: 46}, grid2: {x: 50, y: 414, r: 25}, today: {x: 246, y: 414, side: 'l', wide: 124, two: true},
+        };
+        return `<style>.ep-both{container-type:inline-size;padding:8px}.ep-row{display:none}.ep-pile{max-width:480px;margin:auto}@container (min-width:640px){.ep-row{display:block}.ep-pile{display:none}}</style><div class="ep-both"><div class="ep-row">${draw(row)}</div><div class="ep-pile">${draw(pile)}</div></div>`;
+      ]]]
+# The values of the second house in words: on the page Technical, and on the first page
+# without the picture. both_houses.py leaves out the rows that have no sensor.
+values:
+  type: markdown
+  content: |
+    {%- macro tidy(value, form) %}{{ form | format(value | float) if is_number(value) else '--' }}{% endmacro %}
+    {%- set ns = namespace(power=0) %}
+    {%- for entity, turned in SECOND_GRID %}
+    {%- set factor = {'W': 1, 'kW': 1000, 'MW': 1000000}.get(state_attr(entity, 'unit_of_measurement')) %}
+    {%- set known = ns.power is not none and factor and is_number(states(entity)) %}
+    {%- set ns.power = ns.power + states(entity) | float * factor * (-1 if turned else 1) if known else none %}
+    {%- endfor %}
+    {%- set power = ns.power if SECOND_GRID else none %}
+    {#- The total of a meter that is silent since its start is 0: that is not known. -#}
+    {%- set silent = power is none and states('SECOND_USE') | float(0) == 0 %}
+    | Grid power | {{ '--' if power is none else '{:,.0f} W'.format(power | abs) ~ (' to the grid' if power < 0 else ' from the grid') }} |
+    |:--|--:|
+    | Price now | {{ '%.1f ct/kWh' | format(states('SECOND_PRICE') | float * 100) if is_number(states('SECOND_PRICE')) else '--' }} |
+    | Use today | {{ '--' if silent else tidy(states('SECOND_USE'), '%.1f kWh') }} |
+    | Cost today | {{ '--' if silent else tidy(states('SECOND_COST'), '€ %.2f') }}{{ ' (part)' if state_attr('SECOND_COST', 'use_without_price_kwh') | float(0) > 0 else '' }} |
+    | Meter | {{ {'ok': 'Readings available', 'starting': 'Starting'}.get(states('SECOND_STATUS'), 'Needs attention') }} |
+# On the page Prices, when its price is known to Home Assistant.
+price:
+  type: markdown
+  content: |
+    {% set price = states('SECOND_PRICE') %}
+    | Buy price | {{ '%.1f ct' | format(price | float * 100) if is_number(price) else 'not known' }} |
+    |:--|--:|

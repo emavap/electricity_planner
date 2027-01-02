@@ -691,12 +691,14 @@
                     "import_is_negative": "This sensor is below zero while the house uses power",
                     "energy_entities": "Energy meter (optional)",
                     "max_grid_power": "Limit of the main breaker",
+                    "first_name": "Name of the first house (optional)",
                     "remove": "Remove this connection and its sensors"
                 },
                 "data_description": {
                     "grid_power_entity": "The power through the meter now, in W or kW",
                     "energy_entities": "The counters of what was bought, in kWh. Choose both when day and night have their own counter. With them the use is exact; without them the power is added up",
-                    "max_grid_power": "Only to recognise readings that cannot be right, and to show when the use is above it"
+                    "max_grid_power": "Only to recognise readings that cannot be right, and to show when the use is above it",
+                    "first_name": "Only for the dashboard, to tell the houses apart. Empty: First house"
                 }
             },
             "meter_contract": {

@@ -34,7 +34,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
-from . import shared_page
+from . import both_houses, shared_page
 from .const import (
     CONF_ARBITRAGE_DEGRADATION_COST,
     CONF_ARBITRAGE_MINIMUM_PROFIT,
@@ -65,7 +65,7 @@ MANAGED_KEY = "electricity_planner_managed"
 # MUST be bumped whenever dashboard_template.yaml or the 3-phase appendix
 # changes so existing installs re-save on next reload. The deep-diff in
 # _save_dashboard is a defence-in-depth; this stamp is the primary signal.
-MANAGED_VERSION = 41  # Prices and units in the graphs
+MANAGED_VERSION = 42  # Words, units and one price of now on every page
 TEMPLATE_FILENAME = "dashboard_template.yaml"
 THREE_PHASE_APPENDIX_FILENAME = "dashboard_template_3phase_appendix.yaml"
 FORCE_FILENAME = "dashboard_template_force.yaml"
@@ -483,8 +483,16 @@ async def _async_write_dashboard(hass: HomeAssistant, entry) -> None:
         "entry_id": entry.entry_id,
         "version": MANAGED_VERSION,
     }
+    shown = await both_houses.async_show(
+        hass,
+        entry,
+        dashboard_config,
+        _async_load_template_text,
+        lambda text: _apply_replacements(text, replacements),
+        _page_problem,
+    )
     await shared_page.async_add_view(
-        hass, entry, dashboard_config, _async_load_template_text, MANAGED_KEY
+        hass, entry, dashboard_config, _async_load_template_text, MANAGED_KEY, shown
     )
     if missing:
         # Saved without these buttons; complete as soon as they are registered.
@@ -1050,6 +1058,22 @@ def _level_tile(entity_id: str, name: str, icon: str, color: str, width: int) ->
     }
 
 
+def _level_words(tiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return a table of names and levels, in whole percents as on the first page."""
+    rows = []
+    for tile in tiles:
+        name = re.sub(r"[<>&{}|]", "", tile["name"])
+        level = f"states('{tile['entity']}')"
+        rows.append(
+            f"| {name} | {{{{ ({level} | float | round | int) ~ '%' "
+            f"if is_number({level}) else '--' }}}} |"
+        )
+    return {
+        "type": "markdown",
+        "content": "\n".join([*rows[:1], "|:--|--:|", *rows[1:]]),
+    }
+
+
 def _add_device_cards(
     hass: HomeAssistant, entry, dashboard_config: dict[str, Any]
 ) -> None:
@@ -1097,12 +1121,18 @@ def _add_device_cards(
             else []
         ),
     }
+    # A tile shows the decimals of its sensor; the words of the page Why do not.
+    levels = {
+        key: [_level_words(tiles[key])] if tiles[key] else []
+        for key in ("electricity_planner:batteries", "electricity_planner:car")
+    }
     for view in dashboard_config["views"]:
+        cards = {**tiles, **levels} if view.get("path") == "why" else tiles
         for section in view.get("sections") or []:
             section["cards"] = [
                 new
                 for card in section.get("cards") or []
-                for new in tiles.get(card.get("type"), [card])
+                for new in cards.get(card.get("type"), [card])
             ]
 
 

@@ -373,7 +373,7 @@ CONF_OLD_INPUTS_ARE_MISSING = "old_inputs_are_missing"
 # is watched beside the planner (meter_connection.py). Read in connections.py and the pages.
 MORE_CONNECTIONS_LOCKED = False
 
-INTEGRATION_VERSION = "7.1.0"
+INTEGRATION_VERSION = "7.1.1"
 
 # The price limit at which the running car charge started, in the update data.
 CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"

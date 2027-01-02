@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import re
+
 import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -902,9 +904,11 @@ def test_pages_get_the_configured_batteries_and_car():
     )
     dashboard._add_device_cards(SimpleNamespace(data={}), entry, config)
     cards = [c for s in config["views"][4]["sections"] for c in s["cards"]]
-    tiles = [c for c in cards if c.get("features")]
-    assert [c["entity"] for c in tiles] == ["sensor.car", "sensor.big", "sensor.small"]
-    assert tiles[1]["name"] == "Battery, 30 kWh"
+    # Whole percents, as on the first page; a tile would show the decimals of its sensor.
+    words = [c["content"] for c in cards if "sensor." in c.get("content", "")][-2:]
+    assert re.findall(r"states\('([^']+)'\)", words[0])[0] == "sensor.car"
+    assert words[1].startswith("| Battery, 30 kWh | {{ (states('sensor.big')")
+    assert "sensor.small" in words[1].splitlines()[2]
     assert not [c for c in cards if c["type"].startswith("electricity_planner:")]
 
     config = yaml.safe_load(dashboard._load_template_text())

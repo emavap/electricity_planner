@@ -11,6 +11,7 @@ button_card_templates:
       - sensor.electricity_planner_plan
       - sensor.electricity_planner_solar_surplus_power
       - sensor.electricity_planner_force_charge
+      - sensor.electricity_planner_current_electricity_price
     variables:
       # Filled in by dashboard.py: [{soc, power, sign, name}], the largest first. The sign is
       # 1 when more than zero is known to mean charging, else null.
@@ -53,7 +54,7 @@ button_card_templates:
     show_icon: true
     styles:
       card:
-        - height: 64px
+        - height: 76px
         - padding: 8px 4px
       grid:
         - grid-template-areas: '"i" "n"'
@@ -64,6 +65,8 @@ button_card_templates:
         - height: 26px
       name:
         - font-size: 13px
+        - line-height: 15px
+        - white-space: normal
         - font-weight: 500
 cards:
   # 1. What happens now, and the next step. One tap: why.
@@ -99,7 +102,7 @@ cards:
           const level = main ? Number.parseFloat(states[main.soc]?.state) : NaN;
           const known = Number.isFinite(level);
           const round = 2 * Math.PI * 48;
-          const second = warning ?? a.next_short ?? '';
+          const second = (warning ?? a.next_short ?? '').replace('Never charge is on', 'No grid charging is on');
           return `
             <div style="display:flex;align-items:center;gap:16px;box-sizing:border-box;min-height:144px;padding:14px 16px;white-space:normal;color:#fff">
               <div style="position:relative;width:108px;height:108px;flex:none">
@@ -109,7 +112,7 @@ cards:
                     stroke-dasharray="${known ? round * level / 100 : 0} ${round}" transform="rotate(-90 54 54)"/>
                 </svg>
                 <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center">
-                  <div style="display:flex;align-items:center;font-size:34px;line-height:36px;font-weight:700">${known ? Math.round(level) + '<span style="font-size:18px;margin-top:8px">%</span>' : '–'}</div>
+                  <div style="display:flex;align-items:center;font-size:34px;line-height:36px;font-weight:700">${known ? Math.round(level) + '<span style="font-size:18px;margin-top:8px">%</span>' : '--'}</div>
                   ${list.length > 1 ? `<div class="which" style="font-size:12px;line-height:14px;font-weight:500">${main.name}</div>` : ''}
                 </div>
               </div>
@@ -127,19 +130,19 @@ cards:
     custom_fields:
       body: |
         [[[
-          const p = states['sensor.electricity_planner_solar_surplus_power']?.attributes ?? {};
           const num = (v) => Number.isFinite(Number.parseFloat(v)) ? Number.parseFloat(v) : null;
           const watts = (v) => Math.abs(v) >= 1000 ? (Math.abs(v) / 1000).toFixed(1) + ' kW' : Math.round(Math.abs(v)) + ' W';
-          // The planner counts a missing reading as zero: ask the sensors themselves.
+          // Every value straight from its sensor: the planner counts a missing one as zero.
           const factor = {W: 1, kW: 1000, MW: 1000000};
           const read = (id) => {
             const s = states[id], v = num(s?.state), f = factor[s?.attributes?.unit_of_measurement];
             return v === null || !f ? null : v * f;
           };
-          const all = (...names) => names.every((n) => variables.sources[n].every((id) => read(id) !== null));
-          const sun = all('sun') ? num(p.solar_production) : null, car = all('car') ? num(p.car_charging_power) : null;
-          const house = all('house') ? num(p.house_consumption) : null;
-          const grid = !all('grid') || num(p.grid_import) === null ? null : num(p.grid_import) - (num(p.grid_export) ?? 0);
+          const sum = (n) => variables.sources[n].reduce((t, id) => t === null || read(id) === null ? null : t + read(id), 0);
+          const there = (n) => variables.sources[n].length > 0;
+          const sun = sum('sun'), car = sum('car'), house = there('house') ? sum('house') : null;
+          // The grid sensor of the planner is below zero while the house buys.
+          const grid = there('grid') && sum('grid') !== null ? -sum('grid') : null;
           // What is left over goes into the batteries. Small values are noise. The house
           // sensor should not contain the car, but no setting says so: while the car takes
           // power there is no estimate, because the car could be counted twice.
@@ -157,9 +160,9 @@ cards:
           });
           const three = list.length > 2, W = 374, H = three ? 282 : 232, C = [187, 110];
           const nodes = [
-            {x: 187, y: 31, icon: 'mdi:white-balance-sunny', color: '#fb8c00', flow: sun, missing: sun === null, side: 'r'},
+            {x: 187, y: 31, icon: 'mdi:white-balance-sunny', color: '#fb8c00', flow: there('sun') ? sun : null, missing: sun === null, side: 'r'},
             {x: 48, y: 110, icon: 'mdi:transmission-tower', color: '#1e88e5', flow: grid, missing: grid === null, side: 'b'},
-            {x: 326, y: 110, icon: 'mdi:car-electric', color: '#8e5bd0', flow: car === null ? null : -car, missing: car === null, side: 'b'},
+            {x: 326, y: 110, icon: 'mdi:car-electric', color: '#8e5bd0', flow: !there('car') || car === null ? null : -car, missing: car === null, side: 'b'},
           ];
           // More than three do not fit on a phone: the largest three.
           const places = three ? [[62, 209], [187, 209], [312, 209]] : list.length > 1 ? [[104, 197], [270, 197]] : [[187, 199]];
@@ -173,7 +176,7 @@ cards:
           let lines = '', marks = '';
           const at = (x, y, w, align, html) => `<div style="position:absolute;left:${x / W * 100}%;top:${y / H * 100}%;width:${w}px;transform:translate(${align === 'l' ? '0' : align === 'r' ? '-100%' : '-50%'},-50%);text-align:${align === 'l' ? 'left' : align === 'r' ? 'right' : 'center'};line-height:17px">${html}</div>`;
           for (const n of nodes) {
-            const on = n.flow !== null && Math.abs(n.flow) >= 25;
+            const on = n.flow !== null && Math.round(Math.abs(n.flow)) >= 1;
             const [x1, y1, x2, y2] = n.flow > 0 ? [n.x, n.y, ...C] : [...C, n.x, n.y];
             const path = `M${x1} ${y1} L${x2} ${y2}`;
             lines += `<path d="${path}" fill="none" stroke="${on ? n.color : 'var(--divider-color)'}" stroke-width="${on ? 3 + Math.min(4, Math.abs(n.flow) / 900) : 2}" stroke-opacity="${on ? .4 : 1}"/>`;
@@ -188,13 +191,13 @@ cards:
             lines += `<circle cx="${n.x}" cy="${n.y}" r="25" fill="var(--ha-card-background, var(--card-background-color, #fff))" stroke="${on && n.level == null ? n.color : 'var(--divider-color)'}" stroke-width="${n.level != null ? 4 : 2}"/>${ring}`;
             marks += at(n.x, n.y, 50, 'c', `<ha-icon icon="${n.icon}" style="--mdc-icon-size:27px;display:block;height:27px;color:${on || n.level != null ? n.color : 'var(--disabled-text-color)'}"></ha-icon>`);
             const name = n.name ? `<span class="which" style="font-size:12px;color:var(--primary-text-color)">${n.name}</span><br>` : '';
-            const label = name + `${n.level != null ? `<span style="font-size:14px;color:var(--secondary-text-color)">${Math.round(n.level)}%</span>` : ''}${on ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--primary-text-color)">${n.about ? '≈ ' : ''}${watts(n.flow)}</b>` : n.missing ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--secondary-text-color)">?</b>` : ''}`;
+            const label = name + `${n.level != null ? `<span style="font-size:14px;color:var(--secondary-text-color)">${Math.round(n.level)}%</span>` : ''}${on ? `${n.level != null ? '<br>' : ''}<b style="font-size:16px;color:var(--primary-text-color)">${n.about ? '≈ ' : ''}${watts(n.flow)}</b>` : n.missing || n.flow !== null ? `${n.level != null ? '<br>' : ''}<span style="font-size:13px;color:var(--secondary-text-color)">${n.missing ? '--' : '0 W'}</span>` : ''}`;
             marks += n.side === 'b' ? at(n.x, n.y + 38, 80, 'c', label) : n.side === 'u' ? at(n.x, n.y + 48, 120, 'c', label.replace(/%<\/span><br>/, '%</span> ')) : at(n.x + (n.side === 'r' ? 34 : -34), n.y, 66, n.side === 'r' ? 'l' : 'r', label);
           }
           // Several batteries without a power sensor: one estimate for all of them.
           if (!measured && list.length > 1 && total !== null) marks += at(three ? 262 : 187, three ? 138 : 197, 90, 'c', `<b style="font-size:16px;color:var(--teal-color, #009688)">≈ ${watts(total)} ${total > 0 ? '↓' : '↑'}</b>`);
           lines += `<circle cx="${C[0]}" cy="${C[1]}" r="36" fill="var(--ha-card-background, var(--card-background-color, #fff))" stroke="var(--primary-text-color)" stroke-width="2.5"/>`;
-          marks += at(C[0], C[1], 66, 'c', `<ha-icon icon="mdi:home" style="--mdc-icon-size:26px;display:block;height:24px;color:var(--primary-text-color)"></ha-icon><b style="font-size:15px;color:var(--primary-text-color)">${house === null ? '?' : watts(house)}</b>`);
+          marks += at(C[0], C[1], 66, 'c', `<ha-icon icon="mdi:home" style="--mdc-icon-size:26px;display:block;height:24px;color:var(--primary-text-color)"></ha-icon><b style="font-size:15px;color:var(--primary-text-color)">${house === null ? '--' : watts(house)}</b>`);
           return `<div style="position:relative;width:100%;aspect-ratio:${W}/${H}"><svg viewBox="0 0 ${W} ${H}" style="position:absolute;inset:0;width:100%;height:100%">${lines}</svg>${marks}</div>`;
         ]]]
   # 3. The price per hour, and the hours in which the plan charges.
@@ -240,7 +243,7 @@ cards:
           const top = Math.max(high, low < 0 ? 0 : bottom + 4), y = (p) => B - (p - bottom) / (top - bottom) * (B - T);
           const base = y(Math.max(bottom, 0));
           const text = (x, yy, t, more = '') => `<text x="${x}" y="${yy}" font-size="13" text-anchor="middle" fill="var(--secondary-text-color)" ${more}>${t}</text>`;
-          let out = text(L - 24, 18, 'Price, ct/kWh', 'class="head" style="text-anchor:start;font-weight:500"');
+          let out = text(L - 24, 18, 'Average per hour, ct/kWh', 'class="head" style="text-anchor:start;font-weight:500"');
           const ticks = [];
           for (const v of [Math.ceil(bottom), Math.floor(Math.max(high, bottom < 0 ? 0 : high)), ...(bottom < 0 ? [0] : []), Math.round((bottom + top) / 2)]) {
             if (ticks.every((t) => Math.abs(y(t) - y(v)) >= 17)) ticks.push(v);
@@ -257,12 +260,15 @@ cards:
             if (w > 0) out += `<rect x="${x}" y="44" width="${w}" height="${B - 44}" fill="#1e88e5" opacity=".25"/><rect x="${x}" y="${B + 4}" width="${w}" height="7" fill="#1e88e5"/>`;
           }
           // A price above every bar where there is room: with many bars about every second
-          // one, and always the cheapest and the dearest. The present hour has a large one.
+          // one, and always the cheapest and the dearest. The price of now stands apart.
+          // The large number is the price of this moment, not the average of its hour.
+          const live = Number.parseFloat(states['sensor.electricity_planner_current_electricity_price']?.state);
+          const nowText = Number.isFinite(live) ? `Now ${Math.round(live * 100) || 0} ct/kWh` : 'Now -- ct/kWh';
           const labels = [], number = (b) => String(Math.round(b.p) || 0);
           const size = bars.some((b) => number(b).length > 2) ? 12 : 13, middle = (b) => place(b.h) + b.w * step / 2;
           const say = (b) => {
             const half = (number(b).replace('-', '').length * .57 + (b.p <= -.5 ? .38 : 0)) * size / 2 + .7;
-            if (b.h === now || labels.some((o) => Math.abs(middle(o.b) - middle(b)) < o.half + half)) return;
+            if (labels.some((o) => Math.abs(middle(o.b) - middle(b)) < o.half + half)) return;
             labels.push({b, half});
           };
           say(bars.find((b) => b.p === low)); say(bars.find((b) => b.p === high));
@@ -272,9 +278,8 @@ cards:
             out += `<rect x="${x + gap / 2}" y="${top1}" width="${b.w * step - gap}" height="${h}" rx="2" fill="${tint(b.p)}" opacity="${b.h < now ? .3 : 1}"/>`;
             if (b.h !== now) continue;
             out += `<rect x="${x + gap / 2 - 2}" y="${top1 - 2}" width="${b.w * step - gap + 4}" height="${h + 4}" rx="3" fill="none" stroke="var(--primary-text-color)" stroke-width="2"/>`;
-            out += `<line x1="${middle(b)}" x2="${middle(b)}" y1="43" y2="${top1 - 3}" stroke="var(--primary-text-color)" stroke-width="1.5"/>`;
-            out += `<text class="now" x="${Math.min(W - 44, Math.max(L + 10, middle(b)))}" y="38" font-size="17" font-weight="700" text-anchor="middle" fill="var(--primary-text-color)">${number(b)} ct/kWh</text>`;
           }
+          out += `<text class="now" x="${W - R}" y="38" font-size="17" font-weight="700" text-anchor="end" fill="var(--primary-text-color)">${nowText}</text>`;
           for (const {b} of labels) {
             const top1 = Math.min(y(b.p), base);
             out += `<text class="price" x="${middle(b)}" y="${top1 - 4}" font-size="${size}" font-weight="500" text-anchor="middle" fill="var(--primary-text-color)" opacity="${b.h < now ? .7 : 1}" style="paint-order:stroke;stroke:var(--ha-card-background, var(--card-background-color, #fff));stroke-width:3px;stroke-linejoin:round">${number(b)}</text>`;
@@ -309,13 +314,13 @@ cards:
     template: electricity_planner_button
     grid_options: {columns: 4, rows: auto}
     entity: sensor.electricity_planner_force_charge
-    name: Charge now
+    name: Charge battery now
     icon: mdi:battery-charging-high
     tap_action:
       action: perform-action
       perform_action: button.press
       target: {entity_id: button.electricity_planner_force_battery_start}
-      confirmation: {text: "Charge the battery now, at any price?"}
+      confirmation: {text: "Charge the battery now, at any price? It stops at the chosen level, at the latest after 12 hours."}
     styles:
       card:
         - background: "[[[ return entity?.attributes?.battery_active ? '#1e88e5' : '' ]]]"
@@ -326,12 +331,12 @@ cards:
     template: electricity_planner_button
     grid_options: {columns: 4, rows: auto}
     entity: switch.electricity_planner_disable_battery_charging
-    name: Never charge
+    name: No grid charging
     icon: mdi:battery-off
     tap_action:
       action: toggle
       confirmation:
-        text: "[[[ return entity?.state === 'on' ? 'Allow charging from the grid again?' : 'Never charge the battery from the grid, until you switch this off?' ]]]"
+        text: "[[[ return entity?.state === 'on' ? 'Allow charging from the grid again?' : 'No charging of the battery from the grid, until you switch this off?' ]]]"
     styles:
       card:
         - background: "[[[ return entity?.state === 'on' ? '#6d4c41' : '' ]]]"

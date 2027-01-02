@@ -7,7 +7,7 @@
     {% set f = 'sensor.electricity_planner_force_charge' %}
     {% if state_attr(f, 'text') %}
     ### {{ state_attr(f, 'text') }}
-    {{ state_attr(f, 'detail') or '' }}
+    {{ (state_attr(f, 'detail') or '') | replace('Never charge from the grid', 'No grid charging') }}
     {% endif %}
 - type: conditional
   conditions:
@@ -54,7 +54,7 @@
     confirmation:
       text: >-
         Charge the battery now, at any price? It stops at the chosen percentage,
-        at the latest after 12 hours. "Never charge from the grid" waits
+        at the latest after 12 hours. "No grid charging" waits
         meanwhile and counts again afterwards.
 - type: button
   grid_options: {columns: 6, rows: 2}

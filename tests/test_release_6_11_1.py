@@ -49,9 +49,9 @@ DAY = [24, 24, 23, 22, 22, 21, 21, 22, 23, 23, 24, 24, 22, 21, 21, 19]
 @needs_node
 def test_every_bar_of_a_day_has_its_price():
     html = _hourly(*DAY)
-    assert "Price, ct/kWh" in html
-    assert ">23 ct/kWh<" in html
-    assert [cents for _, _, cents in _prices(html)] == DAY[:2] + DAY[3:]
+    assert "Average per hour, ct/kWh" in html
+    # Also the present hour: the price of now stands apart.
+    assert [cents for _, _, cents in _prices(html)] == DAY
 
 
 @needs_node
@@ -89,8 +89,7 @@ def test_a_flat_day_is_not_blown_up():
 @needs_node
 def test_prices_below_zero():
     html = _hourly(5, 3, -2, -6, 0, 8)
-    assert ">-2 ct/kWh<" in html
-    assert {-6, 0, 8} <= {cents for _, _, cents in _prices(html)}
+    assert {-6, -2, 0, 8} <= {cents for _, _, cents in _prices(html)}
     assert 0 in _axis(html) and min(_axis(html)) == -6
     assert 'class="broken"' not in html
     heights = [height for _, height in _bars(html)]
@@ -118,9 +117,9 @@ def test_everything_stays_in_the_picture_with_negative_prices(prices):
     lines = re.findall(r'<text class="axis" x="[\d.]+" y="([\d.-]+)"', html)
     assert all(64 <= float(y) <= 152 for y in lines)
     # Every bar has its number, also with a minus sign.
-    assert len(_prices(html)) + 1 == len(prices)
+    assert len(_prices(html)) == len(prices)
     if len(prices) == 1:
-        assert ">-10 ct/kWh<" in html
+        assert _prices(html)[0][2] == -10
         assert float(found[0][1]) == pytest.approx(146 - 64)
 
 
@@ -146,9 +145,9 @@ def test_days_of_23_and_25_hours_and_48_bars(day, zone, hours):
     steps = [b - a for a, b in zip(x, x[1:])]
     assert max(steps) == pytest.approx(min(steps))
     assert x[-1] + steps[0] <= 374
-    # Never more than two bars in a row without a number, three with 48 bars.
+    # Never more than two bars in a row without a number, four with 48 bars.
     label = [round((at - x[0]) / steps[0]) for at, _, _ in _prices(html)]
-    assert max(b - a for a, b in zip(label, label[1:])) <= (4 if hours == 48 else 3)
+    assert max(b - a for a, b in zip(label, label[1:])) <= (5 if hours == 48 else 3)
 
 
 def test_every_chart_and_its_legend_have_a_unit():

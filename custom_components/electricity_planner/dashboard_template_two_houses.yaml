@@ -50,10 +50,11 @@ meter:
   content: |-
     {% set cost = states('METER_COST_TODAY') %}
     {% set missing = state_attr('METER_COST_TODAY', 'use_without_price_kwh') %}
-    Use today: {{ states('METER_USE_TODAY', with_unit=True) }}
+    {% set use, price = states('METER_USE_TODAY'), states('METER_PRICE') %}
+    Use today: {{ '%.2f kWh' | format(use | float) if is_number(use) else '--' }}
 
-    Price: {{ states('METER_PRICE', with_unit=True) }}
+    Price: {{ '%.1f ct/kWh' | format(price | float * 100) if is_number(price) else '--' }}
 
-    Status: {{ states('METER_STATUS') }}
+    Meter: {{ 'readings available' if states('METER_STATUS') == 'ok' else 'needs attention' }}
 
-    Cost today: {{ 'not counted' if cost in ['unknown', 'unavailable'] else 'EUR ' ~ '%.2f' | format(cost | float) }}{% if missing %}; {{ missing }} kWh without a price{% endif %}
+    Cost today: {{ 'not counted' if cost in ['unknown', 'unavailable'] else '€ ' ~ '%.2f' | format(cost | float) }}{% if missing %}; {{ missing }} kWh without a price{% endif %}

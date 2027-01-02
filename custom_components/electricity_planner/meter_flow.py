@@ -23,6 +23,7 @@ from .connections import (
     MONTHLY,
     meters_of,
     stored_connections,
+    targets_of,
 )
 from .const import CONF_EXTRA_CONNECTIONS, CONF_ONLY_METER, DEFAULT_MAX_GRID_POWER
 from .inputs import _FACTORS
@@ -110,6 +111,12 @@ class MeterPages:
                     "max_grid_power", DEFAULT_MAX_GRID_POWER
                 ),
             }
+            if self._asks_first_name():
+                name = str(user_input.get("first_name") or "").strip()
+            else:
+                name = self._meter.get("first_name")
+            if name:
+                values["first_name"] = name
             errors = self._check_meter(values)
             if not errors:
                 self._meter_contracts_left = [dict(c) for c in values["contracts"]]
@@ -124,11 +131,24 @@ class MeterPages:
                 1000, 50000
             ),
         }
+        if self._asks_first_name():
+            name = values.get("first_name")
+            if user_input is None and not name:
+                stored = (meter.get("first_name") for meter in meters_of(self._entry))
+                name = next(filter(None, stored), None)
+            described = {"suggested_value": name}
+            fields[vol.Optional("first_name", description=described)] = _TEXT
         if values.get("key"):
             fields[vol.Optional("remove", default=False)] = _SWITCH
         return self.async_show_form(
             step_id="meter", data_schema=vol.Schema(fields), errors=errors
         )
+
+    def _asks_first_name(self) -> bool:
+        """Return whether the first house has no name in the shared targets yet."""
+        house = targets_of(self._entry).get("first")
+        name = house.get("name") if isinstance(house, Mapping) else None
+        return not str(name or "").strip()
 
     def _wrong_unit(self, names: Iterable[str | None], kind: str) -> bool:
         """Return whether a sensor has a value in another unit than can be used."""
@@ -254,6 +274,11 @@ class MeterPages:
             len(items),
         )
         items[place : place + 1] = [] if meter is None else [meter]
+        if meter is not None and self._asks_first_name():
+            # One name for the first house, also with more meters.
+            for number, item in enumerate(items):
+                if item is not meter and isinstance(item, Mapping):
+                    items[number] = {k: v for k, v in item.items() if k != "first_name"}
         return self.async_create_entry(
             title="", data={**self._entry.options, CONF_EXTRA_CONNECTIONS: items}
         )

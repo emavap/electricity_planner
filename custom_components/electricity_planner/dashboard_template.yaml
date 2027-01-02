@@ -26,6 +26,41 @@ views:
     sections:
       - type: grid
         cards:
+          - {type: heading, heading: "Now, per kWh", icon: mdi:cash}
+          - type: markdown
+            content: |
+              {%- macro ct(value, digits) %}{{ ('%.' ~ digits ~ 'f ct') | format(value | float * 100) if is_number(value) else 'not known' }}{% endmacro %}
+              | Buy price | {{ ct(states('sensor.electricity_planner_current_electricity_price'), 1) }} |
+              |:--|--:|
+              | Sell price | {{ ct(states('sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price'), 1) }} |
+              | Market price | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'raw_current_price'), 1) }} |
+              | Network | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'transport_cost'), 1) }} |
+              | Dearest today | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'highest_price'), 1) }} |
+              | Cheapest today | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'lowest_price'), 1) }} |
+          - {type: heading, heading: "Coming", icon: mdi:clock-outline}
+          - type: markdown
+            content: |
+              {%- macro ct(value, digits) %}{{ ('%.' ~ digits ~ 'f ct') | format(value | float * 100) if is_number(value) else 'not known' }}{% endmacro %}
+              {% set f = 'sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights' %}
+              {% if state_attr(f, 'available') and state_attr(f, 'cheapest_interval_price') is not none %}
+              {% if state_attr(f, 'stale') %}
+              ⚠️ Old prices: Nord Pool gives none now.
+
+              {% endif %}
+              | Cheapest quarter | {{ (state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'cheapest_interval_start') | as_datetime | as_local).strftime('%a %H:%M') }} | {{ ct(state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'cheapest_interval_price'), 1) }} |
+              |:--|:--|--:|
+              {%- if state_attr(f, 'best_window_start') %}
+              | Cheapest {{ '%g' | format(state_attr(f, 'best_window_hours') | float(0)) }} hours | {{ (state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'best_window_start') | as_datetime | as_local).strftime('%a %H:%M') }} | {{ ct(state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'best_window_average_price'), 1) }} |
+              {%- endif %}
+              {% else %}
+              Not known. Is Nord Pool chosen in the settings of this integration?
+              {% endif %}
+              {%- if 'today only' in states('sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices') %}
+
+              The prices of tomorrow are not known yet.
+              {%- endif %}
+      - type: grid
+        cards:
           - type: custom:apexcharts-card
             header:
               title: Buying, ct/kWh
@@ -64,8 +99,8 @@ views:
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
                 name: Network, ct/kWh
                 type: line
-                stroke_width: 1
-                color: "#b9770e"
+                stroke_width: 2
+                color: "#e08e0b"
                 curve: straight
                 extend_to: false
                 opacity: 0.85
@@ -79,8 +114,8 @@ views:
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
                 name: Market price, ct/kWh
                 type: line
-                stroke_width: 1
-                color: "#566573"
+                stroke_width: 2
+                color: "#8796a5"
                 curve: straight
                 extend_to: false
                 opacity: 0.8
@@ -227,8 +262,8 @@ views:
               - entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices
                 name: Market price, ct/kWh
                 type: line
-                stroke_width: 1
-                color: "#566573"
+                stroke_width: 2
+                color: "#8796a5"
                 curve: straight
                 extend_to: false
                 opacity: 0.8
@@ -314,7 +349,7 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
-              title: "Last 24 hours: ct/kWh, on/off"
+              title: "Buy and sell prices, last 24 hours, ct/kWh"
               show_states: false
             graph_span: 24h
             span:
@@ -341,17 +376,6 @@ views:
                       EVAL:function(value) {
                         return Math.round(value * 100) + ' ct';
                       }
-                - id: decisions
-                  opposite: true
-                  min: -0.05
-                  max: 1.05
-                  labels:
-                    formatter: |
-                      EVAL:function(value) {
-                        if (value >= 0.75) { return 'On'; }
-                        if (value <= 0.25) { return 'Off'; }
-                        return '';
-                      }
             series:
               - entity: sensor.electricity_planner_current_electricity_price
                 name: Buy price, ct/kWh
@@ -373,84 +397,8 @@ views:
                 yaxis_id: price
                 show:
                   legend_value: false
-              - entity: binary_sensor.electricity_planner_battery_charge_from_grid
-                name: Battery may charge, on/off
-                type: line
-                yaxis_id: decisions
-                curve: stepline
-                stroke_width: 1
-                color: "#e74c3c"
-                transform: |
-                  const normalized = typeof x === 'string' ? x.toLowerCase() : x;
-                  return normalized === 'on' || normalized === 'true' || normalized === true || normalized === 1 ? 1 : 0;
-                show:
-                  legend_value: false
-              - entity: binary_sensor.electricity_planner_car_charge_from_grid
-                name: Car may charge, on/off
-                type: line
-                yaxis_id: decisions
-                curve: stepline
-                stroke_width: 1
-                color: "#f39c12"
-                transform: |
-                  const normalized = typeof x === 'string' ? x.toLowerCase() : x;
-                  return normalized === 'on' || normalized === 'true' || normalized === true || normalized === 1 ? 0.8 : 0;
-                show:
-                  legend_value: false
-              - entity: binary_sensor.electricity_planner_solar_feed_in_grid
-                name: Sun may be sold, on/off
-                type: line
-                yaxis_id: decisions
-                curve: stepline
-                stroke_width: 1
-                color: "#3498db"
-                transform: |
-                  const normalized = typeof x === 'string' ? x.toLowerCase() : x;
-                  return normalized === 'on' || normalized === 'true' || normalized === true || normalized === 1 ? 0.6 : 0;
-                show:
-                  legend_value: false
-              - entity: binary_sensor.electricity_planner_solar_derating_alarm
-                name: Inverter alarm, on/off
-                type: line
-                yaxis_id: decisions
-                curve: stepline
-                stroke_width: 1
-                color: "#9b59b6"
-                transform: |
-                  const normalized = typeof x === 'string' ? x.toLowerCase() : x;
-                  return normalized === 'on' || normalized === 'true' || normalized === true || normalized === 1 ? 0.4 : 0;
-                show:
-                  legend_value: false
       - type: grid
         cards:
-          - {type: heading, heading: "Now, per kWh", icon: mdi:cash}
-          - type: markdown
-            content: |
-              {%- macro ct(value, digits) %}{{ ('%.' ~ digits ~ 'f ct') | format(value | float * 100) if is_number(value) else 'not known' }}{% endmacro %}
-              | Buy price | {{ ct(states('sensor.electricity_planner_current_electricity_price'), 1) }} |
-              |:--|--:|
-              | Market price | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'raw_current_price'), 1) }} |
-              | Network | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'transport_cost'), 1) }} |
-              | Dearest today | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'highest_price'), 1) }} |
-              | Cheapest today | {{ ct(state_attr('sensor.electricity_planner_current_electricity_price', 'lowest_price'), 1) }} |
-          - {type: heading, heading: "Coming", icon: mdi:clock-outline}
-          - type: markdown
-            content: |
-              {%- macro ct(value, digits) %}{{ ('%.' ~ digits ~ 'f ct') | format(value | float * 100) if is_number(value) else 'not known' }}{% endmacro %}
-              {% set f = 'sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights' %}
-              {% if state_attr(f, 'available') and state_attr(f, 'cheapest_interval_price') is not none %}
-              {% if state_attr(f, 'stale') %}
-              ⚠️ Old prices: Nord Pool gives none now.
-
-              {% endif %}
-              | Cheapest quarter | {{ (state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'cheapest_interval_start') | as_datetime | as_local).strftime('%a %H:%M') }} | {{ ct(state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'cheapest_interval_price'), 1) }} |
-              |:--|:--|--:|
-              {%- if state_attr(f, 'best_window_start') %}
-              | Cheapest {{ '%g' | format(state_attr(f, 'best_window_hours') | float(0)) }} hours | {{ (state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'best_window_start') | as_datetime | as_local).strftime('%a %H:%M') }} | {{ ct(state_attr('sensor.electricity_planner_diagnostics_monitoring_price_forecast_insights', 'best_window_average_price'), 1) }} |
-              {%- endif %}
-              {% else %}
-              Not known. Is Nord Pool chosen in the settings of this integration?
-              {% endif %}
           - {type: heading, heading: "How it is calculated", icon: mdi:calculator}
           - type: markdown
             content: |
@@ -481,7 +429,7 @@ views:
           - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_smart_charge_max_soc, name: Charge up to, icon: mdi:battery-charging-100, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_smart_charge_reserve_soc, name: Keep for peaks, icon: mdi:battery-20, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: markdown, text_only: true, content: "At this level the grid powers the house. The rest is for high peaks."}
-          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_disable_battery_charging, name: Never charge from the grid, icon: mdi:battery-off, tap_action: {action: toggle, confirmation: {text: "Change the choice never to charge the battery from the grid?"}}}
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_disable_battery_charging, name: No grid charging, icon: mdi:battery-off, tap_action: {action: toggle, confirmation: {text: "Change the block on charging the battery from the grid? A block stays until you switch it off."}}}
           - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_negative_arbitrage_buy_mode, name: Charge when I get paid, icon: mdi:cash-plus, tap_action: {action: toggle}}
           - type: markdown
             text_only: true
@@ -506,11 +454,12 @@ views:
           - type: electricity_planner:force
           - {type: button, name: Battery waits 2 hours, icon: mdi:battery-remove, icon_height: 32px, grid_options: {columns: 6, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.set_manual_override, data: {target: battery, action: force_wait, duration: 120, reason: Dashboard, entry_id: electricity_planner_entry}, confirmation: {text: "Do not charge the battery from the grid for 2 hours?"}}}
           - {type: button, name: Car waits 2 hours, icon: mdi:car-off, icon_height: 32px, grid_options: {columns: 6, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.set_manual_override, data: {target: car, action: force_wait, duration: 120, reason: Dashboard, entry_id: electricity_planner_entry}, confirmation: {text: "Do not charge the car from the grid for 2 hours?"}}}
-          - {type: button, name: Back to automatic, icon: mdi:restore, icon_height: 32px, grid_options: {columns: 12, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.clear_manual_override, data: {target: all, entry_id: electricity_planner_entry}, confirmation: {text: "End all choices by hand, also 'Never charge from the grid'?"}}}
+          - {type: button, name: Back to automatic, icon: mdi:restore, icon_height: 32px, grid_options: {columns: 12, rows: 2}, tap_action: {action: perform-action, perform_action: electricity_planner.clear_manual_override, data: {target: all, entry_id: electricity_planner_entry}, confirmation: {text: "End all choices by hand, also 'No grid charging'?"}}}
+          - {type: markdown, text_only: true, content: "Back to automatic ends every choice by hand. The battery may then charge from the grid again."}
       - type: grid
         cards:
-          - {type: heading, heading: "Only without a plan", icon: mdi:backup-restore}
-          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_max_soc_threshold, name: Charge up to, icon: mdi:battery-charging-medium, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
+          - {type: heading, heading: "When there is no charging plan", icon: mdi:backup-restore}
+          - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_max_soc_threshold, name: Without plan up to, icon: mdi:battery-charging-medium, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_max_soc_threshold_sunny, name: Before sunny day, icon: mdi:weather-sunny, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_sunny_forecast_threshold_kwh, name: Sunny day from, icon: mdi:weather-partly-cloudy, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: markdown, text_only: true, content: "Levels of all batteries together. Without prices nothing charges from the grid."}
@@ -524,39 +473,82 @@ views:
     sections:
       - type: grid
         cards:
-          - type: entities
+          - type: markdown
             title: Why (texts of the planner)
-            show_header_toggle: false
-            entities:
-              - {type: attribute, entity: binary_sensor.electricity_planner_battery_charge_from_grid, attribute: reason, name: House battery}
-              - {type: attribute, entity: binary_sensor.electricity_planner_car_charge_from_grid, attribute: reason, name: Car}
-              - {type: attribute, entity: sensor.electricity_planner_car_charger_limit, attribute: charger_limit_reason, name: Car limit}
-              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: grid_setpoint_reason, name: Grid setpoint}
-              - {type: attribute, entity: binary_sensor.electricity_planner_solar_feed_in_grid, attribute: reason, name: Selling sun}
-              - {type: attribute, entity: sensor.electricity_planner_inverter_derating_target, attribute: inverter_derating_reason, name: Inverter limit}
-              - {type: attribute, entity: switch.electricity_planner_arbitrage_mode, attribute: reason, name: Selling from the battery}
-              - {type: attribute, entity: switch.electricity_planner_negative_arbitrage_buy_mode, attribute: reason, name: Paid to use power}
-          - type: entities
+            content: |
+              {#- The sentences of the planner, with cents and local times. -#}
+              {%- macro say(text) -%}
+              {%- set ns = namespace(t=(text or 'Not known') | string) -%}
+              {%- for old, new in [
+                ('No eligible buy slots are currently available at or below', 'No hours at or below'),
+                ('Arbitrage mode disabled', 'Selling from the battery is off'),
+                ('Net feed-in price', 'Sell price'),
+                (' - enable solar export (surplus:', ', so the sun may be sold (left over:'),
+                ('Feed-in allowed - set inverter to max power', 'The sun may be sold, so the inverter has no limit'),
+                ('Smart: ', '')] -%}
+                {%- set ns.t = ns.t | replace(old, new) -%}
+              {%- endfor -%}
+              {%- for price in ns.t | regex_findall('-?[0-9]+[.][0-9]+ ?€/kWh') | unique -%}
+                {%- set value = price | regex_replace(' ?€/kWh', '') | float(0) * 100 -%}
+                {%- set ns.t = ns.t | replace(price, '%.1f ct/kWh' | format(value)) -%}
+              {%- endfor -%}
+              {%- for at in ns.t | regex_findall('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2})') | unique -%}
+                {%- set moment = as_datetime(at, none) -%}
+                {%- if moment -%}{%- set ns.t = ns.t | replace(at, (moment | as_local).strftime('%a %H:%M')) -%}{%- endif -%}
+              {%- endfor -%}
+              {%- set ns.t = ns.t | regex_replace('([0-9])(k?W)([^h]|$)', '\\1 \\2\\3') -%}
+              {{ ns.t[0] | upper }}{{ ns.t[1:] }}
+              {%- endmacro -%}
+              **Battery from the grid**<br>{{ say(state_attr('binary_sensor.electricity_planner_battery_charge_from_grid', 'reason')) }}
+
+              **Car**<br>{{ say(state_attr('binary_sensor.electricity_planner_car_charge_from_grid', 'reason')) }}
+
+              **Car limit**<br>{{ say(state_attr('sensor.electricity_planner_car_charger_limit', 'charger_limit_reason')) }}
+
+              **Grid setpoint**<br>{{ say(state_attr('sensor.electricity_planner_grid_setpoint', 'grid_setpoint_reason')) }}
+
+              **Selling sun**<br>{{ say(state_attr('binary_sensor.electricity_planner_solar_feed_in_grid', 'reason')) }}
+
+              **Inverter limit**<br>{{ say(state_attr('sensor.electricity_planner_inverter_derating_target', 'inverter_derating_reason')) }}
+
+              **Selling from the battery**<br>{{ say(state_attr('switch.electricity_planner_arbitrage_mode', 'reason')) }}
+
+              **Paid to use power**<br>{{ say(state_attr('switch.electricity_planner_negative_arbitrage_buy_mode', 'reason')) }}
+          - type: markdown
             title: What the planner allows and sends
-            show_header_toggle: false
+            content: |
+              {%- macro yes(entity) %}{{ {'on': 'Yes', 'off': 'No'}.get(states(entity), 'Not available') }}{% endmacro %}
+              {%- macro watt(value) %}{{ '{:,.0f} W'.format(value | float) if is_number(value) else 'Not available' }}{% endmacro %}
+              {%- macro ct(value) %}{{ '%.1f ct/kWh' | format(value | float * 100) if is_number(value) else 'Not available' }}{% endmacro %}
+              | Battery may charge from the grid | {{ yes('binary_sensor.electricity_planner_battery_charge_from_grid') }} |
+              |:--|--:|
+              | Car may charge from the grid | {{ yes('binary_sensor.electricity_planner_car_charge_from_grid') }} |
+              | Grid setpoint | {{ watt(states('sensor.electricity_planner_grid_setpoint')) }} |
+              | Import limit | {{ watt(state_attr('sensor.electricity_planner_grid_setpoint', 'max_grid_setpoint')) }} |
+              | Month peak that counts | {{ watt(state_attr('sensor.electricity_planner_grid_setpoint', 'monthly_grid_peak')) }} |
+              | Car limit | {{ watt(states('sensor.electricity_planner_car_charger_limit')) }} |
+              | Inverter limit | {{ watt(states('sensor.electricity_planner_inverter_derating_target')) }} |
+              | Inverter above its limit | {{ yes('binary_sensor.electricity_planner_solar_derating_alarm') }} |
+              | Prices available | {{ yes('binary_sensor.electricity_planner_data_nord_pool_available') }} |
+              {%- set gone = states('sensor.electricity_planner_data_unavailable_duration') %}
+              {%- if is_number(gone) and gone | float > 0 %}
+              | Without prices for | {{ (gone | float / 60) | round(0, 'ceil') | int }} min |
+              {%- endif %}
+              {%- set level = states('sensor.electricity_planner_battery_soc_average') %}
+              | All batteries together | {{ '%.0f%%' | format(level | float) if is_number(level) else 'Not available' }} |
+              | Sun left over | {{ watt(states('sensor.electricity_planner_solar_surplus_power')) }} |
+              | The sun gives power | {{ yes('binary_sensor.electricity_planner_solar_producing_power') }} |
+              | Sun may be sold | {{ yes('binary_sensor.electricity_planner_solar_feed_in_grid') }} |
+              | Price below the simple limit | {{ yes('binary_sensor.electricity_planner_price_below_threshold') }} |
+              | Sell price | {{ ct(states('sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price')) }} |
+          - type: history-graph
+            title: Allowed, last 24 hours
+            hours_to_show: 24
             entities:
-              - {entity: binary_sensor.electricity_planner_battery_charge_from_grid, name: Battery may charge}
-              - {entity: binary_sensor.electricity_planner_car_charge_from_grid, name: Car may charge}
-              - {entity: sensor.electricity_planner_grid_setpoint, name: Grid setpoint}
-              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: max_grid_setpoint, name: Import limit (W)}
-              - {type: attribute, entity: sensor.electricity_planner_grid_setpoint, attribute: monthly_grid_peak, name: Month peak that counts (W)}
-              - {entity: sensor.electricity_planner_car_charger_limit, name: Car limit}
-              - {entity: sensor.electricity_planner_inverter_derating_target, name: Inverter limit}
-              - {entity: binary_sensor.electricity_planner_solar_derating_alarm, name: Inverter above its limit}
-              - {entity: sensor.electricity_planner_data_unavailable_duration, name: Without prices for}
-              - {entity: binary_sensor.electricity_planner_data_nord_pool_available, name: Prices are known}
-              - {entity: sensor.electricity_planner_battery_soc_average, name: Average of all batteries}
-              - {entity: sensor.electricity_planner_solar_surplus_power, name: Sun left over}
-              - {entity: binary_sensor.electricity_planner_solar_producing_power, name: The sun gives power}
-              - {entity: binary_sensor.electricity_planner_solar_feed_in_grid, name: Sun may be sold}
-              - {entity: binary_sensor.electricity_planner_price_below_threshold, name: Below the simple limit}
-              - {entity: sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price, name: Price for selling}
-              - {entity: sensor.electricity_planner_decision_diagnostics, name: Permissions (not measured)}
+              - {entity: binary_sensor.electricity_planner_battery_charge_from_grid, name: Battery}
+              - {entity: binary_sensor.electricity_planner_car_charge_from_grid, name: Car}
+              - {entity: binary_sensor.electricity_planner_solar_feed_in_grid, name: Selling sun}
+              - {entity: binary_sensor.electricity_planner_solar_derating_alarm, name: Inverter alarm}
           - type: markdown
             title: Sensors
             content: |
@@ -618,35 +610,36 @@ views:
             show_header_toggle: false
             entities:
               - {entity: number.electricity_planner_smart_charge_efficiency, name: Energy that comes back out}
-              - {entity: number.electricity_planner_smart_charge_wear_cost, name: Wear per charged kWh}
+              - {entity: number.electricity_planner_smart_charge_wear_cost, name: Wear per kWh}
               - {entity: number.electricity_planner_smart_charge_future_value, name: Value of what is left}
               - {entity: number.electricity_planner_smart_charge_solar_confidence, name: Trust in the sun forecast}
               - {entity: number.electricity_planner_smart_charge_min_run_minutes, name: Shortest charge}
               - {entity: number.electricity_planner_smart_charge_history_days, name: Days for the usual price}
-              - {entity: number.electricity_planner_negative_buy_threshold, name: Paid to use power from}
+              - {entity: number.electricity_planner_negative_buy_threshold, name: Paid to use from}
           - type: entities
             title: Selling from the battery
             show_header_toggle: false
             entities:
               - {entity: switch.electricity_planner_arbitrage_mode, name: Sell from the battery}
               - {entity: number.electricity_planner_arbitrage_mode_reserve_soc, name: Do not sell below}
-              - {entity: number.electricity_planner_arbitrage_mode_reserve_soc_sunny, name: Before a sunny day}
-              - {entity: number.electricity_planner_arbitrage_mode_deadline_hour, name: Sell until this hour}
+              - {entity: number.electricity_planner_arbitrage_mode_reserve_soc_sunny, name: Sunny day}
+              - {entity: number.electricity_planner_arbitrage_mode_deadline_hour, name: Sell until hour}
               - {entity: number.electricity_planner_arbitrage_round_trip_efficiency, name: Energy that comes back out}
               - {entity: number.electricity_planner_arbitrage_degradation_cost, name: Wear per kWh}
               - {entity: number.electricity_planner_arbitrage_minimum_profit, name: Least profit per kWh}
-          - {type: markdown, text_only: true, content: "While selling is off, its other settings do nothing for the battery. The hour also ends the time in which paid use is planned."}
+          - {type: markdown, text_only: true, content: "{% set part = states('number.electricity_planner_arbitrage_round_trip_efficiency') %}{% if is_number(part) %}Of the energy, {{ (part | float * 100) | round | int }}% comes back out. {% endif %}While selling is off, its other settings do nothing for the battery. The hour also ends the time in which paid use is planned."}
           - type: entities
             title: Main breaker
             entities:
               - entity: number.electricity_planner_main_breaker_limit
-                name: Breaker limit (W)
+                name: Breaker limit
           - type: markdown
             title: Fixed limits
             content: |
-              **Emergency SOC:** {{ states('sensor.electricity_planner_diagnostics_monitoring_emergency_soc_threshold') }}%
+              {%- macro tidy(value, unit) %}{{ '{:,.0f}'.format(value | float) ~ unit if is_number(value) else 'Not available' }}{% endmacro %}
+              **Emergency battery level:** {{ tidy(states('sensor.electricity_planner_diagnostics_monitoring_emergency_soc_threshold'), '%') }}
 
-              **Significant solar:** {{ states('sensor.electricity_planner_diagnostics_monitoring_significant_solar_threshold') }}W
+              **Much sun from:** {{ tidy(states('sensor.electricity_planner_diagnostics_monitoring_significant_solar_threshold'), ' W') }}
 
               {% set decision_sensor = 'sensor.electricity_planner_decision_diagnostics' %}
               {% if states(decision_sensor) in ['unknown', 'unavailable', None] %}
@@ -679,7 +672,7 @@ views:
             content: |
               {% set p = 'sensor.electricity_planner_plan' %}
               {% if state_attr(p, 'warning') %}
-              <ha-alert alert-type="error" title="{{ state_attr(p, 'warning') }}">{{ state_attr(p, 'warning_action') or '' }}</ha-alert>
+              <ha-alert alert-type="error" title="{{ state_attr(p, 'warning') }}">{{ (state_attr(p, 'warning_action') or '') | replace('Never charge from the grid', 'No grid charging') }}</ha-alert>
               {% endif %}
           - {type: heading, heading: "Now", icon: mdi:lightning-bolt}
           - type: markdown
@@ -693,8 +686,8 @@ views:
             show_empty: false
             content: |
               {% set p = 'sensor.electricity_planner_plan' %}
-              ### {{ state_attr(p, 'next') or 'Not known' }}
-              {{ state_attr(p, 'next_detail') or '' }}
+              ### {{ (state_attr(p, 'next') or 'Not known') | replace('until 24:00 today', 'before midnight') | replace('until 24:00', 'before midnight') }}
+              {{ (state_attr(p, 'next_detail') or '') | replace('Never charge from the grid', 'No grid charging') }}
 
               {{ state_attr(p, 'money') or '' }}
           - type: markdown
@@ -712,8 +705,14 @@ views:
             show_empty: false
             content: |
               {% set p = 'sensor.electricity_planner_plan' %}
+              {%- set why = state_attr(p, 'car_why') or '' %}
+              {%- set at = why | regex_findall('Plug it in before ([0-9]{2}:[0-9]{2})[.]') %}
+              {%- if at %}
+              {%- set day = today_at(at[0]) if today_at(at[0]) > now() else today_at(at[0]) + timedelta(days=1) %}
+              {%- set why = why | replace('before ' ~ at[0], 'before ' ~ day.strftime('%A') ~ ' at ' ~ at[0]) %}
+              {%- endif %}
               ### {{ state_attr(p, 'car_now') or 'Not known' }}
-              {{ state_attr(p, 'car_why') or '' }}
+              {{ why }}
           - type: electricity_planner:car
           - {type: heading, heading: "Batteries", icon: mdi:home-battery}
           - type: electricity_planner:batteries

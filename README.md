@@ -1,9 +1,11 @@
 # Electricity Planner
 
-**Version 7.1.0** | **Config Schema Version 24** | **Home Assistant 2024.12+**
+**Version 7.1.1** | **Config Schema Version 24** | **Home Assistant 2024.12+**
 
 Electricity Planner is a Home Assistant custom integration that transforms Nord Pool market data and your home telemetry into actionable automation signals. It never controls hardware directly—instead, it delivers boolean charging decisions, recommended power limits, and comprehensive diagnostics that you wire into your battery inverter, EV charger, and home automation workflows.
 
+> Release note for v7.1.1: With a second house the first page shows both houses in one picture, and every page says at each card which house it is about. Clearer words, units and prices on all pages, also with one house. No decision, entity or stored setting changes. Details: [7.1.1 release notes](docs/release-7.1.1.md). No config migration is required.
+>
 > Release note for v7.1.0: Two houses can share one battery: the planner publishes targets for both, with a page, choices by hand and a balance between the houses. Experimental, off until you switch it on, and tested in simulation only. With one house the decisions stay as in 7.0.0; the cost account of the battery now survives a reload. Details: [7.1.0 release notes](docs/release-7.1.0.md). No config migration is required.
 >
 > Release note for v7.0.0: With one grid connection the planner decides as in 6.11.3. It names readings that are too old, the breaker guard for the car is now a setting, and two planners can run side by side. Includes the restart repair of 6.11.3. Details: [7.0.0 release notes](docs/release-7.0.0.md). No config migration is required.

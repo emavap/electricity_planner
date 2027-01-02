@@ -144,7 +144,7 @@ def test_managed_dashboard_template_splits_heavy_cards_into_secondary_views():
     assert "custom:apexcharts-card" not in overview_text
     assert "Buying, ct/kWh" in prices_text
     assert "Selling, ct/kWh" in prices_text
-    assert "Last 24 hours: ct/kWh, on/off" in prices_text
+    assert "Buy and sell prices, last 24 hours, ct/kWh" in prices_text
     assert views[4]["subview"] is True
     assert "Why (texts of the planner)" in diagnostics_text
 
@@ -306,7 +306,7 @@ def test_managed_dashboard_template_includes_negative_arbitrage_buy_reason():
     """Managed dashboard should expose the Negative Arbitrage Buy reason attribute row."""
     template = Path(dashboard.__file__).with_name("dashboard_template.yaml").read_text()
 
-    assert "attribute: reason, name: Paid to use power" in template
+    assert "**Paid to use power**" in template
     assert "switch.electricity_planner_negative_arbitrage_buy_mode" in template
 
 
@@ -421,7 +421,7 @@ def test_managed_settings_page_separates_the_fallback():
     settings = yaml.safe_load(template)["views"][2]
     texts = [json.dumps(section) for section in settings["sections"]]
     fallback = texts[-1]
-    assert "Only without a plan" in fallback
+    assert "When there is no charging plan" in fallback
     for key in (
         "max_soc_threshold",
         "max_soc_threshold_sunny",
@@ -968,8 +968,8 @@ async def test_dashboard_template_includes_grid_setpoint_reason():
     """Bundled dashboard should render the grid setpoint reason attribute."""
     template = dashboard._load_template_text()
 
-    assert "entity: sensor.electricity_planner_grid_setpoint" in template
-    assert "attribute: grid_setpoint_reason" in template
+    reason = "'sensor.electricity_planner_grid_setpoint', 'grid_setpoint_reason'"
+    assert reason in template
 
 
 @pytest.mark.asyncio
@@ -978,7 +978,7 @@ async def test_dashboard_template_includes_arbitrage_reason():
     template = dashboard._load_template_text()
 
     assert "entity: switch.electricity_planner_arbitrage_mode" in template
-    assert "attribute: reason, name: Selling from the battery" in template
+    assert "'switch.electricity_planner_arbitrage_mode', 'reason'" in template
 
 
 @pytest.mark.asyncio
@@ -986,7 +986,7 @@ async def test_dashboard_template_includes_inverter_derating_entities():
     """Bundled dashboard should surface the inverter derating target and alarm."""
     template = dashboard._load_template_text()
 
-    assert "entity: sensor.electricity_planner_inverter_derating_target" in template
+    assert "states('sensor.electricity_planner_inverter_derating_target')" in template
     assert "entity: binary_sensor.electricity_planner_solar_derating_alarm" in template
 
 
@@ -1086,7 +1086,11 @@ def test_first_page_has_the_three_buttons_and_each_asks_first(filename):
         for card in cards
         if (card.get("tap_action") or {}).get("action", "navigate") != "navigate"
     ]
-    assert [card["name"] for card in acting] == ["Charge now", "Never charge", "Stop"]
+    assert [card["name"] for card in acting] == [
+        "Charge battery now",
+        "No grid charging",
+        "Stop",
+    ]
     assert all(card["tap_action"]["confirmation"]["text"] for card in acting)
 
 

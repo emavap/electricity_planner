@@ -6,7 +6,9 @@ holds only cards of Home Assistant itself. Without a second house there is neith
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -63,17 +65,40 @@ def kind_of(entry: Any) -> str | None:
     return "meter" if meters_of(entry) else None
 
 
+def name_of(entry: Any, role: str) -> str:
+    """Return the name of a house for people, only from the settings.
+
+    The name in the shared targets counts first. Without it: that of the meter, and for
+    the first house the optional name on the page of the meter.
+    """
+    block = targets_of(entry)
+    if role == "first":
+        names = [meter.get("first_name") for meter in meters_of(entry)]
+    else:
+        key = meter_of_house(entry, role)
+        meters = meters_of(entry)
+        if kind_of(entry) == "meter":
+            return str(meters[0].get("name") or meters[0]["key"])
+        names = [m.get("name") for m in meters if str(m["key"]) == key]
+    house = block.get(role)
+    own = house.get("name") if isinstance(house, Mapping) else None
+    for name in (own, *names):
+        if name := str(name or "").strip():
+            return name
+    return form.name_of({}, role)
+
+
 def signature(entry: Any) -> tuple[Any, ...] | None:
     """Return everything of the settings that the view itself shows."""
     kind = kind_of(entry)
     if kind is None:
         return None
     block = targets_of(entry)
-    names = tuple(form.name_of(block, role) for role in shared_hand.ROLES)
+    names = tuple(name_of(entry, role) for role in shared_hand.ROLES)
     if kind == "shared":
         return (kind, form.mode_of(block), *names)
     meter = meters_of(entry)[0]
-    return (kind, str(meter["key"]), str(meter.get("name") or meter["key"]))
+    return (kind, str(meter["key"]), names[1], names[0])
 
 
 # -- the entities that the page reads ----------------------------------------------
@@ -84,7 +109,7 @@ def _entity(hass: HomeAssistant, entry: Any, platform: str, unique: str, end: st
     return found or f"{platform}.{slugify(entry.title or DOMAIN)}_{end}"
 
 
-def _meter_entity(hass: HomeAssistant, entry: Any, key: str, value: str) -> str:
+def meter_entity(hass: HomeAssistant, entry: Any, key: str, value: str) -> str:
     end = f"{slugify(key)}_{value}"
     return _entity(hass, entry, "sensor", f"connection_{key}_{value}", end)
 
@@ -97,7 +122,7 @@ def _number(hass: HomeAssistant, entity_id: str):
 
 
 # -- sentences ----------------------------------------------------------------------
-def _meter_of_house(entry: Any, role: str) -> str | None:
+def meter_of_house(entry: Any, role: str) -> str | None:
     """Return the key of the meter connection of a house that counts its cost."""
     house = targets_of(entry).get(role) or {}
     for item in meters_of(entry):
@@ -178,10 +203,10 @@ def cost_words(
     hass: HomeAssistant, entry: Any, role: str, own: GridCost | None = None
 ) -> str:
     """Return the cost of today: that of a meter connection, else our own count."""
-    key = _meter_of_house(entry, role)
+    key = meter_of_house(entry, role)
     if key is None:
         return "Cost today: not counted" if own is None else own.words()
-    entity_id = _meter_entity(hass, entry, key, "cost_today")
+    entity_id = meter_entity(hass, entry, key, "cost_today")
     cost = _number(hass, entity_id)
     state = hass.states.get(entity_id)
     attributes = {} if state is None else state.attributes
@@ -363,9 +388,43 @@ class TwoHousesSensor(SensorEntity):
 def _meter_card(hass: HomeAssistant, entry: Any, card: str) -> str:
     key = str(meters_of(entry)[0]["key"])
     for value in ("use_today", "price", "status", "cost_today"):
-        entity_id = _meter_entity(hass, entry, key, value)
+        entity_id = meter_entity(hass, entry, key, value)
         card = card.replace(f"METER_{value.upper()}", entity_id)
     return card
+
+
+def _same_names(entry: Any, content: str) -> str:
+    """Let the page call the houses as the other pages do.
+
+    The sensor knows only the names in the shared targets: the optional name for the
+    dashboard is in no entity.
+    """
+    block = targets_of(entry)
+    rows = [
+        # A private mark per house, which no new name can hold.
+        (role, form.name_of(block, role), name_of(entry, role), mark)
+        for role, mark in zip(shared_hand.ROLES, "\ue000\ue001")
+    ]
+    if all(told == name for _role, told, name, _mark in rows):
+        return content
+    if rows[0][1] == rows[1][1]:
+        # Told the same: only the card of one house says which one is meant.
+        rows = [row for row in rows if f"'{row[0]}')" in content]
+    # One exchange: first both told names into marks, the longer one first because the
+    # other can be a part of it; only then the marks into the new names.
+    steps = [
+        (told, mark)
+        for _role, told, _name, mark in sorted(rows, key=lambda row: -len(row[1]))
+    ]
+    steps += [
+        (mark, re.sub("[<>*{}\ue000\ue001]", "", name))
+        for _role, _told, name, mark in rows
+    ]
+    change = "".join(
+        f" | replace({json.dumps(old)}, {json.dumps(new)})" for old, new in steps
+    )
+    end = " or 'Not available.'"
+    return content.replace(end, f" | default('', true){change}{end}")
 
 
 def view(hass: HomeAssistant, entry: Any, text: str) -> dict[str, Any] | None:
@@ -388,6 +447,8 @@ def view(hass: HomeAssistant, entry: Any, text: str) -> dict[str, Any] | None:
         cards[0]["title"] = found[2]
     else:
         mode, first, second = found[1:]
+        for card in (*parts["houses"], parts["battery"], parts["balance"]):
+            card["content"] = _same_names(entry, card["content"])
         cards = [*parts["houses"]]
         if mode == form.OFF:
             cards.append(parts["notice"])
@@ -427,10 +488,16 @@ async def async_add_view(
     dashboard: dict[str, Any],
     load: Callable[[HomeAssistant, str], Awaitable[str | None]],
     mark: str,
+    shown: bool = False,
 ) -> None:
-    """Put the page at the end. Whatever goes wrong: then the others stay as they are."""
+    """Put the page at the end. Whatever goes wrong: then the others stay as they are.
+
+    ``shown``: the other pages already show the second house. Then a house with only a
+    meter needs no page of its own.
+    """
     try:
-        if kind_of(entry) is None:
+        kind = kind_of(entry)
+        if kind is None or (shown and kind == "meter"):
             return
         page = view(hass, entry, await load(hass, TEMPLATE))
         marked = {**dashboard[mark], "two_houses": STAMP}

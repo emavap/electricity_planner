@@ -10,7 +10,7 @@ cards:
       <ha-alert alert-type="error">{{ state_attr(p, 'warning') }}</ha-alert>
       {% endif %}
       # <ha-icon icon="mdi:{{ icon }}"></ha-icon> {{ state_attr(p, 'short') or 'Not known' }}
-      {{ state_attr(p, 'next_short') or '' }}
+      {{ (state_attr(p, 'next_short') or '') | replace('Never charge is on', 'No grid charging is on') }}
     tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
   - type: electricity_planner:batteries
   - type: electricity_planner:flows
@@ -24,22 +24,22 @@ cards:
       {% endif %}
   - type: button
     grid_options: {columns: 4, rows: 2}
-    name: Charge now
+    name: Charge battery now
     icon: mdi:battery-charging-high
     tap_action:
       action: perform-action
       perform_action: button.press
       target: {entity_id: button.electricity_planner_force_battery_start}
-      confirmation: {text: "Charge the battery now, at any price?"}
+      confirmation: {text: "Charge the battery now, at any price? It stops at the chosen level, at the latest after 12 hours."}
   - type: button
     grid_options: {columns: 4, rows: 2}
     entity: switch.electricity_planner_disable_battery_charging
-    name: Never charge
+    name: No grid charging
     icon: mdi:battery-off
     show_state: false
     tap_action:
       action: toggle
-      confirmation: {text: "Change the choice never to charge from the grid?"}
+      confirmation: {text: "Change the block on charging the battery from the grid? A block stays until you switch it off."}
   - type: button
     grid_options: {columns: 4, rows: 2}
     name: Stop
@@ -99,7 +99,7 @@ prices:
           {%- set ns.out = ns.out ~ '<text x="' ~ x ~ '" y="139" font-size="13" font-family="sans-serif" fill="#888">' ~ at.strftime('%H') ~ '</text>' -%}
         {%- endif -%}
         {%- if at <= now() < at + timedelta(seconds=gaps.least) -%}
-          {%- set ns.out = ns.out ~ '<path d="M' ~ x ~ ' 6V112" stroke="#888" stroke-width="2"/><text x="' ~ (x + 5) ~ '" y="15" font-size="15" font-weight="bold" font-family="sans-serif" fill="#888">' ~ price | round | int ~ ' ct/kWh</text>' -%}
+          {%- set ns.out = ns.out ~ '<path d="M' ~ x ~ ' 6V112" stroke="#888" stroke-width="2"/><text x="' ~ (x + 5) ~ '" y="15" font-size="15" font-weight="bold" font-family="sans-serif" fill="#888">' ~ '%.1f' | format(price) ~ ' ct/kWh</text>' -%}
         {%- endif -%}
       {%- endfor -%}
       <img width="100%" alt="Price per hour" src="data:image/svg+xml;charset=utf-8,{{ ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -20 374 166">' ~ ns.axis ~ ns.out ~ '</svg>') | urlencode }}">

@@ -31,9 +31,17 @@ With **Shared battery targets** on, each house has buttons to charge the shared 
 - A choice does not look at money. Missing readings, limits and load peaks go first.
 - After switching the targets off, wait 3 minutes before another automation takes over.
 
+## On the dashboard
+
+With a second house and the card button-card, the first page shows both houses in one picture: on one line, or stacked on a phone. An arrow shows where the power goes. A missing or old value is "--", never 0. The line from the battery to the second house is dashed, with "Not connected", until the targets are on and the second house has an inverter. While a house with only a meter gives to the grid, its own use is not known and shows "--".
+
+On every page the name of its house stands at each card. Names come only from the settings: those of the shared targets, else the name of the meter and, on the page of that meter, **Name of the first house (optional)**. Empty is "First house". A changed name writes the dashboard again at once: no restart, and the planner is not loaded again. It is in no entity: the sensor of the page "Two houses" knows only the names of the shared targets.
+
+A second house that is only a meter has no page of its own any more: its values are on Now, Prices and Technical. If the picture cannot be made, the pages of before are saved.
+
 ## The page "Two houses"
 
-With a second house the dashboard has one extra page at the end. Its sentences are the attributes of `sensor.<planner>_two_houses`.
+With shared targets the dashboard has one extra page at the end. Its sentences are the attributes of `sensor.<planner>_two_houses`.
 
 The balance between the houses is an estimate, not an invoice. After a start the money in the battery is no longer settled. It never influences a decision.
 

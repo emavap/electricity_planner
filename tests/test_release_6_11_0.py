@@ -95,8 +95,8 @@ def test_label_height_and_colour_of_a_bar_are_the_average_of_its_hour():
     data = _quarters("2026-12-31T12:00:00+00:00", 0.10, 0.90, 0.10, 0.90)
     data += _quarters("2026-12-31T13:00:00+00:00", *[0.50] * 4)
     html = _draw(2, _price_states(data))
-    assert ">50 ct/kWh<" in html
-    assert ">90" not in html
+    assert re.findall(r'class="price"[^>]*>(\d+)<', html) == ["50", "50"]
+    assert ">90" not in html and "Average per hour" in html
     bars = _bars(html)
     assert bars[0][1] == pytest.approx(bars[1][1])
     assert len(set(re.findall(r'rx="2" fill="(#\w+)"', html))) == 1
@@ -114,7 +114,9 @@ def test_a_missing_hour_keeps_its_place():
 @needs_node
 def test_a_price_that_is_missing_is_not_zero():
     data = _quarters("2026-12-31T12:00:00+00:00", None, 0.3, 0.3, 0.3)
-    assert ">30 ct/kWh<" in _draw(2, _price_states(data))
+    html = _draw(2, _price_states(data))
+    assert re.findall(r'class="price"[^>]*>(\d+)<', html) == ["30"]
+    assert ">Now 90 ct/kWh<" in html  # of this moment, not the average of the hour
     assert "No prices" in _draw(2, _price_states([]))
 
 
@@ -133,8 +135,14 @@ def test_hours_are_those_of_home_assistant_also_with_half_an_hour_offset():
 @needs_node
 def test_the_frame_moves_on_by_itself():
     data = _quarters("2026-12-31T12:00:00+00:00", *[0.2] * 4, *[0.3] * 4)
-    assert ">20 ct/kWh<" in _draw(2, _price_states(data), now="2026-12-31T12:59:00Z")
-    assert ">30 ct/kWh<" in _draw(2, _price_states(data), now="2026-12-31T13:01:00Z")
+    places = [
+        re.search(r'<rect x="([\d.]+)"[^>]*rx="3" fill="none"', html)[1]
+        for html in (
+            _draw(2, _price_states(data), now=f"2026-12-31T{at}:00Z")
+            for at in ("12:59", "13:01")
+        )
+    ]
+    assert float(places[1]) - float(places[0]) == pytest.approx((374 - 42 - 4) / 2)
     page = yaml.safe_load(dashboard._load_template_text(dashboard.VISUAL_FILENAME))
     assert page["cards"][2]["update_timer"] == "30s"
 
@@ -169,7 +177,8 @@ def _flow(sun=0, house=0, grid=0, car=0, batteries=(), sources=None, **readings)
     states = {
         "sensor.sun": _power(sun),
         "sensor.house": _power(house),
-        "sensor.grid": _power(grid),
+        # Below zero while the house buys.
+        "sensor.grid": _power(-grid),
         "sensor.car": _power(car),
         FLOWS: {
             "state": "0",
@@ -235,6 +244,14 @@ def test_one_battery_gets_its_direction_from_the_balance_only_when_that_fits():
 
 
 @needs_node
+def test_nothing_is_a_small_grey_zero_and_every_printed_flow_has_its_arrow():
+    html = _flow(grid=3)
+    assert ("", "3 W", "") in _watts(html) and len(_moves(html, "#1e88e5")) == 2
+    assert html.count(">0 W</span>") == 1  # the sun; there is no car sensor
+    assert set(_moves(_flow(grid=-3), "#1e88e5")) == {HOUSE}
+
+
+@needs_node
 def test_a_measured_battery_stays_when_the_other_one_is_missing():
     html = _flow(
         house=0, grid=1000, batteries=[("sensor.b", 1), ("sensor.c", 1)],
@@ -243,7 +260,7 @@ def test_a_measured_battery_stays_when_the_other_one_is_missing():
     watts = [value for _, value, _ in _watts(html)]
     assert watts.count("300 W") == 1
     assert watts.count("1.0 kW") == 1  # the grid
-    assert ">?</b>" in html
+    assert ">--<" in html
 
 
 @needs_node
@@ -275,7 +292,7 @@ def test_a_missing_reading_is_not_zero_and_makes_no_battery_power(name):
     assert "≈" in _flow(**given)
     html = _flow_without(name, given)
     assert "≈" not in html
-    assert ">?</b>" in html
+    assert ">--<" in html
 
 
 def _flow_without(name, given):
@@ -287,7 +304,7 @@ def _flow_without(name, given):
 def test_a_missing_car_also_hides_the_estimate():
     html = _flow_without("car", {"grid": 1200, "batteries": [(None, None)]})
     assert "≈" not in html
-    assert html.count(">?</b>") == 1
+    assert html.count(">--<") == 1
 
 
 WITH_CAR = {**SOURCES, "car": ["sensor.car"]}
@@ -325,7 +342,7 @@ def test_no_battery_power_is_guessed_while_the_car_charges(house, power, sensor)
         )  # fmt: skip
         assert "≈" not in html
         assert not _moves(html)
-        assert (">?</b>" in html) is bool(sensor)
+        assert (">--<" in html) is bool(sensor)
 
 
 @needs_node
@@ -383,7 +400,7 @@ def test_the_price_table_says_not_known(hass, value, shown):
 
     hass.states.async_set("sensor.electricity_planner_current_electricity_price", value)
     page = yaml.safe_load(dashboard._load_template_text())["views"][1]
-    table = page["sections"][3]["cards"][1]["content"]
+    table = page["sections"][0]["cards"][1]["content"]
     row = Template(table, hass).async_render(parse_result=False).split("\n")
     first = next(line for line in row if "Buy price" in line)
     assert first == f"| Buy price | {shown or 'not known'} |"
@@ -503,7 +520,7 @@ async def test_a_broken_drawn_page_becomes_the_standard_page(monkeypatch, text):
     await dashboard.async_setup_or_update_dashboard(hass, entry)
     first = json.dumps(storage.saved["views"][0])
     assert "custom:button-card" not in first
-    assert "Charge now" in first
+    assert "Charge battery now" in first
 
 
 @pytest.mark.parametrize("text", ["", "cards: []", "cards: ["])

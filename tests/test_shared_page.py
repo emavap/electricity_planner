@@ -10,7 +10,12 @@ import pytest
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.electricity_planner import const as c
-from custom_components.electricity_planner import dashboard, shared_page, shared_targets
+from custom_components.electricity_planner import (
+    both_houses,
+    dashboard,
+    shared_page,
+    shared_targets,
+)
 from tests.test_connection_lock import _planner, _start
 from tests.test_meter_connection import HOUSE
 from tests.test_shared_hand import decision  # noqa: F401
@@ -32,6 +37,12 @@ class Storage:
 
     async def async_save(self, config):
         self.saved = config
+
+
+@pytest.fixture
+def own_page(monkeypatch):
+    """Without the pages for two houses (test_both_houses.py): only the page itself."""
+    monkeypatch.setattr(both_houses, "async_show", AsyncMock(return_value=False))
 
 
 async def _dashboard(hass, entry):
@@ -74,13 +85,15 @@ async def test_h9_one_house_has_no_page_no_sensor_and_no_stamp(ready, clock):
     await _go(ready, clock, 30)
     saved = await _dashboard(ready, entry)
     assert not _second(saved)
-    assert saved[dashboard.MANAGED_KEY] == {"entry_id": entry.entry_id, "version": 41}
+    assert saved[dashboard.MANAGED_KEY] == {"entry_id": entry.entry_id, "version": 42}
     assert ready.states.get(PAGE) is None
     assert not er.async_get(ready).async_get(PAGE)
 
 
 # -- H10 ------------------------------------------------------------------------------
-async def test_h10_on_shows_both_houses_and_the_buttons(ready, clock, decision):
+async def test_h10_on_shows_both_houses_and_the_buttons(
+    ready, clock, decision, own_page
+):
     one = await _start(ready, {}, "options")
     alone = await _dashboard(ready, one)
     await _change(ready, one, {"shared_targets": _block()})
@@ -142,7 +155,7 @@ async def test_h10_an_ended_set_is_not_shown_as_present(ready, clock, monkeypatc
 METER = {c.CONF_EXTRA_CONNECTIONS: [HOUSE]}
 
 
-async def test_h10_meter_only_and_removed(ready, clock):
+async def test_h10_meter_only_and_removed(ready, clock, own_page):
     entry = await _start(ready, {}, "options")
     alone = await _dashboard(ready, entry)
     await _change(ready, entry, METER)
@@ -174,7 +187,7 @@ async def test_h10_removing_the_shared_house_removes_page_and_sensor(ready, cloc
 @pytest.mark.parametrize("fault", ["loading", "template", "words", "view", "kind"])
 @pytest.mark.parametrize("mode", ["on", "off", "trial", "meter"])
 async def test_h10_any_fault_leaves_only_that_page_out(
-    ready, clock, monkeypatch, caplog, mode, fault
+    ready, clock, monkeypatch, caplog, mode, fault, own_page
 ):
     options = METER if mode == "meter" else {"shared_targets": _block(mode)}
     entry = await _start(ready, options, "options")
@@ -206,7 +219,7 @@ async def test_h10_any_fault_leaves_only_that_page_out(
     assert len(told) == 1
 
 
-async def test_h10_a_page_that_fails_is_left_out(ready, clock, monkeypatch):
+async def test_h10_a_page_that_fails_is_left_out(ready, clock, monkeypatch, own_page):
     entry = await _start(ready, {"shared_targets": _block()}, "options")
     good = await _dashboard(ready, entry)
     monkeypatch.setattr(shared_page, "view", lambda *_: 1 / 0)
