@@ -33,7 +33,7 @@ With **Shared battery targets** on, each house has buttons to charge the shared 
 
 ## On the dashboard
 
-With a second house and the card button-card, the first page shows both houses in one picture: on one line, or stacked on a phone. An arrow shows where the power goes. A missing or old value is "--", never 0. The line from the battery to the second house is dashed, with "Not connected", until the targets are on and the second house has an inverter. While a house with only a meter gives to the grid, its own use is not known and shows "--".
+With a second house and the card button-card, the first page shows both houses in one picture: on one line, or stacked on a phone. An arrow shows where the power goes. A missing or old value is "--", never 0. When the count of the meter did not begin at midnight, its use and cost say "Since" with the time; from the next midnight "Today". The line from the battery to the second house is dashed, with "Not connected", until the targets are on and the second house has an inverter. While a house with only a meter gives to the grid, its own use is not known and shows "--".
 
 On every page the name of its house stands at each card. Names come only from the settings: those of the shared targets, else the name of the meter and, on the page of that meter, **Name of the first house (optional)**. Empty is "First house". A changed name writes the dashboard again at once: no restart, and the planner is not loaded again. It is in no entity: the sensor of the page "Two houses" knows only the names of the shared targets.
 

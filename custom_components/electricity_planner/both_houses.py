@@ -90,12 +90,16 @@ def _second(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
         "status": None,
     }
     if key is not None:
-        # The sensors of the meter say nothing when a reading is missing or old.
+        # These sensors say nothing when a reading is missing or old.
         ids = {
             value: shared_page.meter_entity(hass, entry, key, value)
             for value in ("import_w", "price", "use_today", "cost_today", "status")
         }
-        found["grid"] = [{"id": ids["import_w"], "turned": False}]
+        # The power straight from the meter, as all other power in the picture.
+        item = next(i for i in meters_of(entry) if str(i["key"]) == key)
+        found["grid"] = _powers(item, "grid_power_entity", "import_is_negative")
+        for row in found["grid"]:
+            row["alive"] = ids["import_w"]
         found |= {"price": ids["price"], "status": ids["status"]}
         found |= {"use": ids["use_today"], "cost": ids["cost_today"]}
     return found
@@ -151,6 +155,7 @@ def _draw(
     used = [
         *(row["id"] for row in both["inverter"]),
         *(row["id"] for key in ("grid", "sun", "inverter") for row in second[key]),
+        *(row.get("alive") for row in second["grid"]),
         *(second[key] for key in ("price", "use", "cost")),
         *((middle or {}).get(key) for key in ("soc", "power")),
         price_now,
@@ -184,7 +189,10 @@ def _name_cards(cards: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
             card = {**card, "heading": f"{name} · {card['heading']}"}
             named = True
         elif (title := _title(card)) and title not in _OF_NO_HOUSE:
-            done.append({**_heading(name), "heading_style": "subtitle"})
+            above = {**_heading(name), "heading_style": "subtitle"}
+            if "visibility" in card:
+                above["visibility"] = card["visibility"]
+            done.append(above)
             named = True
         done.append(card)
     return done if named or not cards else [_heading(name), *done]
@@ -201,7 +209,7 @@ def _values(
         else:
             lines = text.splitlines()
             text = "\n".join(x for x in lines if word not in x)
-    grid = [[row["id"], row["turned"]] for row in second["grid"]]
+    grid = [[row["id"], row["turned"], row.get("alive", "")] for row in second["grid"]]
     return {**card, "content": text.replace("SECOND_GRID", json.dumps(grid))}
 
 

@@ -1,9 +1,11 @@
 # Electricity Planner – Project Summary
 
-**Version 7.1.1** | **Config Schema Version 24** | **Home Assistant 2024.12+**
+**Version 7.1.2** | **Config Schema Version 24** | **Home Assistant 2024.12+**
 
 A Home Assistant custom integration that analyses live Nord Pool prices, battery SOC, and solar production to recommend when you should charge from the grid. It never controls hardware directly—instead it exposes boolean decisions, grid power limits, and human-readable reasons that you wire into your own automations.
 
+> Release note for v7.1.2: Small repairs of the dashboard: since when the meter of a second house counts, its power straight from the meter, "Battery rests", "Waiting for prices" after a start, and the price history in steps. No decision, entity or setting changes. Details: [7.1.2 release notes](docs/release-7.1.2.md). No config migration is required.
+>
 > Release note for v7.1.1: With a second house the first page shows both houses in one picture, and every page says at each card which house it is about. Clearer words, units and prices on all pages, also with one house. No decision, entity or stored setting changes. Details: [7.1.1 release notes](docs/release-7.1.1.md). No config migration is required.
 >
 > Release note for v7.1.0: Two houses can share one battery: the planner publishes targets for both, with a page, choices by hand and a balance between the houses. Experimental, off until you switch it on, and tested in simulation only. With one house the decisions stay as in 7.0.0; the cost account of the battery now survives a reload. Details: [7.1.0 release notes](docs/release-7.1.0.md). No config migration is required.

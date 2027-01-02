@@ -61,7 +61,9 @@ views:
               {%- endif %}
       - type: grid
         cards:
+          # Not before the first prices: until then the card above says that it waits.
           - type: custom:apexcharts-card
+            visibility: [{condition: state, entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices, state_not: [unavailable, unknown]}]
             header:
               title: Buying, ct/kWh
               show_states: false
@@ -225,6 +227,7 @@ views:
       - type: grid
         cards:
           - type: custom:apexcharts-card
+            visibility: [{condition: state, entity: sensor.electricity_planner_diagnostics_monitoring_nord_pool_prices, state_not: [unavailable, unknown]}]
             header:
               title: Selling, ct/kWh
               show_states: false
@@ -380,7 +383,8 @@ views:
               - entity: sensor.electricity_planner_current_electricity_price
                 name: Buy price, ct/kWh
                 type: line
-                curve: smooth
+                curve: stepline
+                fill_raw: 'null'
                 stroke_width: 2
                 color: "#1f618d"
                 float_precision: 4
@@ -390,7 +394,8 @@ views:
               - entity: sensor.electricity_planner_diagnostics_monitoring_current_feed_in_price
                 name: Sell price, ct/kWh
                 type: line
-                curve: smooth
+                curve: stepline
+                fill_raw: 'null'
                 stroke_width: 2
                 color: "#1d8348"
                 float_precision: 4

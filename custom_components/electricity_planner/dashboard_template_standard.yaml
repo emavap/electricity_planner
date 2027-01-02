@@ -9,7 +9,7 @@ cards:
       {% if state_attr(p, 'warning') %}
       <ha-alert alert-type="error">{{ state_attr(p, 'warning') }}</ha-alert>
       {% endif %}
-      # <ha-icon icon="mdi:{{ icon }}"></ha-icon> {{ state_attr(p, 'short') or 'Not known' }}
+      # <ha-icon icon="mdi:{{ icon }}"></ha-icon> {{ {'Waiting': 'Battery rests'}.get(state_attr(p, 'short'), state_attr(p, 'short') or 'Not known') }}
       {{ (state_attr(p, 'next_short') or '') | replace('Never charge is on', 'No grid charging is on') }}
     tap_action: {action: navigate, navigation_path: /electricity_planner_url/why}
   - type: electricity_planner:batteries

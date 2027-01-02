@@ -92,7 +92,7 @@ cards:
             return Number.isFinite(v) ? v : -Infinity;
           });
           const main = list[0];
-          let title = a.short ?? 'Not known';
+          let title = (a.short ?? 'Not known').replace(/^Waiting$/, 'Battery rests');
           if (['charging', 'charging_sun'].includes(entity?.state) && Number.isFinite(into[0])) {
             const best = into.indexOf(Math.max(...into));
             if (best > 0 && into[best] >= 100 && into[0] < .2 * into[best]) {

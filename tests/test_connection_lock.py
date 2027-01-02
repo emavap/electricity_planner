@@ -129,7 +129,7 @@ def _closed(monkeypatch):
 
 
 def test_the_version():
-    assert c.INTEGRATION_VERSION == "7.1.1"
+    assert c.INTEGRATION_VERSION == "7.1.2"
 
 
 async def test_a_fresh_setup_offers_and_stores_nothing(ready):  # noqa: F811

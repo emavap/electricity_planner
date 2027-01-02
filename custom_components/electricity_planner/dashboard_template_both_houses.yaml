@@ -21,7 +21,7 @@ picture:
         };
         const back = (v) => v === null ? null : -v;
         // A sum with a part missing is not known.
-        const sum = (parts) => parts.length ? parts.reduce((t, p) => { const v = read(p.id); return t === null || v === null ? null : t + (p.turned ? -v : v); }, 0) : null;
+        const sum = (parts) => parts.length ? parts.reduce((t, p) => { const v = p.alive && value(p.alive) === null ? null : read(p.id); return t === null || v === null ? null : t + (p.turned ? -v : v); }, 0) : null;
         const cents = (id) => { const v = value(id); return v === null ? '-- ct/kWh' : `${Math.round(v * 100) || 0} ct/kWh`; };
 
         // The first house: as in the picture of one house.
@@ -55,6 +55,10 @@ picture:
         const silent = grid2 === null && !value(second.use);
         const kwh = silent ? null : value(second.use), cost = silent ? null : value(second.cost);
         const part = (num(states[second.cost]?.attributes?.use_without_price_kwh) ?? 0) > 0 ? ' (part)' : '';
+        // Without midnight in it, it is not the whole day.
+        const began = new Date(states[second.use]?.attributes?.since ?? NaN);
+        const clock = Number.isNaN(began.getTime()) ? '00:00' : new Intl.DateTimeFormat('en-GB', {timeZone: hass?.config?.time_zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).format(began);
+        const day = clock === '00:00' ? 'Today' : `Since ${clock}`;
         const today = second.use ? [`${kwh === null ? '--' : kwh.toFixed(1)} kWh`, `€ ${cost === null ? '--' : cost.toFixed(2) + part}`] : null;
 
         const BLUE = '#1e88e5', TEAL = 'var(--teal-color, #009688)', SUN = '#fb8c00', CAR = '#8e5bd0', INK = 'var(--primary-text-color)', SOFT = 'var(--secondary-text-color)';
@@ -144,7 +148,7 @@ picture:
           mast(L.grid2, grid2, cents(second.price));
           home(L.home1, both.first, house);
           home(L.home2, second.name, use2);
-          if (today) text(L.today.x, L.today.y, L.small, L.today.two ? `Today<br>${today.join('<br>')}` : `Today ${today.join(' · ')}`, {side: L.today.side, wide: L.today.wide, color: SOFT});
+          if (today) text(L.today.x, L.today.y, L.small, L.today.two ? `${day}<br>${today.join('<br>')}` : `${day} ${today.join(' · ')}`, {side: L.today.side, wide: L.today.wide, color: SOFT});
           return `<div style="position:relative;container-type:inline-size;width:100%;aspect-ratio:${L.w}/${L.h}"><svg viewBox="0 0 ${L.w} ${L.h}" style="position:absolute;inset:0;width:100%;height:100%">${lines}${rings}</svg>${marks}</div>`;
         };
         const row = {
@@ -172,19 +176,22 @@ values:
   content: |
     {%- macro tidy(value, form) %}{{ form | format(value | float) if is_number(value) else '--' }}{% endmacro %}
     {%- set ns = namespace(power=0) %}
-    {%- for entity, turned in SECOND_GRID %}
+    {%- for entity, turned, alive in SECOND_GRID %}
     {%- set factor = {'W': 1, 'kW': 1000, 'MW': 1000000}.get(state_attr(entity, 'unit_of_measurement')) %}
-    {%- set known = ns.power is not none and factor and is_number(states(entity)) %}
+    {%- set known = ns.power is not none and factor and is_number(states(entity)) and (not alive or is_number(states(alive))) %}
     {%- set ns.power = ns.power + states(entity) | float * factor * (-1 if turned else 1) if known else none %}
     {%- endfor %}
     {%- set power = ns.power if SECOND_GRID else none %}
     {#- The total of a meter that is silent since its start is 0: that is not known. -#}
+    {%- set began = state_attr('SECOND_USE', 'since') | as_datetime(none) %}
+    {%- set clock = (began | as_local).strftime('%H:%M') if began else '00:00' %}
+    {%- set day = 'today' if clock == '00:00' else 'since ' ~ clock %}
     {%- set silent = power is none and states('SECOND_USE') | float(0) == 0 %}
     | Grid power | {{ '--' if power is none else '{:,.0f} W'.format(power | abs) ~ (' to the grid' if power < 0 else ' from the grid') }} |
     |:--|--:|
     | Price now | {{ '%.1f ct/kWh' | format(states('SECOND_PRICE') | float * 100) if is_number(states('SECOND_PRICE')) else '--' }} |
-    | Use today | {{ '--' if silent else tidy(states('SECOND_USE'), '%.1f kWh') }} |
-    | Cost today | {{ '--' if silent else tidy(states('SECOND_COST'), '€ %.2f') }}{{ ' (part)' if state_attr('SECOND_COST', 'use_without_price_kwh') | float(0) > 0 else '' }} |
+    | Use {{ day }} | {{ '--' if silent else tidy(states('SECOND_USE'), '%.1f kWh') }} |
+    | Cost {{ day }} | {{ '--' if silent else tidy(states('SECOND_COST'), '€ %.2f') }}{{ ' (part)' if state_attr('SECOND_COST', 'use_without_price_kwh') | float(0) > 0 else '' }} |
     | Meter | {{ {'ok': 'Readings available', 'starting': 'Starting'}.get(states('SECOND_STATUS'), 'Needs attention') }} |
 # On the page Prices, when its price is known to Home Assistant.
 price:

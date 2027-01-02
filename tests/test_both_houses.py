@@ -76,7 +76,7 @@ async def test_one_house_runs_nothing_of_this(
     saved = await _dashboard(ready, entry)
     monkeypatch.setattr(both_houses, "async_show", _not_there)
     assert await _dashboard(ready, entry) == saved
-    assert saved[dashboard.MANAGED_KEY] == {"entry_id": entry.entry_id, "version": 42}
+    assert saved[dashboard.MANAGED_KEY] == {"entry_id": entry.entry_id, "version": 43}
     assert "First house" not in json.dumps(saved)
 
 
@@ -92,7 +92,10 @@ async def test_a_meter_gives_the_picture_and_no_page_of_its_own(ready, clock, dr
     assert (both["first"], both["second"]["name"]) == ("Barn", "Annex")
     assert both["second"]["live"] is False
     meter = "sensor.electricity_planner_annex_"
-    assert both["second"]["grid"] == [{"id": f"{meter}import_w", "turned": False}]
+    # Straight from the meter; the sensor of the planner only says whether it is silent.
+    assert both["second"]["grid"] == [
+        {"id": "sensor.annex_meter", "turned": False, "alive": f"{meter}import_w"}
+    ]
     assert both["second"]["price"] == f"{meter}price"
     used = _picture(saved)["triggers_update"]
     for value in ("import_w", "price", "use_today", "cost_today"):
@@ -166,7 +169,10 @@ async def test_without_button_card_the_second_house_has_its_values(ready, clock)
         ("-500", "0.38", "1.25", ("500 W to the grid", "38.0 ct/kWh", "1.2 kWh")),
         ("unavailable", "unknown", "0", ("Grid power | -- |", "Price now | -- |")),
     ):
-        ready.states.async_set(f"{meter}import_w", power, {"unit_of_measurement": "W"})
+        ready.states.async_set(
+            "sensor.annex_meter", power, {"unit_of_measurement": "W"}
+        )
+        ready.states.async_set(f"{meter}import_w", power)
         ready.states.async_set(f"{meter}price", price)
         ready.states.async_set(f"{meter}use_today", use)
         said = Template(cards[-1]["content"], ready).async_render(parse_result=False)
@@ -303,7 +309,7 @@ def _draw(
     second = {
         "name": names[1],
         "live": live,
-        "grid": [{"id": "sensor.g2", "turned": False}],
+        "grid": [{"id": "sensor.g2", "turned": False, "alive": "sensor.alive"}],
         "inverter": [{"id": "sensor.i2", "turned": False}],
         "sun": [],
         "price": "sensor.price2",
@@ -321,6 +327,8 @@ def _draw(
             "inverter": [{"id": "sensor.i1", "turned": False}],
         },
     }
+    since = more.pop("since", None)
+    alive = more.pop("alive", grid2)
     values = {
         "sun": ("0", "W"),
         "h": ("4300", "W"),
@@ -339,6 +347,8 @@ def _draw(
         f"sensor.{key}": {"state": v, "attributes": {"unit_of_measurement": unit}}
         for key, (v, unit) in values.items()
     }
+    states["sensor.alive"] = {"state": alive, "attributes": {}}
+    states["sensor.use"]["attributes"]["since"] = since
     states[PRICE] = {"state": "0.2071", "attributes": {}}
     html = _run(picture["custom_fields"]["body"], variables, states)
     assert "NaN" not in html and "undefined" not in html and "null" not in html
@@ -536,7 +546,10 @@ async def test_the_second_house_in_words(ready, clock, drawn):
         ("-50", "50 W to the grid"),
         ("unavailable", "| Grid power | -- |"),
     ):
-        ready.states.async_set(f"{meter}import_w", power, {"unit_of_measurement": "W"})
+        ready.states.async_set(
+            "sensor.annex_meter", power, {"unit_of_measurement": "W"}
+        )
+        ready.states.async_set(f"{meter}import_w", power)
         ready.states.async_set(f"{meter}use_today", "unknown")
         said = Template(content, ready).async_render(parse_result=False)
         assert words in said and "| Use today | -- |" in said
@@ -671,3 +684,127 @@ def test_the_page_exchanges_both_names_at_once(hass, told, names):
         assert Template(cooked, hass).async_render(parse_result=False) == (
             "Not available."
         )
+
+
+# -- 7.1.2 -----------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "turned,raw,unit,alive,words",
+    [
+        (False, "0.4", "kW", "900", "400 W from the grid"),
+        (True, "0.4", "kW", "900", "400 W to the grid"),
+        (True, "-400", "W", "900", "400 W from the grid"),
+        (False, "400", "W", "unavailable", "Grid power | -- |"),  # silent: still 400
+        (False, "unavailable", "W", "400", "Grid power | -- |"),
+    ],
+)
+async def test_the_power_comes_straight_from_the_meter(
+    ready, clock, turned, raw, unit, alive, words
+):
+    item = {**HOUSE, "import_is_negative": turned}
+    entry = await _start(ready, {c.CONF_EXTRA_CONNECTIONS: [item]}, "options")
+    saved = await _dashboard(ready, entry)
+    content = _pages(saved)["technical"]["sections"][-1]["cards"][1]["content"]
+    ready.states.async_set("sensor.annex_meter", raw, {"unit_of_measurement": unit})
+    ready.states.async_set("sensor.electricity_planner_annex_import_w", alive)
+    assert words in Template(content, ready).async_render(parse_result=False)
+
+
+@needs_node
+def test_a_silent_meter_is_not_drawn_with_its_old_power():
+    for alive, shown in (("230", 2), ("unavailable", 0)):
+        for html in _draw(alive=alive):
+            assert _words(html).count("230 W") == shown
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "since,label",
+    [
+        ("2027-01-04T05:24:10+00:00", "Since 05:24"),
+        ("2027-01-04T00:00:00+00:00", "Today"),
+        (None, "Today"),
+    ],
+)
+def test_a_part_of_the_day_is_not_called_today(since, label):
+    for html in _draw(since=since):
+        (words,) = [word for word in _words(html) if "6.4 kWh" in word]
+        assert words.startswith(label)
+
+
+async def test_technical_says_since_when_it_counts(ready, clock):
+    entry = await _start(ready, METER, "options")
+    saved = await _dashboard(ready, entry)
+    content = _pages(saved)["technical"]["sections"][-1]["cards"][1]["content"]
+    midnight = dt_util.start_of_local_day()
+    for since, label in (
+        (midnight + timedelta(hours=5, minutes=24), "since 05:24"),
+        (midnight, "today"),
+    ):
+        ready.states.async_set(
+            "sensor.electricity_planner_annex_use_today",
+            "1.5",
+            {"since": dt_util.as_utc(since).isoformat()},
+        )
+        said = Template(content, ready).async_render(parse_result=False)
+        assert f"| Use {label} | 1.5 kWh |" in said and f"| Cost {label} |" in said
+
+
+@needs_node
+def test_the_tile_says_that_the_battery_rests():
+    page = dashboard.yaml.safe_load(
+        dashboard._load_template_text(dashboard.VISUAL_FILENAME)
+    )
+    code = page["cards"][0]["custom_fields"]["body"]
+    variables = {"batteries": [], "look": {"icon": "x", "warning": None}}
+    states = {"sensor.chart": {"state": "resting", "attributes": {"short": "Waiting"}}}
+    html = _run(code, variables, states)
+    assert ">Battery rests<" in html and "Waiting" not in html
+
+
+@pytest.mark.parametrize(
+    "state,short", [("resting", "Waiting"), ("x", "Battery is full")]
+)
+def test_the_standard_page_says_it_too(hass, state, short):
+    hass.states.async_set("sensor.electricity_planner_plan", state, {"short": short})
+    page = dashboard.yaml.safe_load(
+        dashboard._load_template_text(dashboard.STANDARD_FILENAME)
+    )
+    said = Template(page["cards"][0]["content"], hass).async_render(parse_result=False)
+    assert ("Battery rests" if short == "Waiting" else short) in said
+
+
+@pytest.mark.parametrize("nord_pool", [None, "abc"])
+async def test_before_the_first_prices_there_are_no_empty_charts(
+    ready, clock, drawn, nord_pool
+):
+    options = {**METER, c.CONF_NORDPOOL_CONFIG_ENTRY: nord_pool}
+    entry = await _start(ready, options, "options")
+    page = _pages(await _dashboard(ready, entry))["prices"]
+    cards = [card for section in page["sections"] for card in section["cards"]]
+    charts = {both_houses._title(x): x for x in cards if "apexcharts" in x["type"]}
+    for title, card in charts.items():
+        if "last 24 hours" in title:
+            assert "visibility" not in card  # the history stays
+            continue
+        (rule,) = card["visibility"]
+        assert rule["state_not"] == ["unavailable", "unknown"]
+        above = cards[cards.index(card) - 1]
+        assert above["type"] == "heading" and above["visibility"] == card["visibility"]
+    assert len(charts) == 3
+    text = json.dumps(page)
+    assert ("Is Nord Pool chosen" in text) is (nord_pool is None)
+    assert text.count("Waiting for prices.") == (1 if nord_pool else 0)
+
+
+async def test_without_the_chart_card_nothing_waits_twice(ready, clock):
+    entry = await _start(ready, {}, "options")
+    saved = await _dashboard(ready, entry)
+    assert "visibility" not in json.dumps(_pages(saved)["prices"])
+
+
+def test_the_price_history_has_steps_and_gaps():
+    page = dashboard.yaml.safe_load(dashboard._load_template_text())["views"][1]
+    cards = [card for section in page["sections"] for card in section["cards"]]
+    (card,) = [x for x in cards if "last 24 hours" in (both_houses._title(x) or "")]
+    for series in card["series"]:
+        assert (series["curve"], series["fill_raw"]) == ("stepline", "null")

@@ -85,7 +85,7 @@ async def test_h9_one_house_has_no_page_no_sensor_and_no_stamp(ready, clock):
     await _go(ready, clock, 30)
     saved = await _dashboard(ready, entry)
     assert not _second(saved)
-    assert saved[dashboard.MANAGED_KEY] == {"entry_id": entry.entry_id, "version": 42}
+    assert saved[dashboard.MANAGED_KEY] == {"entry_id": entry.entry_id, "version": 43}
     assert ready.states.get(PAGE) is None
     assert not er.async_get(ready).async_get(PAGE)
 

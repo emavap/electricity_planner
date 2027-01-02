@@ -45,6 +45,7 @@ from .const import (
     CONF_CAR_READY_SOC_ENTITY,
     CONF_GRID_POWER_ENTITY,
     CONF_HOUSE_CONSUMPTION_ENTITY,
+    CONF_NORDPOOL_CONFIG_ENTRY,
     CONF_PHASE_CAR_ENTITY,
     CONF_PHASE_CONSUMPTION_ENTITY,
     CONF_PHASE_GRID_POWER_ENTITY,
@@ -65,7 +66,7 @@ MANAGED_KEY = "electricity_planner_managed"
 # MUST be bumped whenever dashboard_template.yaml or the 3-phase appendix
 # changes so existing installs re-save on next reload. The deep-diff in
 # _save_dashboard is a defence-in-depth; this stamp is the primary signal.
-MANAGED_VERSION = 42  # Words, units and one price of now on every page
+MANAGED_VERSION = 43  # Since when it counts, waiting for prices, prices as steps
 TEMPLATE_FILENAME = "dashboard_template.yaml"
 THREE_PHASE_APPENDIX_FILENAME = "dashboard_template_3phase_appendix.yaml"
 FORCE_FILENAME = "dashboard_template_force.yaml"
@@ -380,6 +381,11 @@ async def _async_write_dashboard(hass: HomeAssistant, entry) -> None:
     if len(_entry_config(entry).get(CONF_BATTERY_SOC_ENTITIES) or []) == 2:
         rendered_template = rendered_template.replace(
             "all batteries together", "both batteries together"
+        )
+    if _entry_config(entry).get(CONF_NORDPOOL_CONFIG_ENTRY):
+        rendered_template = rendered_template.replace(
+            "Not known. Is Nord Pool chosen in the settings of this integration?",
+            "Waiting for prices.",
         )
     if unresolved_placeholders:
         _LOGGER.warning(
