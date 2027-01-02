@@ -577,6 +577,7 @@ def _expand(runs: list[list[Any]]) -> list[Any]:
 # Entities added after the references were frozen. A file that does not know them
 # yet stays valid; everything it does contain must still be equal.
 _ADDED_ENTITIES = (
+    "reference_battery_rest|",
     "reference_force_charge|",
     "reference_car_force_charge|",
     "reference_force_charge_target|",

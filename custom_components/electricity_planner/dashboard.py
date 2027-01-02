@@ -118,6 +118,7 @@ ENTITY_REFERENCES: tuple[EntityReference, ...] = (
         )
     ),
     EntityReference("switch.electricity_planner_smart_grid_charging", "smart_charging"),
+    EntityReference("switch.electricity_planner_battery_rest", "battery_rest"),
     EntityReference("sensor.electricity_planner_plan", "plan"),
     EntityReference("switch.electricity_planner_car_ready_by", "car_ready_by"),
     EntityReference(

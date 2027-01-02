@@ -634,7 +634,13 @@ class ManualOverrideManager:
                 if coordinator_key == "battery_grid_charging":
                     # A manual choice also ends the automatic reserve hold. The
                     # house load still comes before a car that shares the power.
-                    if override_value and decision.get("battery_reserve_hold"):
+                    # A rest ends like that too, but keeps nothing back.
+                    rested = decision.pop("battery_rest", False)
+                    if (
+                        override_value
+                        and decision.get("battery_reserve_hold")
+                        and not rested
+                    ):
                         decision["forced_during_reserve_hold"] = True
                     decision["battery_reserve_hold"] = False
                 if previous_value != override_value or coordinator_key in (

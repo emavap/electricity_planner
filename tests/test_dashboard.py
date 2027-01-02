@@ -1000,7 +1000,7 @@ def test_every_setting_has_a_place_on_the_pages():
         if item.startswith(("number.", "switch.", "time."))
     }
     # 27 and the two of the force charge: its percentage and the breaker limit.
-    assert len(settings) == 29
+    assert len(settings) == 30
     page = yaml.safe_load(template)
     dashboard._replace_cards(
         page,
@@ -1033,7 +1033,7 @@ def test_settings_tiles_use_the_full_width():
         for card in section["cards"]
         if card["type"] == "tile"
     ]
-    assert len(tiles) == 13
+    assert len(tiles) == 14
     # Only the two short names of the car's time stand side by side.
     half = [tile for tile in tiles if tile["grid_options"] != {"columns": 12}]
     assert [tile["name"] for tile in half] == ["Car ready by", "Ready at"]

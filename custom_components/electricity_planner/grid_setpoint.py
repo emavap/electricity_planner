@@ -273,7 +273,9 @@ class GridSetpointCalculator:
             )
             if battery_grid_need > 0:
                 grid_setpoint_parts.append(
-                    f"house {battery_grid_need}W to keep the battery reserve"
+                    f"house {battery_grid_need}W while the battery rests"
+                    if ctx.smart_charge_plan.get("rest")
+                    else f"house {battery_grid_need}W to keep the battery reserve"
                 )
 
         grid_setpoint = car_grid_need + battery_grid_need

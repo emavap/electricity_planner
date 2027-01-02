@@ -264,6 +264,9 @@ views:
               - entity: switch.electricity_planner_smart_grid_charging
                 name: Smart Grid Charging
                 icon: mdi:battery-clock
+              - entity: switch.electricity_planner_battery_rest
+                name: Let the battery rest
+                icon: mdi:battery-heart-variant
               - entity: number.electricity_planner_smart_charge_max_soc
                 name: "Smart Charge Max SOC"
                 icon: mdi:battery-charging-100

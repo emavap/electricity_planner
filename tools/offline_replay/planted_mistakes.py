@@ -208,6 +208,185 @@ MISTAKES = [
     ),
     ("charger_limit.py", "if not ctx.main_battery_missing:", "if True:"),
     ("diagnostics.py", '.pop("slots", None)', '.pop("none", None)'),
+    # -- the battery rests (7.2.0)
+    (
+        "smart_charge_optimizer.py",
+        "from_grid <= _EPSILON:\n        return None\n    above = replace(slot, load_kw=net - from_grid",
+        "from_grid <= _EPSILON:\n        return None\n    above = replace(slot, load_kw=net",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "from_grid = min(net, max(0.0, limit - slot.car_kw))",
+        "from_grid = net",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "limit - slot.car_kw))\n    if from_grid",
+        "limit))\n    if from_grid",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "cost + from_grid * slot.hours * slot.buy_price",
+        "cost",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "gain > -REST_STOP_MARGIN",
+        "gain > REST_START_MARGIN",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "elif kept_gain > REST_START_MARGIN:",
+        "elif kept_gain > 0:",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "return planned >= rule.min_hours - 1 / 60",
+        "return planned > 0",
+    ),
+    ("smart_charge_optimizer.py", "    if rule.unfinished:\n", "    if False:\n"),
+    ("smart_charge_optimizer.py", "((kept_level - idle_level) * one_way)", "one_way"),
+    (
+        "smart_charge_optimizer.py",
+        "rest_cost(index * width, slot, after_slot[number])[0],",
+        "inf,",
+    ),
+    (
+        "smart_charge_optimizer.py",
+        "        if number in charge_slots:\n            break",
+        "        if False:\n            break",
+    ),
+    ("smart_charging.py", "mode_of(targets_of(self._coordinator.entry)) != ON", "True"),
+    ("smart_charging.py", "if result.rest and rule.unfinished:", "if False:"),
+    ("smart_charging.py", 'result.rest and not decision["charge"]', "result.rest"),
+    (
+        "battery_charging.py",
+        '"battery_reserve_hold": hold or rest',
+        '"battery_reserve_hold": hold',
+    ),
+    ("manual_overrides.py", "                        and not rested\n", ""),
+    (
+        "charger_limit.py",
+        'if held and not ctx.smart_charge_plan.get("rest"):',
+        "if True:",
+    ),
+    (
+        "number.py",
+        "    CONF_SMART_CHARGE_ENABLED,\n    CONF_SMART_CHARGE_REST,\n    *",
+        "    CONF_SMART_CHARGE_ENABLED,\n    *",
+    ),
+    ("__init__.py", "    CONF_SMART_CHARGE_REST,\n    CONF_MAIN", "    CONF_MAIN"),
+    ("smart_charging.py", 'key += ("rest", tuple(slots))', 'key += ("rest",)'),
+    ("smart_charging.py", "if not self.rest_enabled or", "if"),
+    (
+        "smart_charging.py",
+        '"battery_help_w"\n        ):\n            return False',
+        '"battery_help_w"\n        ):\n            pass',
+    ),
+    (
+        "smart_charging.py",
+        "        values.append(main_battery_level(coordinator.config, levels))\n",
+        "",
+    ),
+    ("smart_charging.py", 'if not i.get("soc_held")', ""),
+    (
+        "smart_charging.py",
+        "ages.too_old(entity, now) for entity in entities",
+        "ages.too_old(e, now) for e in [*entities, *(i['entity_id'] for i in levels)]",
+    ),
+    (
+        "smart_charging.py",
+        "_METERS = (CONF_GRID_POWER_ENTITY, CONF_HOUSE",
+        "_METERS = (CONF_HOUSE",
+    ),
+    (
+        "smart_charging.py",
+        "sources = [(phase or {}, _PHASE_METERS) for phase in phases]",
+        "pass",
+    ),
+    (
+        "smart_charging.py",
+        "any(ages.too_old(entity, now) for entity in entities)",
+        "False",
+    ),
+    ("smart_charging.py", "        self._pause_rest(dt_util.utcnow())\n", ""),
+    (
+        "smart_charging.py",
+        "        if self._resting_since is not None:\n            self._rest_from",
+        "        if True:\n            self._rest_from",
+    ),
+    ("smart_charging.py", "now >= self._rest_from", "True"),
+    (
+        "smart_charging.py",
+        "_REST_PAUSE = timedelta(minutes=30)",
+        "_REST_PAUSE = timedelta(minutes=15)",
+    ),
+    (
+        "smart_charging.py",
+        "= self._rest_rule(slots[0][0]) if may_rest else ()",
+        "= self._rest_rule(slots[0][0])",
+    ),
+    (
+        "smart_charging.py",
+        "if self._decision_key and self._decision_key[0] == start:",
+        "if False:",
+    ),
+    ("smart_charging.py", 'plan["rest"] and not plan["hold"]', 'plan["rest"]'),
+    (
+        "explanation.py",
+        '            data.get("battery_rest")\n            and (finite_number(data.get("grid_setpoint")) or 0.0) > 0',
+        '            data.get("battery_rest")',
+    ),
+    (
+        "explanation.py",
+        'and -(finite_number(data.get("grid_power")) or 0.0) > _BATTERY_W',
+        "and True",
+    ),
+    (
+        "explanation.py",
+        'if not data.get("battery_rest") or self._rest_feeds(data):',
+        "if True:",
+    ),
+    ("explanation.py", 'and not data.get("battery_rest")', ""),
+    (
+        "smart_charging.py",
+        "all(finite_number(value) is not None for value in values)",
+        "True",
+    ),
+    ("smart_charging.py", '            and not data.get("main_battery_wrong")\n', ""),
+    (
+        "smart_charging.py",
+        "return waited and await self._rest_readings(data, now)",
+        "return waited",
+    ),
+    (
+        "smart_charging.py",
+        "            and slots[-1][1] - now >= _MIN_HORIZON\n        )",
+        "        )",
+    ),
+    ("smart_charging.py", "        self._follow_rest(now)\n", ""),
+    ("smart_charging.py", "if last - self._resting_since < _REST_PAUSE:", "if True:"),
+    ("smart_charging.py", "if last - self._resting_since < _REST_PAUSE:", "if False:"),
+    (
+        "smart_charging.py",
+        "if last - self._resting_since < _REST_PAUSE:",
+        "if last - self._resting_since <= _REST_PAUSE:",
+    ),
+    (
+        "smart_charging.py",
+        "self._resting_since = self._resting_since or last",
+        "self._resting_since = last",
+    ),
+    (
+        "smart_charging.py",
+        'if (self._coordinator.data or {}).get("battery_rest"):',
+        'if (self._coordinator.data or {}).get("smart_charge_plan", {}).get("rest"):',
+    ),
+    (
+        "smart_charging.py",
+        "if self._resting_since is not None and not await self._rest_readings(data, now):",
+        "if False:",
+    ),
 ]
 
 

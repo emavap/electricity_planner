@@ -71,6 +71,8 @@ CONF_MAX_SOC_THRESHOLD_SOLAR = "max_soc_threshold_solar"
 
 # Smart grid charging (cost-optimal plan instead of a price threshold)
 CONF_SMART_CHARGE_ENABLED = "smart_charge_enabled"
+# The grid may feed the house while power is cheap and the battery waits.
+CONF_SMART_CHARGE_REST = "smart_charge_rest"
 CONF_SMART_CHARGE_MAX_SOC = "smart_charge_max_soc"
 CONF_SMART_CHARGE_RESERVE_SOC = "smart_charge_reserve_soc"
 CONF_SMART_CHARGE_EFFICIENCY = "smart_charge_efficiency"
@@ -373,7 +375,7 @@ CONF_OLD_INPUTS_ARE_MISSING = "old_inputs_are_missing"
 # is watched beside the planner (meter_connection.py). Read in connections.py and the pages.
 MORE_CONNECTIONS_LOCKED = False
 
-INTEGRATION_VERSION = "7.1.2"
+INTEGRATION_VERSION = "7.2.0"
 
 # The price limit at which the running car charge started, in the update data.
 CAR_CHARGING_LOCKED_THRESHOLD_KEY = "car_charging_locked_threshold"

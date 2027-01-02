@@ -312,7 +312,10 @@ class PlanExplainer:
         power = self._battery_power(data)
         allowed = bool(data.get("battery_grid_charging"))
         plan = data.get("smart_charge_plan") or {}
-        resting = bool(data.get("battery_reserve_hold"))
+        rest = self._rest_feeds(data)
+        resting = bool(
+            data.get("battery_reserve_hold") and not data.get("battery_rest")
+        )
         sun = finite_number(data.get("solar_production")) or 0.0
         house = finite_number(data.get("house_consumption")) or 0.0
         imported = max(0.0, -(finite_number(data.get("grid_power")) or 0.0))
@@ -357,6 +360,9 @@ class PlanExplainer:
             kept = "The grid powers the house. The rest is kept for high peaks."
             # A choice by hand stays the first thing to know.
             why = f"{why} {kept}" if mode == "by_hand" else kept
+        elif state == "powering_house" and mode == "plan" and rest:
+            # Above the import limit, or a few seconds behind the house use.
+            why = f"The grid and the battery power the house together. {why}"
         elif state == "powering_house" and allowed:
             why = f"It may charge, but takes no power from the grid now. {why}"
         elif not asked and not self._typed_power(data) and not self._force_paused(data):
@@ -430,6 +436,8 @@ class PlanExplainer:
             return costs
         if plan.get("charge"):
             return "Charging from the grid is planned, but the sun takes over now."
+        if self._rest_feeds(data):
+            return f"{costs} {self._kept_for(now)}".strip()
         rows = self._rows(data)
         if not rows:
             maximum = self._coordinator.smart_charge_setting("smart_charge_max_soc")
@@ -448,6 +456,26 @@ class PlanExplainer:
                 when = f"On {when}"
             return f"{costs} {when} it drops to {cents(cheap)}."
         return f"{costs} It charges later."
+
+    @staticmethod
+    def _rest_feeds(data: dict[str, Any]) -> bool:
+        """Return whether the grid is asked to feed a planned rest, and does."""
+        return bool(
+            data.get("battery_rest")
+            and (finite_number(data.get("grid_setpoint")) or 0.0) > 0
+            # The grid sensor counts export as positive.
+            and -(finite_number(data.get("grid_power")) or 0.0) > _BATTERY_W
+        )
+
+    def _kept_for(self, now: datetime) -> str:
+        """Say for which hour a resting battery is kept."""
+        schedule = self._coordinator._smart_charging_planner.schedule or {}
+        if not schedule.get("kept_for"):
+            return "The battery is kept for later."
+        start, price = schedule["kept_for"]
+        word = day_word(start, now)
+        day = "" if word in ("Today", "Tonight") else f"{_lower_day(word)} "
+        return f"The battery is kept for {day}{clock(start)} ({cents(price)})."
 
     # -- battery, next ----------------------------------------------------
     def _rows(self, data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -740,7 +768,8 @@ class PlanExplainer:
             full = self._almost_full(data) and not data.get("main_battery_wrong")
             return "Battery is full" if full else "Waiting"
         if state == "resting" and data.get("battery_reserve_hold"):
-            return "Grid powers house"
+            if not data.get("battery_rest") or self._rest_feeds(data):
+                return "Grid powers house"
         return {
             "charging_sun": "Charging from sun",
             "powering_house": "Battery powers house",

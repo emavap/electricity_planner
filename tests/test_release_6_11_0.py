@@ -498,6 +498,7 @@ def test_every_action_that_writes_asks_first():
     # A setting that is changed back with the same tap needs no question.
     plain = {"Smart charging", "Charge when I get paid", "Car ready by"}
     plain |= {"House battery may help the car", "Accept a higher price"}
+    plain |= {"Let the battery rest"}
     for name in ("TEMPLATE", "FORCE", "STANDARD", "VISUAL"):
         page = yaml.safe_load(
             dashboard._load_template_text(getattr(dashboard, f"{name}_FILENAME"))

@@ -416,7 +416,10 @@ class ChargerLimitCalculator:
         max_setpoint = self._car_allowance(ctx)
         # While the battery keeps its peak reserve, the grid also has to supply the
         # house. Without this the car takes the whole allowance and drains it.
-        max_setpoint = max(0, max_setpoint - int(reserve_hold_load_w(ctx)))
+        # A battery that only rests gives way: the car keeps all its room.
+        held = int(reserve_hold_load_w(ctx))
+        if held and not ctx.smart_charge_plan.get("rest"):
+            max_setpoint = max(0, max_setpoint - held)
         grid_allowance = max_setpoint if car_grid_import_allowed else 0
 
         # Power the house battery adds for the car plan; never extra import.

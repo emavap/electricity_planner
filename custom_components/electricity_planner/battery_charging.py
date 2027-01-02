@@ -263,10 +263,13 @@ class BatteryChargingDecisionCalculator:
         hold = bool(plan.get("hold")) and not charge
         if hold:
             reason = f"{reason}; {plan['hold_reason']}"
+        rest = bool(plan.get("rest")) and not charge and not hold
         return {
             "battery_grid_charging": charge,
             "battery_grid_charging_reason": reason,
-            "battery_reserve_hold": hold,
+            # A rest is carried out as the reserve hold.
+            "battery_reserve_hold": hold or rest,
+            **({"battery_rest": True} if rest else {}),
             "strategy_trace": [
                 {
                     "strategy": "SmartGridCharging",

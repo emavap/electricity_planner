@@ -17,11 +17,16 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.util import dt as dt_util
 
 from .batteries import main_battery, main_battery_capacity, main_battery_level
+from .connections import targets_of
 from .const import (
     CONF_CURRENT_PRICE_ENTITY,
+    CONF_GRID_POWER_ENTITY,
     CONF_HOUSE_CONSUMPTION_ENTITY,
     CONF_MIN_SOC_THRESHOLD,
     CONF_PHASE_CONSUMPTION_ENTITY,
+    CONF_PHASE_GRID_POWER_ENTITY,
+    CONF_PHASE_MODE,
+    CONF_PHASES,
     CONF_SMART_CHARGE_EFFICIENCY,
     CONF_SMART_CHARGE_ENABLED,
     CONF_SMART_CHARGE_FUTURE_VALUE,
@@ -29,6 +34,7 @@ from .const import (
     CONF_SMART_CHARGE_MAX_SOC,
     CONF_SMART_CHARGE_MIN_RUN_MINUTES,
     CONF_SMART_CHARGE_RESERVE_SOC,
+    CONF_SMART_CHARGE_REST,
     CONF_SMART_CHARGE_SOLAR_CONFIDENCE,
     CONF_SMART_CHARGE_WEAR_COST,
     CONF_SOLAR_FORECAST_ENTITY_TOMORROW,
@@ -40,11 +46,15 @@ from .const import (
 )
 from .convert import finite_number
 from .helpers import is_in_month_peak_transition_window
+from .input_ages import InputAges
+from .shared_settings import ON, mode_of
 from .site import site_from_config
 from .smart_charge_optimizer import (
+    RestRule,
     SmartChargeParams,
     SmartChargeSlot,
     follow_plan,
+    kept_for,
     optimize,
 )
 
@@ -78,6 +88,11 @@ _LOAD_MAX_AGE = timedelta(seconds=180)
 # A load peak at the slot decision must not block charging for the whole slot:
 # leave this much room for the battery (kW), the setpoint limits the import anyway.
 _CHARGE_ROOM_KW = 0.5
+# The shortest rest, and the wait after one that ended sooner or for a missing
+# reading or price: what comes and goes would else move the grid power every time.
+_REST_PAUSE = timedelta(minutes=30)
+_METERS = (CONF_GRID_POWER_ENTITY, CONF_HOUSE_CONSUMPTION_ENTITY)
+_PHASE_METERS = (CONF_PHASE_GRID_POWER_ENTITY, CONF_PHASE_CONSUMPTION_ENTITY)
 
 
 class SmartChargingPlanner:
@@ -93,6 +108,9 @@ class SmartChargingPlanner:
         self._decision_key: tuple[Any, ...] | None = None
         self._decision: dict[str, Any] | None = None
         self._charging_since: datetime | None = None
+        self._resting_since: datetime | None = None
+        self._rest_from: datetime | None = None
+        self._updated_at: datetime | None = None
         self._logged_problem: str | None = None
         self._holding = False
         self._reserve_failed = False
@@ -108,6 +126,18 @@ class SmartChargingPlanner:
         """Return whether the user switched smart charging on."""
         return self._coordinator.config.get(CONF_SMART_CHARGE_ENABLED) is True
 
+    @property
+    def rest_enabled(self) -> bool:
+        """Return whether the battery may rest while power is cheap.
+
+        Not with shared targets: they decide themselves what the battery gives.
+        """
+        # Their settings are only in the entry, not in the config of the planner.
+        return (
+            self._coordinator.config.get(CONF_SMART_CHARGE_REST) is True
+            and mode_of(targets_of(self._coordinator.entry)) != ON
+        )
+
     def setting(self, key: str) -> float:
         """Return a setting inside its allowed range, or its default."""
         value = finite_number(self._coordinator.config.get(key))
@@ -120,6 +150,11 @@ class SmartChargingPlanner:
     async def async_build_plan(self, data: dict[str, Any]) -> dict[str, Any]:
         """Return the plan for this cycle; never raises."""
         holding = self._holding
+        # First of all, so that no other end of a rest hides a missing reading.
+        now = dt_util.utcnow()
+        self._follow_rest(now)
+        if self._resting_since is not None and not await self._rest_readings(data, now):
+            self._pause_rest(now)
         if not self.enabled:
             self._stop()
             self._logged_problem = None
@@ -169,6 +204,7 @@ class SmartChargingPlanner:
         self.schedule = None
 
     def _unavailable(self, problem: str) -> dict[str, Any]:
+        self._pause_rest(dt_util.utcnow())
         self._stop()
         return {
             "enabled": True,
@@ -199,6 +235,11 @@ class SmartChargingPlanner:
             battery["capacity"],
             *(self.setting(name) for name in SMART_CHARGE_DEFAULTS),
         )
+        may_rest = await self._may_rest(data, now)
+        if may_rest:
+            # Prices can change or be added within the slot; without rest the
+            # decision of the slot stays, as it always did.
+            key += ("rest", tuple(slots))
         car_plan = data.get("car_ready_plan") or {}
         car_slots = car_plan.get("slots") or {}
         if car_plan.get("control"):
@@ -207,7 +248,9 @@ class SmartChargingPlanner:
         if self._decision is None or key != self._decision_key:
             if isinstance(solar, str):
                 return self._unavailable(solar)
-            decision = await self._async_decide(data, now, battery, slots, solar, load)
+            decision = await self._async_decide(
+                data, now, battery, slots, solar, load, may_rest
+            )
             if isinstance(decision, str):
                 return self._unavailable(decision)
             self._decision = decision
@@ -229,7 +272,75 @@ class SmartChargingPlanner:
             self._charging_since = now
         plan["battery_soc"] = round(soc, 1)
         plan.update(self._hold(soc, load))
+        if "rest" in plan:
+            # At the reserve the old rule holds.
+            plan["rest"] = plan["rest"] and not plan["hold"]
         return plan
+
+    def _follow_rest(self, now: datetime) -> None:
+        """Learn from the last update whether the battery rested.
+
+        What ends a rest does not matter: the plan, a choice by hand or selling. One
+        that ends before its shortest time is followed by the wait, so a rest starts
+        at most once per half hour.
+        """
+        last, self._updated_at = self._updated_at or now, now
+        if (self._coordinator.data or {}).get("battery_rest"):
+            self._resting_since = self._resting_since or last
+        elif self._resting_since is not None:
+            if last - self._resting_since < _REST_PAUSE:
+                self._pause_rest(last)
+            self._resting_since = None
+
+    async def _may_rest(self, data: dict[str, Any], now: datetime) -> bool:
+        """Return whether rest may be weighed; if not, all is as with rest off."""
+        if not self.rest_enabled or (data.get("car_ready_plan") or {}).get(
+            "battery_help_w"
+        ):
+            return False
+        waited = self._rest_from is None or now >= self._rest_from
+        return waited and await self._rest_readings(data, now)
+
+    async def _rest_readings(self, data: dict[str, Any], now: datetime) -> bool:
+        """Return whether everything is there that a rest needs.
+
+        Rest asks power from the grid, so the grid meter and the house use must be
+        numbers and young enough, and the battery must have a level. That has no
+        highest age: it may only report when it changes, and in a rest it stands
+        still. Prices must be known far enough ahead.
+        """
+        coordinator = self._coordinator
+        sources = [(coordinator.config, _METERS)]
+        if coordinator.config.get(CONF_PHASE_MODE) == PHASE_MODE_THREE:
+            phases = (coordinator.config.get(CONF_PHASES) or {}).values()
+            sources = [(phase or {}, _PHASE_METERS) for phase in phases]
+        entities = [s[key] for s, keys in sources for key in keys if s.get(key)]
+        # A level that is bridged after a dropout does not count.
+        levels = [i for i in data.get("battery_soc") or () if not i.get("soc_held")]
+        ages = InputAges(coordinator.hass, coordinator.config)
+        values = [data.get("grid_power"), data.get("house_consumption")]
+        values.append(main_battery_level(coordinator.config, levels))
+        values += [await coordinator._get_state_value(entity) for entity in entities]
+        try:
+            slots = self._price_slots(data, now)
+        except Exception:
+            # The plan itself fails on the same prices, and says so.
+            return False
+        return (
+            all(finite_number(value) is not None for value in values)
+            and not any(ages.too_old(entity, now) for entity in entities)
+            and not data.get("main_battery_wrong")
+            and bool(slots)
+            and slots[-1][1] - now >= _MIN_HORIZON
+        )
+
+    def _pause_rest(self, now: datetime) -> None:
+        """After a rest that ended for something missing, wait before the next.
+
+        A sensor that comes and goes would else move the grid power every time.
+        """
+        if self._resting_since is not None:
+            self._rest_from = now + _REST_PAUSE
 
     def _reserve_soc(self) -> float:
         """Return the level kept for load peaks, never below the battery minimum."""
@@ -316,6 +427,7 @@ class SmartChargingPlanner:
         slots: list[tuple[datetime, datetime, float, float]],
         solar: dict[date, float],
         live_load: float | None,
+        may_rest: bool,
     ) -> dict[str, Any] | str:
         coordinator = self._coordinator
         level = self._price_level(data, now)
@@ -382,12 +494,45 @@ class SmartChargingPlanner:
             future_price=level * self.setting(CONF_SMART_CHARGE_FUTURE_VALUE) / 100,
         )
         soc = battery["soc"]
+        rule = self._rest_rule(slots[0][0]) if may_rest else ()
         result = await coordinator.hass.async_add_executor_job(
-            optimize, battery["capacity"] * soc / 100, model, params
+            optimize,
+            battery["capacity"] * soc / 100,
+            model,
+            params,
+            *rule,
         )
         decision = self._decision_from(result, now, soc, maximum, slots, level)
+        for allowed in rule:
+            self._add_rest(decision, result, allowed)
         self.schedule = self._schedule(decision, result, soc, slots, model, params)
         return decision
+
+    def _rest_rule(self, start: datetime) -> tuple[RestRule, ...]:
+        """Return the rule for rest, with the rest that runs."""
+        running = None
+        minimum = self.setting(CONF_SMART_CHARGE_MIN_RUN_MINUTES) / 60
+        if self._resting_since is not None:
+            running = max(0.0, (start - self._resting_since).total_seconds() / 3600)
+            if self._decision_key and self._decision_key[0] == start:
+                # Decided again in this slot, so with other prices: nothing has to
+                # be finished.
+                running = max(running, minimum)
+        return (RestRule(minimum, running),)
+
+    @staticmethod
+    def _add_rest(decision: dict[str, Any], result: Any, rule: RestRule) -> None:
+        """Add to a decision whether the battery rests."""
+        if result.rest and rule.unfinished:
+            # Also a charge waits for the end of a short rest.
+            decision["charge"] = False
+        decision["rest"] = result.rest and not decision["charge"]
+        if decision["rest"]:
+            decision["reason"] = (
+                "Smart: the battery rests, later hours are dearer "
+                f"({decision['current_price']:.3f}€/kWh now, usual level "
+                f"{decision['usual_price']:.3f}€/kWh)"
+            )
 
     def _schedule(
         self,
@@ -415,8 +560,12 @@ class SmartChargingPlanner:
                     if 0 in planned and self._charging_since is not None
                     else (params.max_soc - _START_MARGIN_SOC) * percent
                 ),
+                {*result.rest_slots} - {0} | ({0} if decision.get("rest") else set()),
             )
             without = follow_plan(energy, model, params, ())[1]
+            kept = None
+            if decision.get("rest"):
+                kept = kept_for(energy, model, params, planned, {0, *result.rest_slots})
             return {
                 "rows": [
                     {
@@ -430,6 +579,11 @@ class SmartChargingPlanner:
                     for number, before, after, bought in rows
                 ],
                 "benefit_eur": without - cost,
+                **(
+                    {}
+                    if kept is None
+                    else {"kept_for": (slots[kept][0], slots[kept][2])}
+                ),
                 "prices": self._price_summary(slots, params),
             }
         except Exception:

@@ -15,6 +15,8 @@ On the first settings page, switch on **Go to the two houses on one battery**. T
 
 After a large fall of a battery limit both houses can stand still for a little over three minutes, and for at most 190 s the plan for later hours also counts with the low limit. That is no danger; the next set chooses again.
 
+With the shared targets on, "Let the battery rest" has no effect: the targets decide what the battery gives.
+
 ## After a start
 
 After every start, every change of these settings and every jump of the clock both houses wait 190 s. After a clock that was set back the planner waits until the last set it gave has ended, or until Home Assistant restarts; the reason then says "clock was set back, waiting until ...".

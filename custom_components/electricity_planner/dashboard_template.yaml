@@ -431,6 +431,8 @@ views:
         cards:
           - {type: heading, heading: "House battery", icon: mdi:home-battery}
           - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_smart_grid_charging, name: Smart charging, icon: mdi:battery-clock, tap_action: {action: toggle}}
+          - {type: tile, grid_options: {columns: 12}, entity: switch.electricity_planner_battery_rest, name: Let the battery rest, icon: mdi:battery-heart-variant, tap_action: {action: toggle}}
+          - {type: markdown, text_only: true, content: "While power is cheap the grid powers the house and the battery waits for dearer hours."}
           - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_smart_charge_max_soc, name: Charge up to, icon: mdi:battery-charging-100, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: tile, grid_options: {columns: 12}, entity: number.electricity_planner_smart_charge_reserve_soc, name: Keep for peaks, icon: mdi:battery-20, hide_state: true, features_position: inline, features: [{type: numeric-input, style: buttons}]}
           - {type: markdown, text_only: true, content: "At this level the grid powers the house. The rest is for high peaks."}

@@ -17,6 +17,7 @@ from .connection_car_entities import ConnectionCarSwitch, car_entities
 from .const import (
     CONF_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     CONF_SMART_CHARGE_ENABLED,
+    CONF_SMART_CHARGE_REST,
     DEFAULT_CAR_PERMISSIVE_THRESHOLD_MULTIPLIER,
     DOMAIN,
 )
@@ -41,6 +42,7 @@ async def async_setup_entry(
         ArbitrageModeSwitch(coordinator, entry),
         NegativeArbitrageBuyModeSwitch(coordinator, entry),
         SmartChargingSwitch(coordinator, entry),
+        BatteryRestSwitch(coordinator, entry),
         CarReadyBySwitch(coordinator, entry),
         CarReadyUseBatterySwitch(coordinator, entry),
         *car_entities(coordinator, entry, ConnectionCarSwitch),
@@ -94,6 +96,35 @@ class SmartChargingSwitch(_Switch):
         )
         self.hass.config_entries.async_update_entry(self._entry, options=options)
         self.coordinator.config[CONF_SMART_CHARGE_ENABLED] = enabled
+        await self.coordinator.async_request_refresh()
+
+
+class BatteryRestSwitch(_Switch):
+    """Let the grid feed the house while power is cheap and the battery waits."""
+
+    _suffix = _slug = "battery_rest"
+    _label = "Battery Rest"
+    _attr_icon = "mdi:battery-heart-variant"
+
+    @property
+    def is_on(self) -> bool:
+        """Return whether the smart plan may let the battery rest."""
+        return self.coordinator.config.get(CONF_SMART_CHARGE_REST) is True
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Let the battery rest when that is cheaper."""
+        await self._async_set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Use the battery whenever it is not charging."""
+        await self._async_set(False)
+
+    async def _async_set(self, enabled: bool) -> None:
+        self._entry, options = _build_updated_number_options(
+            self.hass, self._entry, self.coordinator, CONF_SMART_CHARGE_REST, enabled
+        )
+        self.hass.config_entries.async_update_entry(self._entry, options=options)
+        self.coordinator.config[CONF_SMART_CHARGE_REST] = enabled
         await self.coordinator.async_request_refresh()
 
 
